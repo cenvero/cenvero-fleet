@@ -238,9 +238,9 @@ enum Demo {
 
     static let logText = API.Preview(content: "2026-12-26 14:41:07 UTC [812] LOG:  checkpoint starting: time\n2026-12-26 14:41:12 UTC [812] LOG:  checkpoint complete: wrote 184 buffers\n", size: 142, truncated: false, binary: false)
     static let logFiles: [FileEntry] = [
-        ("21.log", 11_800, "Mon 23:59"), ("22.log", 12_100, "Tue 23:59"), ("23.log", 12_400, "Wed 23:59"), ("24.log", 12_200, "Thu 23:59"), ("25.log", 12_600, "Fri 23:59"),
-        ("26.log", 1_900, "14:41"), ("20.log.gz", 38, "Sun 00:10"), ("19.log.gz", 41, "Sat 00:10"), ("18.log.gz", 40, "Fri 00:10"), ("17.log.gz", 39, "Thu 00:10"),
-    ].map { FileEntry(name: "postgresql-2026-12-" + $0.0, size: Int64($0.1) * 1_000_000, changed: $0.2) }
+        ("21.log", 11_800, 134.0), ("22.log", 12_100, 110), ("23.log", 12_400, 86), ("24.log", 12_200, 62), ("25.log", 12_600, 38),
+        ("26.log", 1_900, 0.1), ("20.log.gz", 38, 158), ("19.log.gz", 41, 182), ("18.log.gz", 40, 206), ("17.log.gz", 39, 230)
+    ].map { FileEntry(name: "postgresql-2026-12-" + $0.0, size: Int64($0.1) * 1_000_000, modified: now.addingTimeInterval(-$0.2 * 3600)) }
 
     /// What a log shows in the demo.
     static let lastLines = "14:40:51  checkpoint complete: wrote 1204 buffers\n14:41:02  automatic vacuum of table shop.orders\n14:41:07  connection authorized: user=shop database=shop"

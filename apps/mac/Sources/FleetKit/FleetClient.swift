@@ -134,6 +134,11 @@ public struct FleetClient: Sendable {
     public func delete(_ path: String, isFolder: Bool, server: String) async throws {
         try await post("/api/rm", [("server", server), ("path", path)] + (isFolder ? [("recursive", "true")] : []))
     }
+    /// Within one server, to another folder.
+    public func move(_ path: String, to target: String, server: String) async throws { try await post("/api/mv", [("server", server), ("from", path), ("to", target)]) }
+    public func makeFile(_ name: String, in folder: String, server: String) async throws { try await post("/api/touch", [("server", server), ("dir", folder), ("name", name)]) }
+    public func duplicate(_ path: String, server: String) async throws { try await post("/api/duplicate", [("server", server), ("path", path)]) }
+    public func setMode(_ mode: Int, of path: String, server: String) async throws { try await post("/api/chmod", [("server", server), ("path", path), ("mode", String(mode, radix: 8))]) }
     /// Unpacks an archive into the folder it is in.
     public func unpack(_ path: String, server: String) async throws { try await post("/api/extract", [("server", server), ("path", path)]) }
     /// A whole text file, to change it.

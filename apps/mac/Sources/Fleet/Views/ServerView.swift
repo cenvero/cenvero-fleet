@@ -28,7 +28,7 @@ struct ServerView: View {
                 switch model.part {
                 case .overview: summary(server)
                 case .services: ServicesPanel(server: name)
-                case .files: FilesPanel(browser: browser)
+                case .files: FilePane(browser: browser, hasTools: true)
                 case .logs: LogsPanel(server: name)
                 case .network: NetworkPanel(server: name, record: detail?.record)
                 case .health: HealthPanel(server: name)

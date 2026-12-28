@@ -175,4 +175,28 @@ import Testing
             #expect(file.lines == other && file.written(other) == other)
         }
     }
+
+    @Test func aCopyGetsANameOfItsOwn() {
+        #expect(FileNames.free("a.log", among: ["b.log"]) == "a.log")
+        #expect(FileNames.free("a.log", among: ["a.log", "a 2.log"]) == "a 3.log")
+        #expect(FileNames.free("shop.tar.gz", among: ["shop.tar.gz"]) == "shop 2.tar.gz")
+        #expect(FileNames.free("Makefile", among: ["Makefile"]) == "Makefile 2")
+        #expect(FileNames.free(".env", among: [".env"]) == ".env 2")
+        #expect(FileNames.free("odd.", among: ["odd."]) == "odd. 2")
+    }
+
+    @Test func aPathKnowsWhatIsAboveIt() {
+        #expect(FileNames.parent("/srv/shop", windows: false) == "/srv")
+        #expect(FileNames.parent("/srv/", windows: false) == "/")
+        #expect(FileNames.parent("/", windows: false) == nil)
+        #expect(FileNames.parent("C:\\Users\\you", windows: true) == "C:\\Users")
+        #expect(FileNames.parent("C:\\Users", windows: true) == "C:\\")
+        #expect(FileNames.parent("C:\\", windows: true) == nil)
+    }
+
+    @Test func aFileSaysWhatItIs() {
+        #expect(FileEntry(name: "css", isFolder: true, size: 0).kind == "Folder")
+        #expect(FileEntry(name: "nginx.conf", size: 1).kind == "Configuration")
+        #expect(FileEntry(name: "x.tar.gz", size: 1).isArchive && !FileEntry(name: "x.zip", isFolder: true, size: 1).isArchive)
+    }
 }

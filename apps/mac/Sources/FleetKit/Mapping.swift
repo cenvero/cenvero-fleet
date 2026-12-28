@@ -122,14 +122,7 @@ public extension AnswerGroup {
 }
 
 public extension FileEntry {
-    init(_ entry: API.Folder.Entry, now: Date = .now) {
-        self.init(name: entry.name, isFolder: entry.isDir, isLink: entry.type == "symlink", size: entry.size, changed: entry.modTime.map { Self.moment($0, now) } ?? "", path: entry.path)
-    }
-
-    /// The time for today, the date for older ones.
-    private static func moment(_ time: Date, _ now: Date) -> String {
-        let clock = Date.FormatStyle.dateTime.hour().minute(), day = Date.FormatStyle.dateTime.day().month(.abbreviated)
-        if Calendar.current.isDate(time, inSameDayAs: now) { return time.formatted(clock) }
-        return now.timeIntervalSince(time) < 300 * 86400 ? time.formatted(day) + ", " + time.formatted(clock) : time.formatted(day.year())
+    init(_ entry: API.Folder.Entry) {
+        self.init(name: entry.name, isFolder: entry.isDir, isLink: entry.type == "symlink", size: entry.size, modified: entry.modTime, mode: entry.mode.map { Int($0 & 0o777) }, path: entry.path)
     }
 }

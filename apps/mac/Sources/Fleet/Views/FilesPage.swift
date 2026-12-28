@@ -10,6 +10,15 @@ import SwiftUI
 final class FilesModel {
     private(set) var left: Browser?
     private(set) var right: Browser?
+    /// The side one works in, which the tools above belong to.
+    var isRight = false
+    var active: Browser? { isRight ? right ?? left : left }
+    /// How folders are shown.
+    var view = FolderView(rawValue: UserDefaults.standard.string(forKey: "folderView") ?? "") ?? .list { didSet { UserDefaults.standard.set(view.rawValue, forKey: "folderView") } }
+    /// What was copied or cut, and the state of the clipboard then.
+    var clipboard: (things: [Carried], cut: Bool, stamp: Int)?
+    /// Things that wait for an answer, because their names are taken.
+    var clash: Errand?
     /// The folders that are kept the same are shown instead.
     var same = false
     var comparing: Pair?
@@ -37,7 +46,13 @@ final class FilesModel {
     func put(_ server: String, left isLeft: Bool) {
         if isLeft { left = Browser(server: server) } else { right = Browser(server: server) }
     }
-    func closeRight() { right = nil }
+    func closeRight() { right = nil; isRight = false }
+    /// Shows another place in the side one works in.
+    func go(_ server: String, _ path: String? = nil) {
+        same = false
+        if active?.server != server { put(server, left: !isRight || right == nil) }
+        active?.wanted = path
+    }
     func swap() { if right != nil { (left, right) = (right, left) } }
 }
 
@@ -47,47 +62,46 @@ nonisolated struct Carried: Codable, Sendable, Hashable {
     var folder: Bool
     private static let mark = "fleet-file "
 
-    var text: String { Self.mark + (String(data: (try? JSONEncoder().encode(self)) ?? Data(), encoding: .utf8) ?? "") }
-    init(server: String, path: String, name: String, folder: Bool) { (self.server, self.path, self.name, self.folder) = (server, path, name, folder) }
-    init(text: String) throws {
-        guard text.hasPrefix(Self.mark) else { throw CocoaError(.coderInvalidValue) }
-        self = try JSONDecoder().decode(Self.self, from: Data(text.dropFirst(Self.mark.count).utf8))
+    static func text(_ things: [Carried]) -> String { mark + (String(data: (try? JSONEncoder().encode(things)) ?? Data(), encoding: .utf8) ?? "") }
+    static func read(_ text: String) throws -> [Carried] {
+        guard text.hasPrefix(mark) else { throw CocoaError(.coderInvalidValue) }
+        return try JSONDecoder().decode([Carried].self, from: Data(text.dropFirst(mark.count).utf8))
     }
+    /// A file of this Mac.
+    init(_ url: URL) { self.init(server: "", path: url.path(percentEncoded: false).replacing(/(.)\/$/) { String($0.1) }, name: url.lastPathComponent, folder: (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false) }
+    init(server: String, path: String, name: String, folder: Bool) { (self.server, self.path, self.name, self.folder) = (server, path, name, folder) }
 }
 
 /// What can be dropped on a folder: files of this Mac, or of another server.
 nonisolated enum Dropped: Transferable {
-    case file(URL), carried(Carried)
+    case file(URL), carried([Carried])
     static var transferRepresentation: some TransferRepresentation {
+        // What comes from here is known by its place; from elsewhere it is a file.
+        ProxyRepresentation(importing: { (text: String) in Dropped.carried(try Carried.read(text)) })
         ProxyRepresentation(importing: { (url: URL) in Dropped.file(url) })
-        ProxyRepresentation(importing: { (text: String) in Dropped.carried(try Carried(text: text)) })
     }
+    var things: [Carried] { switch self { case .file(let url): [Carried(url)]; case .carried(let things): things } }
 }
 
-/// Files of one or two servers side by side. What is dragged across goes
-/// straight from one to the other.
+/// Files as in the file manager of the system: places at the side, a folder, and
+/// a second one beside it when somebody wants it.
 struct FilesPage: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         @Bindable var files = model.files
-        let syncs = model.features.has("syncs"), pair = files.pair
-        VStack(spacing: 0) {
-            if syncs || model.features.has("copies") {
-                HStack(spacing: 6) {
-                    Tabs(options: [(false, "Files", 0)] + (syncs ? [(true, "Kept the same", model.features.syncs.count)] : []), chosen: $files.same)
-                    if !files.same {
-                        if model.features.has("copies") { Button("Compare both folders") { files.comparing = pair }.disabled(pair == nil).help(pair == nil ? "Open a folder on each side first" : "What is different between them") }
-                        if syncs, let pair, pair.a.server.isEmpty != pair.b.server.isEmpty { Button("Keep them the same") { files.beginning = pair } }
-                    } else { Button("Keep a folder the same") { files.beginning = FilesModel.Pair.empty } }
+        HStack(spacing: 0) {
+            Places().frame(width: 212 * Metrics.zoom)
+            Ink.line.frame(width: 1)
+            if files.same, model.features.has("syncs") {
+                VStack(spacing: 0) {
+                    Intro(text: "Folders that Fleet keeps the same here and there, as long as the controller runs") { Button("Keep a folder the same") { files.beginning = FilesModel.Pair.empty }.buttonStyle(.normal) }
+                    SyncList { files.beginning = FilesModel.Pair.empty }
                 }
-                .buttonStyle(.normal).padding(.trailing, Metrics.edge).overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
-            }
-            if files.same, syncs { SyncList { files.beginning = FilesModel.Pair.empty } } else {
+            } else {
                 HStack(spacing: 0) {
-                    if let left = files.left { pane(left, beside: files.right, isLeft: true) }
-                    Ink.line.frame(width: 1)
-                    if let right = files.right { pane(right, beside: files.left, isLeft: false) } else { second }
+                    if let left = files.left { side(left, false) }
+                    if let right = files.right { Ink.line.frame(width: 1); side(right, true) }
                 }
             }
         }
@@ -96,50 +110,89 @@ struct FilesPage: View {
             let mac = pair.a.server.isEmpty ? pair.a : pair.b, other = pair.a.server.isEmpty ? pair.b : pair.a
             NewSync(local: mac.path, server: other.server, remote: other.path, fromMac: pair.a.server.isEmpty).environment(model)
         }
+        .searchable(text: Binding(get: { files.active?.search ?? "" }, set: { files.active?.search = $0 }), placement: .toolbar, prompt: "Search")
         .onAppear { if files.left == nil { files.begin(model.servers.first { $0.health != .offline }?.name ?? "") } }
     }
 
-    /// The other half, until something is opened there.
-    private var second: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Head("Open beside it", height: 48)
-            Ink.line.frame(height: 1)
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    place("", "This Mac", "Your own files")
-                    ForEach(model.servers.filter { $0.health != .offline && $0.name != model.files.left?.server }) { place($0.name, $0.name, $0.group) }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func place(_ server: String, _ name: String, _ about: String) -> some View {
-        Button { model.files.put(server, left: false) } label: { Line { Text(name).fontWeight(.medium).frame(width: 150 * Metrics.zoom, alignment: .leading); Text(about).foregroundStyle(Ink.text2); Spacer() } }.buttonStyle(.plain)
-    }
-
-    private func pane(_ browser: Browser, beside other: Browser?, isLeft: Bool) -> some View {
+    private func side(_ browser: Browser, _ right: Bool) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Menu {
-                    Button("This Mac") { model.files.put("", left: isLeft) }
-                    Divider()
-                    ForEach(model.servers.filter { $0.health != .offline }) { server in Button(server.name) { model.files.put(server.name, left: isLeft) } }
-                } label: {
-                    HStack(spacing: 7) {
-                        Text(browser.server.isEmpty ? "This Mac" : browser.server).font(.heading)
-                        Text(model.server(browser.server)?.group ?? "").font(.reading).foregroundStyle(Ink.text3)
-                        Image(systemName: "chevron.down").font(.sized(9, .bold)).foregroundStyle(Ink.text3)
-                    }
-                    .contentShape(Rectangle())
+            if model.files.right != nil {
+                HStack(spacing: 7) {
+                    Image(nsImage: FileIcons.folder).resizable().frame(width: 16, height: 16)
+                    Text(browser.title).fontWeight(.semibold)
+                    Text(browser.server.isEmpty ? "This Mac" : browser.server).foregroundStyle(.secondary)
+                    Spacer()
+                    if right { Button { model.files.closeRight() } label: { Image(systemName: "xmark").font(.sized(10, .bold)).frame(width: 24, height: 24).contentShape(Rectangle()) }.buttonStyle(.plain).foregroundStyle(.secondary).help("Close this side") }
                 }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("Choose another place")
-                Spacer()
-                if !isLeft { Button { model.files.closeRight() } label: { Image(systemName: "xmark").font(.sized(10, .bold)).foregroundStyle(Ink.text3).frame(width: 26, height: 26).contentShape(Rectangle()) }.buttonStyle(.plain).help("Close this side").accessibilityLabel("Close this side") }
+                .font(.sized(13)).lineLimit(1).padding(.horizontal, 12).frame(height: 34 * Metrics.zoom).background(model.files.isRight == right ? Ink.picked : .clear)
             }
-            .padding(.leading, 16).padding(.trailing, 10).frame(height: 42 * Metrics.zoom)
-            FilesPanel(browser: browser, other: other).id(ObjectIdentifier(browser))
+            FilePane(browser: browser).id(ObjectIdentifier(browser))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .simultaneousGesture(TapGesture().onEnded { model.files.isRight = right })
+    }
+}
+
+/// Where one can look: folders of this Mac, and the servers.
+private struct Places: View {
+    @Environment(AppModel.self) private var model
+    @State private var home: String?
+
+    var body: some View {
+        let files = model.files, here = files.active
+        ScrollView {
+            VStack(alignment: .leading, spacing: 1) {
+                title("This Mac")
+                ForEach([("Home", "house", ""), ("Desktop", "menubar.dock.rectangle", "/Desktop"), ("Documents", "doc", "/Documents"), ("Downloads", "arrow.down.circle", "/Downloads")], id: \.0) { place in
+                    let path = home.map { $0 + place.2 }
+                    PlaceRow(symbol: place.1, title: place.0, picked: !files.same && here?.server == "" && here?.path == path) { go("", path) } drop: { things in if let path { open("", path) { model.bring(things, to: $0) } } }
+                }
+                title("Servers")
+                ForEach(model.servers) { server in
+                    PlaceRow(symbol: "server.rack", title: server.name, picked: !files.same && here?.server == server.name) { go(server.name) }.disabled(server.health == .offline).opacity(server.health == .offline ? 0.45 : 1).help(server.health == .offline ? "It does not answer" : server.system)
+                }
+                if model.features.has("syncs") {
+                    title("Together")
+                    PlaceRow(symbol: "arrow.triangle.2.circlepath", title: "Kept the same", count: model.features.syncs.count, picked: files.same) { files.same = true }
+                }
+            }
+            .padding(.horizontal, 10).padding(.bottom, 12)
+        }
+        .background(Ink.hover)
+        .task { home = model.client == nil ? "/Users/you" : try? await model.client?.places().local.initialRoot }
+    }
+
+    private func title(_ text: String) -> some View { Text(text).font(.sized(11, .semibold)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.top, 14).padding(.bottom, 4).accessibilityAddTraits(.isHeader) }
+    private func go(_ server: String, _ path: String? = nil) {
+        model.files.go(server, path)
+        if let browser = model.files.active { Task { await browser.start(model.client) } }
+    }
+    private func open(_ server: String, _ path: String, _ then: @escaping (Browser) -> Void) {
+        go(server, path)
+        if let browser = model.files.active { Task { await browser.load(path, model.client); then(browser) } }
+    }
+
+    private struct PlaceRow: View {
+        var symbol, title: String
+        var count = 0
+        var picked: Bool
+        var go: () -> Void
+        var drop: (([Carried]) -> Void)?
+        @State private var over = false
+        @State private var dropping = false
+        var body: some View {
+            Button(action: go) {
+                HStack(spacing: 8) {
+                    Image(systemName: symbol).font(.sized(13)).foregroundStyle(picked ? Ink.text : Ink.text2).frame(width: 20)
+                    Text(title)
+                    Spacer(minLength: 0)
+                    if count > 0 { Text("\(count)").foregroundStyle(.secondary).monospacedDigit() }
+                }
+                .font(.sized(13)).lineLimit(1).padding(.horizontal, 8).frame(height: 28 * Metrics.zoom)
+                .background(dropping ? Color.accentColor.opacity(0.35) : picked ? Ink.picked : over ? Ink.hover : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous)).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).onHover { over = $0 }
+            .dropDestination(for: Dropped.self) { items, _ in guard let drop else { return false }; drop(items.flatMap(\.things)); return true } isTargeted: { dropping = $0 && drop != nil }
+        }
     }
 }

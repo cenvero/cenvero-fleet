@@ -26,7 +26,7 @@ struct RootView: View {
                     // What was there goes at once and only the new page fades in: two
                     // pages of text through each other cannot be read. A page keeps its
                     // place while a server is open on top of it.
-                    VStack(spacing: 0) { if let room = model.room, model.page != .room(room) { RoomBar(room: room) }; page }.transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: still ? 0 : 6)), removal: .identity)).id(model.spot)
+                    page.transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: still ? 0 : 6)), removal: .identity)).id(model.spot)
                         .opacity(model.path.isEmpty ? 1 : 0).animation(model.path.isEmpty ? Motion.page.animation : nil, value: model.path.isEmpty).allowsHitTesting(model.path.isEmpty).accessibilityHidden(!model.path.isEmpty)
                     // Every server has a page of its own: nothing of the last one may stay when one follows the other.
                     if let name = model.path.last { ServerView(name: name).id(name).background(Ink.ground).transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: still ? 0 : 12)), removal: .identity)) }
@@ -72,10 +72,13 @@ struct RootView: View {
 
     private var title: String {
         // A page that has its name in large does not say it twice.
-        switch model.page { case .home, .everything, .room: ""; default: model.place?.title ?? "Fleet" }
+        switch model.page { case .home, .everything, .room: ""; case .files: model.files.same ? "Kept the same" : model.files.active?.title ?? "Files"; default: model.place?.title ?? "Fleet" }
     }
     private var subtitle: String {
-        guard let server = model.current else { return "" }
+        guard let server = model.current else {
+            guard model.page == .files, !model.files.same, let browser = model.files.active else { return "" }
+            return browser.server.isEmpty ? "This Mac" : browser.server
+        }
         return [server.doing, server.system].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
@@ -90,6 +93,10 @@ struct RootView: View {
                 if server.health != .offline { Button("Files", systemImage: "folder") { model.files.begin(server.name); model.show(.files) }.help("Files on \(server.name)") }
                 Menu("More", systemImage: "ellipsis") { ServerActions(names: [server.name]) }.menuIndicator(.hidden)
             }
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+        }
+        if model.page == .files, model.path.isEmpty, !model.files.same, let browser = model.files.active {
+            ToolbarItemGroup(placement: .primaryAction) { FileTools(model: model, browser: browser, beside: true) }
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
         ToolbarItemGroup(placement: .primaryAction) {
@@ -208,7 +215,14 @@ private struct Sidebar: View {
         VStack(spacing: 0) {
             SearchButton().padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 16)
             ScrollView {
-                VStack(spacing: 4) { ForEach(stops, id: \.self) { row($0) } }.padding(.horizontal, 12)
+                VStack(spacing: 4) {
+                    ForEach(stops, id: \.self) { stop in
+                        row(stop)
+                        // Only the place one is in is open: that is all there is to know for getting around.
+                        if here == stop { inside(stop).transition(.opacity.combined(with: .offset(y: -6))) }
+                    }
+                }
+                .padding(.horizontal, 12).padding(.bottom, 8).moves(.slide, here)
             }
             .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
             .focusable().focused($focused).focusEffectDisabled().onMoveCommand(perform: move)
@@ -221,12 +235,34 @@ private struct Sidebar: View {
         Button { focused = true; go(stop) } label: {
             switch stop {
             case .home: PlaceLine(symbol: "house", title: "Home", inside: "How everything is", picked: here == stop)
-            case .servers: PlaceLine(symbol: "server.rack", title: "Servers", inside: servers, picked: here == stop)
-            case .room(let room): PlaceLine(symbol: room.symbol, title: room.title, inside: room.inside, count: model.asking(in: room), picked: here == stop)
+            case .servers: PlaceLine(symbol: "server.rack", title: "Servers", inside: servers, picked: model.page == .servers, open: here == stop)
+            case .room(let room): PlaceLine(symbol: room.symbol, title: room.title, inside: room.inside, count: model.asking(in: room), picked: model.page == .room(room), open: here == stop)
             case .activity: PlaceLine(symbol: "waveform.path.ecg", title: "Activity", inside: "What happened, and when", picked: here == stop)
             }
         }
         .buttonStyle(.plain).accessibilityAddTraits(here == stop ? .isSelected : [])
+    }
+
+    /// The pages of a place, and the groups of the servers.
+    @ViewBuilder private func inside(_ stop: Stop) -> some View {
+        switch stop {
+        case .room(let room):
+            VStack(spacing: 1) {
+                ForEach(model.pages(of: room), id: \.self) { place in
+                    PageLine(title: place.title, state: model.standing(place).asks ? "•" : "", picked: model.place == place) { focused = true; model.visit(place) }
+                }
+            }
+            .padding(.bottom, 8)
+        case .servers:
+            VStack(spacing: 1) {
+                ForEach(model.grouped, id: \.name) { group in
+                    PageLine(title: group.name, state: "\(group.servers.count)", picked: model.page == .group(group.name)) { focused = true; model.show(.group(group.name)) }.contextMenu { GroupActions(name: group.name) }
+                }
+                PageLine(title: "New group", symbol: "plus", picked: false) { model.newGroup() }
+            }
+            .padding(.bottom, 8)
+        default: EmptyView()
+        }
     }
 
     private var servers: String {
@@ -243,15 +279,40 @@ private struct Sidebar: View {
     }
 }
 
+/// A page inside a place of the side bar.
+private struct PageLine: View {
+    var title: String
+    var symbol: String?
+    var state = ""
+    var picked: Bool
+    var go: () -> Void
+    @State private var over = false
+    init(title: String, symbol: String? = nil, state: String = "", picked: Bool, go: @escaping () -> Void) { (self.title, self.symbol, self.state, self.picked, self.go) = (title, symbol, state, picked, go) }
+    var body: some View {
+        Button(action: go) {
+            HStack(spacing: 7) {
+                if let symbol { Image(systemName: symbol).font(.sized(11, .semibold)) }
+                Text(title)
+                Spacer(minLength: 4)
+                Text(state).monospacedDigit().foregroundStyle(state == "•" ? Ink.amber : Ink.text3)
+            }
+            .font(.sized(14, picked ? .semibold : .regular)).foregroundStyle(picked ? Ink.text : Ink.text2).lineLimit(1).padding(.leading, 56).padding(.trailing, 14).frame(height: 32 * Metrics.zoom)
+            .background(picked ? Ink.picked : over ? Ink.hover : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous).inset(by: 0)).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).onHover { over = $0 }.accessibilityAddTraits(picked ? .isSelected : [])
+    }
+}
+
 /// A place in the side bar: its name, and what one finds there.
 private struct PlaceLine: View {
     var symbol, title, inside: String
     var count = 0
     var picked = false
+    var open = false
     @State private var over = false
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol).font(.sized(15)).foregroundStyle(picked ? Ink.text : Ink.text2).frame(width: 34 * Metrics.zoom, height: 34 * Metrics.zoom).background(picked ? Ink.picked : Ink.hover, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            Image(systemName: symbol).font(.sized(15)).foregroundStyle(picked || open ? Ink.text : Ink.text2).frame(width: 34 * Metrics.zoom, height: 34 * Metrics.zoom).background(picked ? Ink.picked : Ink.hover, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.sized(15, .medium)).foregroundStyle(Ink.text)
                 Text(inside).font(.sized(12)).foregroundStyle(Ink.text3)
@@ -286,12 +347,9 @@ private struct StatusBar: View {
 
     var body: some View {
         let running = model.jobs.active.count + model.features.jobs.count { !$0.isOver }
-        // The overview says so itself.
-        let waiting = model.page == .home && model.path.isEmpty ? 0 : model.books.asking.count + model.approvals.count { $0.status == "pending" }
-        if !model.online || running > 0 || waiting > 0 || !model.moving.isEmpty {
+        if !model.online || running > 0 || !model.moving.isEmpty, model.page != .files || !model.online {
             HStack(spacing: 0) {
                 if !model.online { part { Sign(kind: .waiting); Text("Connecting again") } }
-                if waiting > 0 { Button { if let run = model.books.asking.first { model.remembered = .fleet; model.show(.automation); model.books.open(run: run.id, in: model) } else { model.show(.approvals) } } label: { part { Text(waiting == 1 ? "1 waits for you" : "\(waiting) wait for you").foregroundStyle(Ink.amber) } } }
                 if running > 0 { Button { model.jobs.listOpen.toggle() } label: { part { Text(running == 1 ? "1 running" : "\(running) running") } }.popover(isPresented: Binding(get: { model.jobs.listOpen }, set: { model.jobs.listOpen = $0 }), arrowEdge: .top) { JobList().environment(model) } }
                 if let moving = model.moving.first { Button { model.show(.files) } label: { part { Text(moving.title); Text(moving.progress.percent).foregroundStyle(Ink.text3) } } }
                 Spacer()

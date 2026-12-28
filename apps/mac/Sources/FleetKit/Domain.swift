@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Cenvero / Shubhdeep Singh
 
 import Foundation
+import UniformTypeIdentifiers
 
 /// What the app says about a server at first sight.
 public enum Health: String, Sendable, Codable {
@@ -127,10 +128,58 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     /// It points somewhere else, to a file or a folder.
     public var isLink: Bool
     public var size: Int64
-    public var changed: String
+    public var modified: Date?
+    /// The permission bits, such as 0o644; nil where the server says nothing about them.
+    public var mode: Int?
     public var path: String
-    public init(name: String, isFolder: Bool = false, isLink: Bool = false, size: Int64, changed: String, path: String = "") {
-        self.name = name; self.isFolder = isFolder; self.isLink = isLink; self.size = size; self.changed = changed; self.path = path
+    /// What it is, in the words of the system: "Folder", "PNG image".
+    public var kind: String
+
+    public init(name: String, isFolder: Bool = false, isLink: Bool = false, size: Int64, modified: Date? = nil, mode: Int? = nil, path: String = "") {
+        (self.name, self.isFolder, self.isLink, self.size, self.modified, self.mode, self.path) = (name, isFolder, isLink, size, modified, mode, path)
+        kind = isFolder ? "Folder" : isLink ? "Alias" : FileNames.kind(of: name)
+    }
+    /// To sort by; without a date it comes last.
+    public var moment: Date { modified ?? .distantPast }
+    public var isArchive: Bool { !isFolder && [".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz"].contains { name.lowercased().hasSuffix($0) } }
+}
+
+/// What can be told and made from the name of a file.
+public enum FileNames {
+    /// Two endings that belong together stay together: "shop.tar.gz".
+    public static func split(_ name: String) -> (stem: String, ending: String) {
+        let lower = name.lowercased()
+        for double in [".tar.gz", ".tar.bz2", ".tar.xz"] where lower.hasSuffix(double) && lower.count > double.count { return (String(name.dropLast(double.count)), String(name.suffix(double.count))) }
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex, name.index(after: dot) != name.endIndex else { return (name, "") }
+        return (String(name[..<dot]), String(name[dot...]))
+    }
+    /// A name that is not taken yet: "a.log", then "a 2.log".
+    public static func free(_ name: String, among taken: Set<String>) -> String {
+        guard taken.contains(name) else { return name }
+        let (stem, ending) = split(name)
+        var n = 2
+        while taken.contains("\(stem) \(n)\(ending)") { n += 1 }
+        return "\(stem) \(n)\(ending)"
+    }
+    public static func type(of name: String) -> UTType {
+        let ending = (name as NSString).pathExtension
+        // The system knows none for these, and they are what one meets on servers.
+        if ["conf", "cfg", "ini", "env", "service", "log", "toml", "lock"].contains(ending.lowercased()) || ending.isEmpty { return .plainText }
+        return UTType(filenameExtension: ending) ?? .data
+    }
+    public static func kind(of name: String) -> String {
+        let ending = (name as NSString).pathExtension
+        if ending.isEmpty { return "Document" }
+        let known = ["conf": "Configuration", "cfg": "Configuration", "ini": "Configuration", "env": "Configuration", "service": "Service", "toml": "Configuration", "log": "Log file"]
+        if let words = known[ending.lowercased()] { return words }
+        return UTType(filenameExtension: ending)?.localizedDescription.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "\(ending.uppercased()) file"
+    }
+    /// The folder a path is in.
+    public static func parent(_ path: String, windows: Bool) -> String? {
+        let mark: Character = windows ? "\\" : "/", parts = path.split(separator: mark)
+        guard let last = parts.last else { return nil }
+        if windows { return parts.count == 1 ? nil : parts.count == 2 ? parts[0] + "\\" : String(path.dropLast(last.count + (path.hasSuffix("\\") ? 2 : 1))) }
+        return parts.count == 1 ? "/" : "/" + parts.dropLast().joined(separator: "/")
     }
 }
 
