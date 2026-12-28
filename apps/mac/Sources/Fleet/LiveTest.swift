@@ -375,6 +375,15 @@ enum LiveTest {
         model.show(.home)
         model.terminals.current?.session.view.send(txt: "echo \"still-$((40+2))\"\n")
         await until("it goes on in the background", model.terminals.current?.lastLines(6) ?? "") { model.terminals.current?.lastLines(6).contains("still-42") == true }
+        // The servers of this test are this machine, so its processes can be seen.
+        model.terminals.current?.session.view.send(txt: "echo \"shell-$$-\"\n")
+        func shell() -> pid_t? { (model.terminals.current?.lastLines(6)).flatMap { $0.firstMatch(of: /shell-(\d+)-/) }.flatMap { pid_t($0.1) } }
+        await until("the shell says who it is", model.terminals.current?.lastLines(6) ?? "") { shell() != nil }
+        if let pid = shell() {
+            check("it runs", kill(pid, 0) == 0)
+            check("the app may quit", Quitting().applicationShouldTerminate(NSApp) == .terminateNow)
+            await until("no shell stays on a server when the app quits", seconds: 5, "\(pid)") { kill(pid, 0) != 0 && errno == ESRCH }
+        }
         if let tab = model.terminals.current { model.terminals.close(tab.id) }
         check("a closed tab is gone", model.terminals.sessions.isEmpty)
 

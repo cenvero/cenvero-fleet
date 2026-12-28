@@ -5,6 +5,7 @@ import SwiftUI
 
 @main
 struct FleetApp: App {
+    @NSApplicationDelegateAdaptor(Quitting.self) private var quitting
     @State private var model = AppModel()
     @AppStorage("menuBar") private var menuBar = true
     init() { quietScrollBars() }

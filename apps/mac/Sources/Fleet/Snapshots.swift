@@ -181,6 +181,17 @@ enum Snapshots {
             try? bar.representation(using: .png, properties: [:])?.write(to: URL(filePath: "\(folder)/20b-menu-bar-mark.png"))
         }
         if !quiet { await many(model, window, folder) }
+        if !quiet || ProcessInfo.processInfo.environment["FLEET_TRY"] != nil {
+            // Quitting with a shell open and a controller that does not answer.
+            model.addingServer = false
+            try? await Task.sleep(for: .milliseconds(700))
+            OpenShells.shared.add("nobody", FleetClient(socket: "/nowhere/fleet.sock"))
+            atexit { print("ok   window: the app quits, also when nobody answers"); fflush(stdout) }
+            NSApp.terminate(nil)
+            try? await Task.sleep(for: .seconds(6))
+            print("BAD  window: the app does not quit"); fflush(stdout)
+            _exit(1)
+        }
         exit(0) // terminate would ask an open sheet first
     }
 

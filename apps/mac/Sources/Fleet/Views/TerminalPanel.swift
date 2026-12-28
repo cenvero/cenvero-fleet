@@ -67,6 +67,34 @@ struct TerminalPanel: View {
     }
 }
 
+/// The shells this app has open on servers, often with all rights. None may stay
+/// there when the app quits: the controller alone notices only after 15 minutes.
+final class OpenShells {
+    static let shared = OpenShells()
+    private var open: [String: FleetClient] = [:]
+    func add(_ id: String, _ client: FleetClient) { open[id] = client }
+    /// Reports whether it was still open.
+    func remove(_ id: String) -> Bool { open.removeValue(forKey: id) != nil }
+    /// Closes all of them and waits for that, but not longer than this. It waits on
+    /// the main thread on purpose: when the app quits by itself, as after an update,
+    /// nothing else that belongs there gets its turn any more.
+    func closeAll(within seconds: Double = 1.5) {
+        let all = open, done = DispatchSemaphore(value: 0)
+        guard !all.isEmpty else { return }
+        open = [:]
+        Task.detached(priority: .userInitiated) {
+            await withTaskGroup(of: Void.self) { group in for (id, client) in all { group.addTask { try? await client.closeTerminal(id) } } }
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + seconds)
+    }
+}
+
+/// Ends the open shells before the app quits.
+final class Quitting: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply { OpenShells.shared.closeAll(); return .terminateNow }
+}
+
 /// A shell on a server: what is typed goes out in order, what it prints comes in.
 @Observable
 final class TerminalSession: NSObject {
@@ -102,6 +130,7 @@ final class TerminalSession: NSObject {
             let size = view.getTerminal().getDims()
             let terminal = try await client.openTerminal(server, columns: max(20, size.cols), rows: max(5, size.rows))
             id = terminal.id
+            OpenShells.shared.add(terminal.id, client)
             defer { close(terminal.id, client) }
             var after = "0", failures = 0
             while !Task.isCancelled {
@@ -141,6 +170,7 @@ final class TerminalSession: NSObject {
 
     private func close(_ terminal: String, _ client: FleetClient) {
         id = nil
+        guard OpenShells.shared.remove(terminal) else { return }
         Task { try? await client.closeTerminal(terminal) }
     }
 
