@@ -30,7 +30,9 @@ const byHand = "MAILTO=ada\n*/5 * * * * /usr/local/bin/check --all\n"
 
 func scheduleDaemon(t *testing.T) (*daemon, *shells) {
 	t.Helper()
-	d, s := newDaemon(t), newShells(t, map[string]string{"crontab": crontabProgram})
+	// Made first, so that its folder goes away after the daemon has stopped.
+	s := newShells(t, map[string]string{"crontab": crontabProgram})
+	d := newDaemon(t)
 	for _, name := range []string{"web-01", "db-01", "far-01"} {
 		d.server(name)
 	}

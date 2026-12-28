@@ -40,7 +40,9 @@ END`
 
 func portsDaemon(t *testing.T) (*daemon, *shells) {
 	t.Helper()
-	d, s := newDaemon(t), newShells(t, map[string]string{"ufw": ufwProgram, "ss": ssProgram, "uname": "echo Linux"})
+	// Made first, so that its folder goes away after the daemon has stopped.
+	s := newShells(t, map[string]string{"ufw": ufwProgram, "ss": ssProgram, "uname": "echo Linux"})
+	d := newDaemon(t)
 	d.server("web-01")
 	d.server("far-01")
 	s.away("far-01", true)

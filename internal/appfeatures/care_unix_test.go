@@ -234,7 +234,9 @@ func TestTheInventory(t *testing.T) {
 // driftDaemon has a server whose files are in a folder of this machine.
 func driftDaemon(t *testing.T) (*daemon, *shells) {
 	t.Helper()
-	d, s := newDaemon(t), newShells(t, map[string]string{})
+	// Made first, so that its folder goes away after the daemon has stopped.
+	s := newShells(t, map[string]string{})
+	d := newDaemon(t)
 	d.server("web-01", func(r *core.ServerRecord) { r.Capabilities = agent.DetectCapabilities() })
 	d.play(s.answer)
 	files := agent.NewFileManagerKeeping(s.file("web-01", "replaced")).(interface {

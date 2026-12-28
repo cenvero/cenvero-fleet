@@ -22,7 +22,9 @@ import (
 
 func jobDaemon(t *testing.T) (*daemon, *shells) {
 	t.Helper()
-	d, s := newDaemon(t), newShells(t, map[string]string{})
+	// Made first, so that its folder goes away after the daemon has stopped.
+	s := newShells(t, map[string]string{})
+	d := newDaemon(t)
 	d.server("web-01")
 	d.server("win-01", func(r *core.ServerRecord) { r.Observed.OS = "windows" })
 	d.play(s.answer)
