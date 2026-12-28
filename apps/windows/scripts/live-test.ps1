@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Cenvero / Shubhdeep Singh
-# live-test.ps1 -App FleetApp.exe -Tools FOLDER -Output FOLDER: uses the app
+# live-test.ps1 -App FleetApp.exe -Tools FOLDER -Output FOLDER -Part NAME: uses the app
 # against a real daemon with three real agents on this machine (see
 # LiveTest.cs): two run on Windows, and one in a small Linux system in WSL, as
 # only that has a shell for the terminal. Everything is in a temporary folder.
-param([Parameter(Mandatory)][string]$App, [Parameter(Mandatory)][string]$Tools, [Parameter(Mandatory)][string]$Output)
+param([Parameter(Mandatory)][string]$App, [Parameter(Mandatory)][string]$Tools, [Parameter(Mandatory)][string]$Output, [ValidateSet("", "servers", "files")][string]$Part = "")
 $ErrorActionPreference = "Stop"
 # In the user's own folder: the app does not start a fleet that others could change.
 $work = Join-Path ([IO.Path]::GetTempPath()) ("fleet-live-" + [Guid]::NewGuid().ToString("N").Substring(0, 6))
@@ -14,6 +14,8 @@ Copy-Item "$Tools\fleet.exe", "$Tools\fleet-agent.exe" "$work\bin"
 $env:FLEET_PROGRAM = "$work\bin\fleet.exe"
 $env:FLEET_CONFIG_DIR = "$work\config"
 $env:FLEET_LIVE = $Output
+# One half of it, so that both can run side by side; without it all of it.
+$env:FLEET_LIVE_PART = $Part
 $env:FLEET_LIVE_PIDS = "$work\pids"
 
 # WSL 1 shares the network of the computer and needs no virtual machine.
