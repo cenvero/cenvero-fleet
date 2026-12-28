@@ -142,7 +142,7 @@ enum Snapshots {
         saveIcon("\(folder)/0-icon.png")
         #endif
         model.features.show(DemoFeatures(), withGuards: false)
-        if !quiet || ProcessInfo.processInfo.environment["FLEET_TRY"] != nil { await tryWindow(model, window); await tryFiles(model, window) }
+        if !quiet || ProcessInfo.processInfo.environment["FLEET_TRY"] != nil { await tryWindow(model, window); await tryFloating(model, folder); await tryFiles(model, window) }
         let wanted = ProcessInfo.processInfo.environment["FLEET_SCENES"]?.split(separator: ",").map(String.init)
         for scene in scenes {
             if quiet, let wanted, !wanted.contains(scene.name) { scene.prepare(model); continue }
@@ -185,6 +185,32 @@ enum Snapshots {
     }
 
     /// The file manager with the made-up files: what one does with keys and clipboard.
+    /// A floating terminal, in a window made like that of the app but out of sight.
+    private static func tryFloating(_ model: AppModel, _ folder: String) async {
+        let host = NSHostingController(rootView: TerminalWindow(server: "web-01").environment(model))
+        host.sceneBridgingOptions = .all
+        let window = NSWindow(contentViewController: host)
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 820, height: 480))
+        if quiet { window.setFrameOrigin(NSPoint(x: -3000, y: 300)) } else { window.center() }
+        window.orderFront(nil)
+        func level(_ wanted: NSWindow.Level) async -> Bool { for _ in 0..<40 where window.level != wanted { try? await Task.sleep(for: .milliseconds(50)) }; return window.level == wanted }
+        let was = model.terminals.inFront
+        model.terminals.inFront = []
+        let first = await level(.normal)
+        model.terminals.inFront = ["db-01"]
+        try? await Task.sleep(for: .milliseconds(200))
+        let other = window.level == .normal
+        model.terminals.inFront = ["web-01"]
+        let front = await level(.floating)
+        await shoot(window, "\(folder)/21-floating.png")
+        model.terminals.inFront = []
+        let last = await level(.normal)
+        print(first && other && front && last ? "ok   window: a floating terminal stays in front when it is told to, and only that one" : "BAD  window: floating terminal \(first) \(other) \(front) \(last)"); fflush(stdout)
+        model.terminals.inFront = was
+        window.close()
+    }
+
     /// Every page in windows of every size: none may want more than there is, and
     /// two servers have to be there at the same time.
     private static func tryWindow(_ model: AppModel, _ window: NSWindow) async {

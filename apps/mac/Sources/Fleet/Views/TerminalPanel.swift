@@ -12,9 +12,30 @@ struct TerminalWindow: View {
     var server: String
 
     var body: some View {
-        TerminalPanel(server: server).id(server).padding(8).background(SwiftUI.Color(hex: 0x121213))
-            .navigationTitle(server).navigationSubtitle(model.server(server)?.system ?? "Terminal")
-            .preferredColorScheme(.dark).frame(minWidth: 560, minHeight: 320)
+        let inFront = model.terminals.inFront.contains(server)
+        TerminalPanel(server: server).id(server).padding(8).background(SwiftUI.Color(hex: 0x121213)).background(InFront(on: inFront))
+            // Whoever types has to know where.
+            .navigationTitle(server).navigationSubtitle([model.server(server)?.group, model.server(server)?.system].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: ", "))
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Toggle(isOn: Binding(get: { inFront }, set: { if $0 { model.terminals.inFront.insert(server) } else { model.terminals.inFront.remove(server) } })) { Label("Keep in front", systemImage: inFront ? "pin.fill" : "pin").labelStyle(.titleAndIcon) }
+                        .help(inFront ? "It stays above all other windows. Click to let it go behind them" : "Stays above all other windows, also those of other apps")
+                }
+            }
+            .preferredColorScheme(.dark).frame(minWidth: 420, minHeight: 240)
+    }
+}
+
+/// Holds its window above all others, or lets it go again.
+private struct InFront: NSViewRepresentable {
+    var on: Bool
+    func makeNSView(context: Context) -> Holder { Holder() }
+    func updateNSView(_ view: Holder, context: Context) { view.on = on }
+
+    final class Holder: NSView {
+        var on = false { didSet { apply() } }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); apply() }
+        private func apply() { window?.level = on ? .floating : .normal }
     }
 }
 

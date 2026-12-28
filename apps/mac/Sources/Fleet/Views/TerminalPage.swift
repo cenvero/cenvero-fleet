@@ -20,6 +20,8 @@ final class TerminalCenter {
 
     /// The one that is shown beside the chosen one.
     var beside: UUID?
+    /// The servers whose floating terminal stays above all other windows.
+    var inFront = Set(UserDefaults.standard.stringArray(forKey: "terminalsInFront") ?? []) { didSet { UserDefaults.standard.set(inFront.sorted(), forKey: "terminalsInFront") } }
 
     var current: Tab? { sessions.first { $0.id == chosen } ?? sessions.last }
     var second: Tab? { beside == current?.id ? nil : sessions.first { $0.id == beside } }
