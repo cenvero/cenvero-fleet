@@ -189,6 +189,9 @@ final class AppModel {
     /// What is about the fleet itself.
     var generalInsights: [Insight] { insights.filter { $0.server.isEmpty } }
 
+    /// The servers that need somebody, wherever one is in the app, and what is about the fleet itself.
+    var needing: Int { Set(insights.map(\.server)).subtracting([""]).count + generalInsights.count }
+
     /// How things are, in one sentence.
     var headline: String { overview.title }
     var subline: String { overview.more }

@@ -42,9 +42,19 @@ struct FleetMark: Shape {
 /// The mark with the name beside it.
 struct Logo: View {
     var height: CGFloat = 20
+
+    /// The mark alone, in its two colours.
+    struct Symbol: View {
+        var height: CGFloat
+        var body: some View {
+            ZStack { FleetMark(piece: .servers).fill(Ink.text); FleetMark(piece: .computer).fill(Color(red: 1, green: 0.533, blue: 0.243)) }
+                .frame(width: height * FleetMark.size.width / FleetMark.size.height, height: height).accessibilityHidden(true)
+        }
+    }
+
     var body: some View {
         HStack(spacing: height * 0.5) {
-            ZStack { FleetMark(piece: .servers).fill(Ink.text); FleetMark(piece: .computer).fill(Color(red: 1, green: 0.533, blue: 0.243)) }.frame(width: height * FleetMark.size.width / FleetMark.size.height, height: height)
+            Symbol(height: height)
             Text("Cenvero \(Text("Fleet").fontWeight(.bold).foregroundStyle(Ink.text))").font(.sized(height, .medium)).tracking(-0.025 * height).foregroundStyle(Ink.text2)
         }
         .accessibilityElement(children: .ignore).accessibilityLabel("Cenvero Fleet")

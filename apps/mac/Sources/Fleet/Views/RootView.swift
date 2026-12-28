@@ -433,22 +433,54 @@ struct MenuBarView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
 
+    /// Of all servers, whatever the window shows.
+    private var headline: String {
+        let troubled = Set(model.insights.map(\.server))
+        return Wording.fleet(model.servers.count, troubled: troubled.subtracting([""]).count, resting: model.servers.count { !troubled.contains($0.name) && ($0.health == .pending || $0.health == .offline) }).title
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(model.headline).font(.title)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Text(headline).font(.title)
+                Spacer(minLength: 0)
+                Logo.Symbol(height: 15)
+            }
+            .padding(.horizontal, 16).padding(.top, 15).padding(.bottom, 9)
             ForEach(model.insights.prefix(5)) { insight in
-                HStack(alignment: .firstTextBaseline, spacing: 9) {
-                    Sign(kind: insight.kind == .offline ? .failed : .warning)
-                    VStack(alignment: .leading, spacing: 1) { Text(insight.title); Text(insight.detail).font(.quiet).foregroundStyle(Ink.text2) }
+                Item(insight: insight) {
+                    openWindow(id: "main")
+                    NSApp.activate()
+                    if insight.server.isEmpty { model.show(.home) } else { model.open(insight.server) }
                 }
             }
-            Divider()
+            Ink.line.frame(height: 1).padding(.top, 9)
             HStack {
                 Button("Open Fleet") { openWindow(id: "main"); NSApp.activate() }.buttonStyle(.strong)
                 Spacer()
                 Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.quiet)
             }
+            .padding(.horizontal, 16).padding(.vertical, 12)
         }
-        .font(.reading).foregroundStyle(Ink.text).padding(16).frame(width: 330)
+        // On a ground of its own: through glass, what is behind it makes grey text unreadable.
+        .font(.reading).foregroundStyle(Ink.text).frame(width: 340).background(Ink.ground)
+    }
+
+    /// One thing that needs somebody, and the way to it.
+    private struct Item: View {
+        var insight: Insight
+        var go: () -> Void
+        @State private var over = false
+        var body: some View {
+            Button(action: go) {
+                HStack(alignment: .firstTextBaseline, spacing: 9) {
+                    Sign(kind: insight.kind == .offline ? .failed : .warning)
+                    VStack(alignment: .leading, spacing: 1) { Text(insight.title); Text(insight.detail).font(.quiet).foregroundStyle(Ink.text2).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 6).background(over ? Ink.hover : .clear, in: RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous)).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).padding(.horizontal, 8).onHover { over = $0 }
+        }
     }
 }
