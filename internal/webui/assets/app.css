@@ -390,7 +390,7 @@ input[type="search"]::-webkit-search-cancel-button { cursor: pointer; }
   padding-right: max(var(--s4), env(safe-area-inset-right));
 }
 .brand { display: flex; align-items: center; gap: 10px; flex: none; }
-.brand-mark { width: 26px; height: 26px; flex: none; color: var(--text); }
+.brand-mark { width: 24px; height: 22px; flex: none; color: var(--text); }
 .brand-name { font: 400 15px/1 var(--font-display); letter-spacing: -.012em; color: var(--text-2); white-space: nowrap; }
 .brand-name b { font-weight: 600; color: var(--text); }
 

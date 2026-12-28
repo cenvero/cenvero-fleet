@@ -426,7 +426,7 @@ struct MenuBarView: View {
             HStack(spacing: 10) {
                 Text(headline).font(.title)
                 Spacer(minLength: 0)
-                Logo.Symbol(height: 24)
+                Logo.Symbol(height: 21)
             }
             .padding(.horizontal, 16).padding(.top, 15).padding(.bottom, 9)
             ForEach(model.insights.prefix(5)) { insight in

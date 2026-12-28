@@ -4,60 +4,48 @@
 import AppKit
 import SwiftUI
 
-/// The mark of Fleet: a ship that comes towards one, with servers on its deck. The
-/// icon of the app shows the same ship with its fleet (docs/images/icon.svg).
+/// The mark of Fleet: a slanted F whose second arm stands apart. The same shapes as
+/// in docs/images/icon.svg.
 struct FleetMark: Shape {
-    enum Piece { case hull, others, all, small }
-    var piece = Piece.all
+    enum Piece { case letter, arm, small }
+    var piece: Piece
     /// The part of a field of 100 by 100 that it fills.
-    static let field = CGRect(x: 4.7, y: 5, width: 90.6, height: 92.3)
+    static let field = CGRect(x: 2.5, y: 7, width: 95, height: 86)
 
     func path(in rect: CGRect) -> Path {
         let scale = min(rect.width / Self.field.width, rect.height / Self.field.height)
         func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.midX + (x - Self.field.midX) * scale, y: rect.midY + (y - Self.field.midY) * scale) }
         var p = Path()
-        if piece == .others || piece == .all { // the servers, and the wave below
-            p.move(to: at(31, 5)); p.addLine(to: at(69, 5)); p.addQuadCurve(to: at(72, 8), control: at(72, 5)); p.addLine(to: at(72, 14.4))
-            p.addQuadCurve(to: at(69, 17.4), control: at(72, 17.4)); p.addLine(to: at(31, 17.4)); p.addQuadCurve(to: at(28, 14.4), control: at(28, 17.4))
-            p.addLine(to: at(28, 8)); p.addQuadCurve(to: at(31, 5), control: at(28, 5)); p.closeSubpath(); p.move(to: at(31, 21)); p.addLine(to: at(69, 21))
-            p.addQuadCurve(to: at(72, 24), control: at(72, 21)); p.addLine(to: at(72, 30.4)); p.addQuadCurve(to: at(69, 33.4), control: at(72, 33.4))
-            p.addLine(to: at(31, 33.4)); p.addQuadCurve(to: at(28, 30.4), control: at(28, 33.4)); p.addLine(to: at(28, 24))
-            p.addQuadCurve(to: at(31, 21), control: at(28, 21)); p.closeSubpath(); p.move(to: at(31, 37)); p.addLine(to: at(69, 37))
-            p.addQuadCurve(to: at(72, 40), control: at(72, 37)); p.addLine(to: at(72, 44.5)); p.addLine(to: at(50, 38.7)); p.addLine(to: at(28, 44.5))
-            p.addLine(to: at(28, 40)); p.addQuadCurve(to: at(31, 37), control: at(28, 37)); p.closeSubpath(); p.move(to: at(7, 92.7))
-            p.addCurve(to: at(50, 85.2), control1: at(19.5, 92.7), control2: at(27.5, 85.2))
-            p.addCurve(to: at(93, 92.7), control1: at(72.5, 85.2), control2: at(80.5, 92.7)); p.addQuadCurve(to: at(95.3, 95), control: at(95.3, 92.7))
-            p.addQuadCurve(to: at(93, 97.3), control: at(95.3, 97.3)); p.addCurve(to: at(50, 89.8), control1: at(78, 97.3), control2: at(72, 89.8))
-            p.addCurve(to: at(7, 97.3), control1: at(28, 89.8), control2: at(22, 97.3)); p.addQuadCurve(to: at(4.7, 95), control: at(4.7, 97.3))
-            p.addQuadCurve(to: at(7, 92.7), control: at(4.7, 92.7)); p.closeSubpath()
-        }
-        if piece == .hull || piece == .all {
-            p.move(to: at(50, 43.5)); p.addLine(to: at(86.8, 53.2)); p.addQuadCurve(to: at(90.2, 58.7), control: at(91, 54.5))
-            p.addCurve(to: at(75, 84.2), control1: at(88, 69.5), control2: at(82.6, 77.8))
-            p.addCurve(to: at(50, 79.5), control1: at(68.5, 81.3), control2: at(59.5, 79.5))
-            p.addCurve(to: at(25, 84.2), control1: at(40.5, 79.5), control2: at(31.5, 81.3))
-            p.addCurve(to: at(9.8, 58.7), control1: at(17.4, 77.8), control2: at(12, 69.5)); p.addQuadCurve(to: at(13.2, 53.2), control: at(9, 54.5))
+        switch piece {
+        case .letter:
+            p.move(to: at(21.5, 8.48)); p.addQuadCurve(to: at(23.35, 7), control: at(21.84, 7)); p.addLine(to: at(95.15, 7))
+            p.addQuadCurve(to: at(97, 9.31), control: at(97.52, 7)); p.addLine(to: at(93.4, 25.3))
+            p.addQuadCurve(to: at(91.55, 26.78), control: at(93.06, 26.78)); p.addLine(to: at(39.54, 26.78))
+            p.addQuadCurve(to: at(37.69, 28.26), control: at(38.02, 26.78)); p.addLine(to: at(23.46, 91.52))
+            p.addQuadCurve(to: at(21.61, 93), control: at(23.12, 93)); p.addLine(to: at(4.85, 93)); p.addQuadCurve(to: at(3, 90.69), control: at(2.48, 93))
             p.closeSubpath()
-        }
-        if piece == .small { // for the menu bar: less, and heavier
-            p.move(to: at(28.5, 6)); p.addLine(to: at(71.5, 6)); p.addQuadCurve(to: at(75, 9.5), control: at(75, 6)); p.addLine(to: at(75, 17.5))
-            p.addQuadCurve(to: at(71.5, 21), control: at(75, 21)); p.addLine(to: at(28.5, 21)); p.addQuadCurve(to: at(25, 17.5), control: at(25, 21))
-            p.addLine(to: at(25, 9.5)); p.addQuadCurve(to: at(28.5, 6), control: at(25, 6)); p.closeSubpath(); p.move(to: at(28.5, 26))
-            p.addLine(to: at(71.5, 26)); p.addQuadCurve(to: at(75, 29.5), control: at(75, 26)); p.addLine(to: at(75, 37.5))
-            p.addQuadCurve(to: at(71.5, 41), control: at(75, 41)); p.addLine(to: at(28.5, 41)); p.addQuadCurve(to: at(25, 37.5), control: at(25, 41))
-            p.addLine(to: at(25, 29.5)); p.addQuadCurve(to: at(28.5, 26), control: at(25, 26)); p.closeSubpath(); p.move(to: at(50, 46))
-            p.addLine(to: at(90.5, 56.5)); p.addQuadCurve(to: at(94, 62.5), control: at(95, 58))
-            p.addCurve(to: at(77.5, 90), control1: at(91.5, 74), control2: at(85.5, 83))
-            p.addCurve(to: at(50, 85.5), control1: at(72, 87.4), control2: at(62, 85.5))
-            p.addCurve(to: at(22.5, 90), control1: at(38, 85.5), control2: at(28, 87.4))
-            p.addCurve(to: at(6, 62.5), control1: at(14.5, 83), control2: at(8.5, 74)); p.addQuadCurve(to: at(9.5, 56.5), control: at(5, 58)); p.closeSubpath()
+        case .arm:
+            p.move(to: at(43.69, 36)); p.addQuadCurve(to: at(45.54, 34.52), control: at(44.02, 34.52)); p.addLine(to: at(74.34, 34.52))
+            p.addQuadCurve(to: at(76.18, 36.83), control: at(76.7, 34.52)); p.addLine(to: at(72.58, 52.82))
+            p.addQuadCurve(to: at(70.74, 54.3), control: at(72.25, 54.3)); p.addLine(to: at(41.94, 54.3))
+            p.addQuadCurve(to: at(40.09, 51.99), control: at(39.57, 54.3)); p.closeSubpath()
+        case .small: // for the menu bar: wider gaps
+            p.move(to: at(21.59, 8.07)); p.addQuadCurve(to: at(22.94, 7), control: at(21.84, 7)); p.addLine(to: at(95.8, 7))
+            p.addQuadCurve(to: at(97.14, 8.68), control: at(97.52, 7)); p.addLine(to: at(93.31, 25.71))
+            p.addQuadCurve(to: at(91.96, 26.78), control: at(93.06, 26.78)); p.addLine(to: at(39.99, 26.78))
+            p.addQuadCurve(to: at(38.64, 27.85), control: at(38.88, 26.78)); p.addLine(to: at(24.23, 91.93))
+            p.addQuadCurve(to: at(22.88, 93), control: at(23.98, 93)); p.addLine(to: at(4.2, 93)); p.addQuadCurve(to: at(2.86, 91.32), control: at(2.48, 93))
+            p.closeSubpath(); p.move(to: at(46.64, 38.17)); p.addQuadCurve(to: at(47.98, 37.1), control: at(46.88, 37.1)); p.addLine(to: at(78.7, 37.1))
+            p.addQuadCurve(to: at(80.04, 38.78), control: at(80.42, 37.1)); p.addLine(to: at(76.21, 55.81))
+            p.addQuadCurve(to: at(74.87, 56.88), control: at(75.97, 56.88)); p.addLine(to: at(44.15, 56.88))
+            p.addQuadCurve(to: at(42.81, 55.2), control: at(42.43, 56.88)); p.closeSubpath()
         }
         return p
     }
 
     /// In one colour, which the menu bar chooses.
     static let menuBar: NSImage = {
-        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rect in
+        let image = NSImage(size: NSSize(width: 19, height: 17), flipped: true) { rect in
             NSColor.black.setFill()
             NSBezierPath(cgPath: FleetMark(piece: .small).path(in: rect).cgPath).fill()
             return true
@@ -72,17 +60,21 @@ struct FleetMark: Shape {
 struct Logo: View {
     var height: CGFloat = 20
 
-    /// The mark alone, in its two colours.
+    /// The mark alone, in its colours.
     struct Symbol: View {
         var height: CGFloat
         var body: some View {
-            ZStack { FleetMark(piece: .others).fill(Ink.text); FleetMark(piece: .hull).fill(Ink.signal) }.frame(width: height, height: height).accessibilityHidden(true)
+            ZStack {
+                FleetMark(piece: .letter).fill(Color.adaptive(light: 0x171814, dark: 0xF4F3EB))
+                FleetMark(piece: .arm).fill(Color.adaptive(light: 0xF5792B, dark: 0xFF883E))
+            }
+            .frame(width: height * FleetMark.field.width / FleetMark.field.height, height: height).accessibilityHidden(true)
         }
     }
 
     var body: some View {
-        HStack(spacing: height * 0.42) {
-            Symbol(height: height * 1.5)
+        HStack(spacing: height * 0.45) {
+            Symbol(height: height * 1.2)
             Text("Cenvero \(Text("Fleet").fontWeight(.bold).foregroundStyle(Ink.text))").font(.sized(height, .medium)).tracking(-0.025 * height).foregroundStyle(Ink.text2)
         }
         .accessibilityElement(children: .ignore).accessibilityLabel("Cenvero Fleet")
