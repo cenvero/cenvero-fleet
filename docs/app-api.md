@@ -208,6 +208,7 @@ second. A change made by another fleet process (a command in a terminal) shows u
 | `log` | `/api/app/log/list` |
 | `health`, `inventory`, `drift`, `syncs` | `/list` of that feature, and `/api/app/health/doctor` |
 | `notify`, `backups`, `templates`, `scripts`, `settings`, `enroll` | `/list` of that feature |
+| `connection` | `/api/app/connection/server`, for the server that is shown |
 | `agents`, `helpers` | `/api/app/agents/list` and `/api/app/agents/auto`; `/api/app/helpers/agents` |
 
 Extensions add topics; ignore the ones you do not know.
@@ -585,6 +586,7 @@ Puts a server on the list and installs the agent on it over SSH.
 | `key` | The path of a private key on this machine, from `/` or `~/` on. Without a key and a password fleet's own key is used |
 | `password` | Instead of `key`. It is used for this one sign-in and not stored; it is on no command line, in no file and in no log |
 | `sudo` | The user is not root and may use `sudo` without a password |
+| `agent_port` | Optional: the port the agent will listen on. Left out, it is the setting `agent-port` (2222) |
 
 Answer: `{"id": "9a8b7c6d5e4f3a2b"}`; follow it as described under [Stages](#stages), with
 `/api/app/servers/add/stream?id=ID`. Before anything starts: 400 `bad-request`, 409 `exists` (the name is taken), 409 `conflict` (it is
@@ -601,6 +603,15 @@ Codes of a failure: `sign-in-failed`, `unreachable` (nothing answers at the addr
 may not install software), `unsupported` (no systemd), `download-failed`, `no-answer` (the agent runs, but a firewall is in the way), `failed`,
 `internal`. When it failed before anything was changed there, the server is off the list again. After that it stays
 on it as `install-failed`, and the same request with the same name and address tries again.
+
+### POST /api/app/servers/setup
+
+Sets the agent up again on a server of the list, over SSH: after its firewall or its disk was changed, or to move the agent to another port. The fields are those of
+`servers/add` without `address`, and the answer is followed in the same way, under `/api/app/servers/add/stream?id=ID`. What is left out stays as it was at the last time.
+
+With another `agent_port` Fleet looks for the agent there afterwards. When it does not answer there but still does at the port from before, that one stays, and the failure says so.
+
+404 `unknown-server`, 409 `conflict` for a server that connects to Fleet itself (it gets a [new code](#post-apiappenrollstart) instead), 400 `bad-request`.
 
 ### Stages
 
@@ -1528,6 +1539,34 @@ For a server that Fleet cannot reach, such as one behind a firewall: it connects
 `addresses` are those of this computer, for `start`; `listening` is false when others cannot reach it.
 
 `cancel?name=web-09` takes the code back. A server that was never here leaves the list of servers too.
+
+## Configuration of a server
+
+### GET /api/app/connection/server
+
+`?name=NAME`: how Fleet reaches this server, and what it uses there.
+
+```json
+{"server": "web-01", "mode": "direct", "address": "192.0.2.10", "port": 2222, "key": "", "identity": "SHA256:...", "managed": true, "default_port": 2222,
+ "login": {"user": "root", "port": 22, "key": "/Users/ada/.ssh/id_ed25519", "sudo": false},
+ "transfer": {"folder": "/srv/uploads", "streams": 4}}
+```
+
+- `mode` is `direct`, or `reverse` for a server that connects to Fleet itself. That one has no `address`, `port` and `key`.
+- `port` is where the agent listens, `login` how Fleet signs in over SSH to set it up. A password is never kept.
+- `key` is empty for Fleet's own key. `identity` is that of the agent, empty before its first answer.
+- `transfer`: the folder for files without one, and how many streams a copy uses at once. Empty and 0 are Fleet's own choice.
+
+### POST /api/app/connection/save
+
+`{"server": "web-01", "address": "192.0.2.11", "port": 2222, "previous": {"address": "192.0.2.10", "port": 2222}}`. Every field of the answer above except `mode`, `identity`, `managed` and `default_port` can be
+given; what is left out stays, inside `login` and `transfer`, too. Answer: the same as from `GET`.
+
+Before another `address`, `port` or `key` is saved, Fleet connects with them. Nothing on the server is changed; to move the agent to another port use [`servers/setup`](#post-apiappserverssetup).
+
+- 409 `confirm-required` when nothing answers there. With `"confirmed": true` it is saved all the same, and Fleet still expects the agent it knows.
+- 409 `another-server` when an agent with another `identity` answers. It is not saved, whatever is sent.
+- 409 `conflict` when address or port are not `previous` any more, or when `address`, `port` or `key` are given for a `reverse` server. 400 `bad-request`, 404 `unknown-server`.
 
 ## Settings
 

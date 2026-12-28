@@ -182,6 +182,8 @@ var auditEvents = map[string]struct{ kind, title string }{
 	"server.add":        {kindConfig, "Added the server"},
 	"server.remove":     {kindConfig, "Removed the server"},
 	"server.mode":       {kindConfig, "Changed the connection mode"},
+	"server.move":       {kindConfig, "Changed where Fleet finds the server"},
+	"server.configure":  {kindConfig, "Changed the configuration"},
 	"firewall.enable":   {kindConfig, "Turned the firewall on"},
 	"firewall.disable":  {kindConfig, "Turned the firewall off"},
 	"firewall.add_rule": {kindConfig, "Added a firewall rule"},

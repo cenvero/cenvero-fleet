@@ -418,6 +418,7 @@ func (a *API) mount(mux *http.ServeMux) {
 	get("updates/apply", a.updating.handleGet)
 	get("updates/apply/stream", a.updating.handleStream)
 	post("servers/add", a.handleServerAdd)
+	post("servers/setup", a.handleServerSetup)
 	get("servers/add", a.adding.handleGet)
 	get("servers/add/stream", a.adding.handleStream)
 	get("tasks/catalog", a.handleTaskCatalog)

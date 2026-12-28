@@ -596,3 +596,34 @@ func TestRemoveKnownHostTakesPinLock(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCopyKnownHost(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	mine, stale, other := testPublicKey(t), testPublicKey(t), testPublicKey(t)
+	writeKnownHosts(t, path, entryLine("[a.example]:2222", mine), entryLine("[b.example]:2222", stale), entryLine("[c.example]:2222", other))
+	if err := CopyKnownHost(path, "a.example:2222", "b.example:2222"); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing is known of this one, so what is pinned stays.
+	if err := CopyKnownHost(path, "nobody.example:2222", "c.example:2222"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyKnownHost(path, "a.example:2222", "[2001:db8::1]:22"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		host string
+		key  ssh.PublicKey
+		want string
+	}{{"a.example:2222", mine, "known"}, {"b.example:2222", mine, "known"}, {"b.example:2222", stale, "mismatch"}, {"c.example:2222", other, "known"}, {"[2001:db8::1]:22", mine, "known"}} {
+		if got := lookupHostKey(t, path, c.host, c.key); got != c.want {
+			t.Errorf("%s: %s, want %s", c.host, got, c.want)
+		}
+	}
+	// What cannot be read is not taken for "not pinned".
+	writeKnownHosts(t, path, "[a.example]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGarbage!!")
+	if err := CopyKnownHost(path, "a.example:2222", "b.example:2222"); err == nil {
+		t.Error("a broken line was copied")
+	}
+}

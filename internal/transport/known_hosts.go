@@ -6,7 +6,9 @@ package transport
 import (
 	"bufio"
 	"bytes"
+	"crypto/ed25519"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha1" // #nosec G505 -- OpenSSH hashed known_hosts names are HMAC-SHA1 by format; used only to match them
 	"encoding/base64"
 	"errors"
@@ -751,6 +753,43 @@ func RemoveKnownHost(path, address string) error {
 			return fmt.Errorf("read known_hosts: %w", err)
 		}
 		return atomicWriteKnownHosts(path, joinKnownHostsLines(linesWithoutHost(data, host, port)))
+	})
+}
+
+// CopyKnownHost pins for the address to what is pinned for from, instead of what
+// was pinned there before. Both are in "host:port" form. Without a pin for from
+// nothing changes.
+func CopyKnownHost(path, from, to string) error {
+	if err := ensureKnownHostsFile(path); err != nil {
+		return err
+	}
+	return withKnownHostsLock(path, func() error {
+		// The lookup names the keys it would have accepted instead of this one.
+		public, _, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return err
+		}
+		nobody, err := ssh.NewPublicKey(public)
+		if err != nil {
+			return err
+		}
+		verdict, pinned, err := checkKnownHost(path, from, &net.TCPAddr{}, nobody)
+		if err != nil {
+			return err
+		}
+		if verdict != hostKeyDiffers {
+			return nil
+		}
+		data, err := os.ReadFile(path) // #nosec G304 -- path is the controller-configured known_hosts file; host entries are separately validated
+		if err != nil {
+			return fmt.Errorf("read known_hosts: %w", err)
+		}
+		host, port := splitKnownHostsAddress(to)
+		lines := linesWithoutHost(data, host, port)
+		for _, known := range pinned.Want {
+			lines = append(lines, knownhosts.Line([]string{knownhosts.Normalize(to)}, known.Key))
+		}
+		return atomicWriteKnownHosts(path, joinKnownHostsLines(lines))
 	})
 }
 

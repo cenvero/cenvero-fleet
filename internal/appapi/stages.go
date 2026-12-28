@@ -50,6 +50,8 @@ type stagesEnd struct {
 	OK      bool            `json:"ok"`
 	Error   *webui.AppError `json:"error,omitempty"`
 	Details string          `json:"details,omitempty"`
+	// unchanged: it failed, and the server is as it was before.
+	unchanged bool
 }
 
 // staged is one piece of such work. The hub's mu guards it.
@@ -268,7 +270,30 @@ type addRequest struct {
 	User     string `json:"user"`
 	Key      string `json:"key"`
 	Password string `json:"password"`
-	Sudo     bool   `json:"sudo"`
+	Sudo     *bool  `json:"sudo"`
+	// AgentPort is where the agent listens.
+	AgentPort int `json:"agent_port"`
+}
+
+func (r addRequest) sudo() bool { return r.Sudo != nil && *r.Sudo }
+
+// check completes a request and says what is wrong with it.
+func (r *addRequest) check() error {
+	switch {
+	case r.Port < 1 || r.Port > 65535 || r.AgentPort < 1 || r.AgentPort > 65535:
+		return errors.New("a port must be a number from 1 to 65535")
+	case r.Port == r.AgentPort:
+		return fmt.Errorf("port %d is the one the agent will use, so it cannot be the SSH port", r.AgentPort)
+	case r.Key != "" && r.Password != "":
+		return errors.New("give a key or a password, not both")
+	case r.Key != "":
+		key, err := KeyFile(r.Key)
+		if err != nil {
+			return err
+		}
+		r.Key = key
+	}
+	return nil
 }
 
 func (a *API) handleServerAdd(w http.ResponseWriter, r *http.Request) {
@@ -277,35 +302,16 @@ func (a *API) handleServerAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Name, req.Address, req.User = strings.TrimSpace(req.Name), strings.TrimSpace(req.Address), cmp.Or(strings.TrimSpace(req.User), "root")
-	req.Port = cmp.Or(req.Port, 22)
-	agentPort := a.app.DefaultAgentPort()
-	switch {
-	case req.Name == "" || req.Address == "":
+	req.Port, req.AgentPort = cmp.Or(req.Port, 22), cmp.Or(req.AgentPort, a.app.DefaultAgentPort())
+	if req.Name == "" || req.Address == "" {
 		badRequest(w, "a name and an address are required")
 		return
-	case req.Port < 1 || req.Port > 65535:
-		badRequest(w, "the port must be a number from 1 to 65535")
-		return
-	case req.Port == agentPort:
-		badRequest(w, fmt.Sprintf("port %d is the one the agent will use, so it cannot be the SSH port", agentPort))
-		return
-	case req.Key != "" && req.Password != "":
-		badRequest(w, "give a key or a password, not both")
+	}
+	if err := req.check(); err != nil {
+		badRequest(w, err.Error())
 		return
 	}
-	if req.Key != "" {
-		key, err := localPath(req.Key)
-		if err != nil {
-			badRequest(w, err.Error())
-			return
-		}
-		if info, err := os.Stat(key); err != nil || !info.Mode().IsRegular() {
-			badRequest(w, "there is no key file at this path")
-			return
-		}
-		req.Key = key
-	}
-	record := core.ServerRecord{Name: req.Name, Address: req.Address, Mode: transport.ModeDirect, Port: agentPort, User: "root"}
+	record := core.ServerRecord{Name: req.Name, Address: req.Address, Mode: transport.ModeDirect, Port: req.AgentPort, User: "root"}
 	servers, unreadable, err := a.app.ListServerRecords()
 	if err != nil {
 		a.failed(w, err)
@@ -323,17 +329,101 @@ func (a *API) handleServerAdd(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusConflict, "exists", fmt.Sprintf("there is a server named %q already", req.Name), "")
 		return
 	}
-	if !again {
-		if err := a.app.AddServer(record); err != nil {
-			badRequest(w, err.Error())
-			return
-		}
+	if again { // maybe with another port than the last time
+		err = a.app.UpdateServer(req.Name, func(server *core.ServerRecord) error { server.Port = req.AgentPort; return nil })
+	} else {
+		err = a.app.AddServer(record)
+	}
+	if err != nil {
+		badRequest(w, err.Error())
+		return
 	}
 	id, err := a.adding.start(maxAdding, req.Name, func(ctx context.Context, s *staged) stagesEnd { return a.addServer(ctx, s, req, !again) })
 	if err != nil && !again {
 		a.forgetServer(req.Name)
 	}
 	a.adding.answer(w, id, err, "this server, or too many others, are being added already")
+}
+
+// handleServerSetup sets up the agent of a server that is on the list again.
+func (a *API) handleServerSetup(w http.ResponseWriter, r *http.Request) {
+	var req addRequest
+	if !ReadJSON(w, r, &req) {
+		return
+	}
+	server, ok := a.findServer(w, req.Name)
+	if !ok {
+		return
+	}
+	if a.app.ServerMode(server) != transport.ModeDirect {
+		WriteError(w, http.StatusConflict, "conflict", req.Name+" connects to fleet itself", "Make a new code for it instead.")
+		return
+	}
+	if req.Address != "" && req.Address != server.Address {
+		badRequest(w, "the address of a server is part of its configuration")
+		return
+	}
+	last := server.Agent
+	req.Address, req.User = server.Address, cmp.Or(strings.TrimSpace(req.User), last.LoginUser, "root")
+	req.Port, req.AgentPort = cmp.Or(req.Port, last.LoginPort, 22), cmp.Or(req.AgentPort, server.Place().Port)
+	if req.Key == "" && req.Password == "" {
+		req.Key = last.LoginKey
+	}
+	if req.Sudo == nil {
+		req.Sudo = &last.UseSudo
+	}
+	if err := req.check(); err != nil {
+		badRequest(w, err.Error())
+		return
+	}
+	id, err := a.adding.start(maxAdding, req.Name, func(ctx context.Context, s *staged) stagesEnd { return a.setUpAgain(ctx, s, req, server) })
+	a.adding.answer(w, id, err, "this server, or too many others, are being set up already")
+}
+
+// tryAgainAt is how long the agent may take that was put back as it was.
+const tryAgainAt = 15 * time.Second
+
+func (a *API) setUpAgain(ctx context.Context, s *staged, req addRequest, before core.ServerRecord) stagesEnd {
+	from := before.Place()
+	to := from
+	to.Port = req.AgentPort
+	if err := a.app.MoveServer(req.Name, from, to); err != nil {
+		return stagesEnd{Error: &webui.AppError{Code: "failed", Message: "The new port could not be saved"}, Details: a.redactText(err.Error())}
+	}
+	end := a.addServer(ctx, s, req, false)
+	if end.OK {
+		return end
+	}
+	// What was there before may still be there, and then it is what counts.
+	try, cancel := context.WithTimeout(a.ctx, tryAgainAt)
+	defer cancel()
+	there := a.app.TryServerPlace(try, req.Name, from) == nil
+	if !there && !end.unchanged {
+		return end
+	}
+	if err := errors.Join(a.app.MoveServer(req.Name, to, from), a.app.UpdateServer(req.Name, func(server *core.ServerRecord) error {
+		server.Agent = before.Agent
+		return nil
+	})); err != nil {
+		logEndpoint("the server %q could not be put back as it was: %v", req.Name, err)
+		return end
+	}
+	if there {
+		end.Error.Hint = strings.TrimSpace(fmt.Sprintf("%s The agent from before still answers at port %d, and Fleet goes on with it.", end.Error.Hint, from.Port))
+	}
+	return end
+}
+
+// KeyFile checks the path of a private key on this machine and returns its whole form.
+func KeyFile(path string) (string, error) {
+	key, err := localPath(path)
+	if err != nil {
+		return "", err
+	}
+	if info, err := os.Stat(key); err != nil || !info.Mode().IsRegular() {
+		return "", errors.New("there is no key file at this path")
+	}
+	return key, nil
 }
 
 // localPath is the absolute form of a path on this machine.
@@ -394,12 +484,13 @@ func (a *API) addServer(ctx context.Context, s *staged, req addRequest, isNew bo
 			s.begin("Agent copied", stage, "Starting the agent")
 		}
 	}
-	if err := app.AutoInstallAgentContext(ctx, req.Name, req.User, req.Key, req.Password, req.Port, req.Sudo); err != nil {
+	if err := app.AutoInstallAgentContext(ctx, req.Name, req.User, req.Key, req.Password, req.Port, req.sudo()); err != nil {
 		// The script looks before it changes anything, and says so.
-		if isNew && (!started && !core.AgentMayBeInstalled(err) || strings.Contains(err.Error(), "nothing was changed")) {
+		unchanged := !started && !core.AgentMayBeInstalled(err) || strings.Contains(err.Error(), "nothing was changed")
+		if isNew && unchanged {
 			a.forgetServer(req.Name) // so that it can be tried again
 		}
-		return stagesEnd{Error: installError(err, req), Details: hide(err.Error())}
+		return stagesEnd{Error: installError(err, req), Details: hide(err.Error()), unchanged: unchanged || strings.Contains(err.Error(), "put back as it was")}
 	}
 	s.begin("Agent started", "answer", "Waiting for the agent")
 	for until := time.Now().Add(a.times.Answer); ; {
@@ -412,7 +503,7 @@ func (a *API) addServer(ctx context.Context, s *staged, req addRequest, isNew bo
 		}
 	}
 	e := &webui.AppError{Code: "no-answer", Message: "The agent was installed, but cannot be reached",
-		Hint: fmt.Sprintf("Allow port %d for this computer in the server's firewall, and in that of its provider.", a.app.DefaultAgentPort())}
+		Hint: fmt.Sprintf("Allow port %d for this computer in the server's firewall, and in that of its provider.", req.AgentPort)}
 	if strings.Contains(strings.ToLower(err.Error()), "host key") {
 		e = &webui.AppError{Code: "host-key-changed", Message: "Another agent than the one before answers there", Hint: "Remove the server and add it again if you have set it up anew."}
 	}
@@ -437,7 +528,7 @@ func installError(err error, req addRequest) *webui.AppError {
 		return &webui.AppError{Code: "unsupported", Message: "This server does not use systemd, which the agent needs"}
 	case has("a password is required", "permission denied", "not in the sudoers", "a terminal is required", "operation not permitted"):
 		hint := "Sign in as root, or turn on sudo."
-		if req.Sudo {
+		if req.sudo() {
 			hint = "This user must be allowed to use sudo without a password."
 		}
 		return &webui.AppError{Code: "not-allowed", Message: "This user may not install software there", Hint: hint}

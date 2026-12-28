@@ -197,6 +197,93 @@ func TestAddServer(t *testing.T) {
 	}
 }
 
+// Setting up the agent again may move it to another port. When that fails, the one
+// from before counts.
+func TestSetUpAgain(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the agent is installed on Linux")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "fleet-agent"), []byte("an agent"), 0o700); err != nil { // #nosec G306 -- a program
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	daemon := newController(t)
+	hostKey := filepath.Join(t.TempDir(), "host_key")
+	run := func() int { // an agent with the identity of this server
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := agent.Server{Mode: transport.ModeDirect, HostKeyPath: hostKey, AuthorizedKeysPath: filepath.Join(daemon.ConfigDir, "keys", "id_ed25519.pub")}
+		ctx, stop := context.WithCancel(context.Background())
+		served := make(chan struct{})
+		go func() { defer close(served); _ = server.Serve(ctx, listener) }()
+		t.Cleanup(func() { stop(); _ = listener.Close(); <-served })
+		return listener.Addr().(*net.TCPAddr).Port
+	}
+	before, after := run(), run()
+	i := &installer{}
+	daemon.BootstrapExecutor = i
+	h := newHarnessOn(t, daemon, withTimes(quick))
+	const add, setup = "/api/app/servers/add", "/api/app/servers/setup"
+	do := func(path string, request m) stagesEnd {
+		t.Helper()
+		_, end := h.awaitStages(t, add, want[struct{ ID string }](t, h, "POST", path, request).ID)
+		return end
+	}
+	record := func() core.ServerRecord {
+		t.Helper()
+		server, err := h.app.GetServer("web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return server
+	}
+	works := func(req core.BootstrapRequest) error {
+		req.Progress(core.InstallCopy)
+		req.Progress(core.InstallStart)
+		return nil
+	}
+	i.fail = works
+	h.refused(t, "POST", add, m{"name": "web", "address": "127.0.0.1", "agent_port": 70000}, 400, "bad-request")
+	h.refused(t, "POST", add, m{"name": "web", "address": "127.0.0.1", "port": 2022, "agent_port": 2022}, 400, "bad-request")
+	if end := do(add, m{"name": "web", "address": "127.0.0.1", "user": "ada", "port": 2022, "password": "x", "sudo": true, "agent_port": before}); !end.OK || record().Port != before {
+		t.Fatalf("%+v, %+v, port %d", end, end.Error, record().Port)
+	}
+
+	h.refused(t, "POST", setup, m{"name": "nobody"}, 404, "unknown-server")
+	h.refused(t, "POST", setup, m{"name": "web", "address": "192.0.2.1"}, 400, "bad-request")
+	h.refused(t, "POST", setup, m{"name": "web", "agent_port": 2022}, 400, "bad-request")
+
+	// Nobody can sign in: everything stays, also that Fleet looks after the agent.
+	i.fail = func(req core.BootstrapRequest) error { return errors.New("ssh: unable to authenticate") }
+	end := do(setup, m{"name": "web", "user": "eve", "password": "wrong", "agent_port": after})
+	if server := record(); end.OK || end.Error.Code != "sign-in-failed" || !strings.Contains(end.Error.Hint, fmt.Sprintf("port %d", before)) || server.Port != before || !server.Agent.Managed || server.Agent.LoginUser != "ada" {
+		t.Errorf("%+v, %+v, %+v", end, end.Error, record())
+	}
+
+	// The agent starts, but nobody reaches it at the new port, and the old one is there.
+	i.fail = works
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = closed.Close()
+	end = do(setup, m{"name": "web", "password": "x", "agent_port": closed.Addr().(*net.TCPAddr).Port})
+	if end.OK || end.Error.Code != "no-answer" || record().Port != before {
+		t.Errorf("%+v, %+v, port %d", end, end.Error, record().Port)
+	}
+
+	// What is left out is as it was the last time.
+	if end = do(setup, m{"name": "web", "password": "x", "agent_port": after}); !end.OK || record().Port != after {
+		t.Fatalf("%+v, %+v, port %d", end, end.Error, record().Port)
+	}
+	if last := i.calls[len(i.calls)-1]; last.User != "ada" || last.Port != 2022 || !record().Agent.UseSudo {
+		t.Errorf("signed in as %s on port %d, %+v", last.User, last.Port, record().Agent)
+	}
+}
+
 func TestUpdateStages(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
