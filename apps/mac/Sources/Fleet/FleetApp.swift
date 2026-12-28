@@ -90,7 +90,7 @@ struct FleetApp: App {
         Settings { SettingsView().environment(model) }
 
         MenuBarExtra(isInserted: $menuBar) { MenuBarView().environment(model) } label: {
-            // Always the F, so that one knows whose it is; a number says how much needs somebody.
+            // Always the ship, so that one knows whose it is; a number says how much needs somebody.
             let needs = model.needing
             HStack(spacing: 3) { Image(nsImage: FleetMark.menuBar); if needs > 0 { Text("\(needs)") } }.accessibilityLabel(needs == 0 ? "Fleet" : "Fleet, \(needs) to look at")
         }

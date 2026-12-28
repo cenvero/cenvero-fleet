@@ -35,7 +35,9 @@ lipo -create -output "$app/Contents/Helpers/fleet-setup" "${helpers[@]}"; rm "${
 
 # Resources of the packages the app uses.
 find "$bin" -maxdepth 1 -name '*.bundle' -exec cp -R {} "$app/Contents/Resources/" \;
-xcrun actool Resources/AppIcon.icon Resources/Assets.xcassets --compile "$app/Contents/Resources" --app-icon AppIcon --accent-color AccentColor \
+# The icon is a picture with drawings of its own for the small sizes. The system gives it its shape and its light.
+cp Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+xcrun actool Resources/Assets.xcassets --compile "$app/Contents/Resources" --accent-color AccentColor \
   --output-partial-info-plist "$out/icon.plist" --platform macosx --minimum-deployment-target 26.0 --target-device mac >/dev/null
 # Without it the side bar and what is selected are blue: colour is for problems only.
 xcrun assetutil --info "$app/Contents/Resources/Assets.car" | grep '"AccentColor"' >/dev/null || { echo "the app has no accent colour" >&2; exit 1; }

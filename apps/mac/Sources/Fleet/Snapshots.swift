@@ -180,7 +180,7 @@ enum Snapshots {
             guard let bar = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 68, pixelsHigh: 60, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { continue }
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bar)
-            FleetMark.menuBar.draw(in: NSRect(x: 0, y: 0, width: 68, height: 60))
+            FleetMark.menuBar.draw(in: NSRect(x: 4, y: 0, width: 60, height: 60))
             NSGraphicsContext.restoreGraphicsState()
             try? bar.representation(using: .png, properties: [:])?.write(to: URL(filePath: "\(folder)/20b-menu-bar-mark.png"))
         }
