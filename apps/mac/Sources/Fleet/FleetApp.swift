@@ -76,8 +76,8 @@ struct FleetApp: App {
 
         Settings { SettingsView().environment(model) }
 
-        MenuBarExtra("Fleet", systemImage: model.insights.isEmpty ? "server.rack" : "exclamationmark.triangle", isInserted: $menuBar) {
-            MenuBarView().environment(model)
+        MenuBarExtra(isInserted: $menuBar) { MenuBarView().environment(model) } label: {
+            if model.insights.isEmpty { Image(nsImage: FleetMark.menuBar) } else { Image(systemName: "exclamationmark.triangle").accessibilityLabel("Fleet, something needs you") }
         }
         .menuBarExtraStyle(.window)
     }

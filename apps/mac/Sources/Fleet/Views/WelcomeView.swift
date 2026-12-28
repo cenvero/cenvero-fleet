@@ -33,7 +33,7 @@ struct WelcomeView: View {
                 Text("Fleet runs on this Mac. There is no account to make").font(.quiet).foregroundStyle(Ink.text3).padding(.top, 16)
             }
         }
-        .multilineTextAlignment(.center).padding(Metrics.edge).frame(maxWidth: .infinity, maxHeight: .infinity).foregroundStyle(Ink.text).moves(.page, model.setup.title)
+        .multilineTextAlignment(.center).padding(Metrics.edge).frame(maxWidth: .infinity, maxHeight: .infinity).overlay(alignment: .bottom) { Logo().padding(.bottom, 34) }.foregroundStyle(Ink.text).moves(.page, model.setup.title)
     }
 
     private var title: String { model.setup == .missing ? "All your servers, in one place" : model.setup.title }

@@ -1,3 +1,5 @@
+<img src="docs/images/icon.svg" alt="" width="88" height="88">
+
 # Cenvero Fleet
 
 Command your fleet.

@@ -235,6 +235,7 @@ Read this list before you upgrade if scripts call `fleet`.
 
 #### Output and files
 
+- **Fleet has a new logo:** two servers that stand on one computer, together an F. The web console and the apps show it.
 - **`fleet health`** shows a value it could not read as unknown, not as healthy. The web console's
   overview shows a dash, not 0%.
 - **The dashboard** shows `-` for such a value, how old the recorded state of a service is, and how
