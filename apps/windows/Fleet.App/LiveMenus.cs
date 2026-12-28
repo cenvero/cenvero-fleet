@@ -116,6 +116,8 @@ internal static partial class LiveTest
         Native.Mouse(isRight ? 8u : 2u, 0, 0, 0, 0);
         await Task.Delay(50);
         Native.Mouse(isRight ? 16u : 4u, 0, 0, 0, 0);
+        // Nobody presses a key while the button still goes up.
+        await Task.Delay(120);
     }
 
     /// <summary>Opens the menu of something. Where the mouse does not reach the window, the way of a screen reader is left, and the log says so.</summary>

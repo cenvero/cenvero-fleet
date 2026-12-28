@@ -55,7 +55,21 @@ internal static partial class LiveTest
         await Until("the files of a server are shown", () => window.Page is FilesPage { View.IsRead: true }, () => $"{window.Page}");
         var view = ((FilesPage)window.Page!).View;
         var left = view.Panels.First;
-        string Folders() => $"{string.Join(' ', Directory.GetFileSystemEntries(here).Select(Path.GetFileName))} | {string.Join(' ', Directory.GetFileSystemEntries(there).Select(Path.GetFileName))} | {left.Folder}: {string.Join(' ', left.Names)} | {view.Panels.Second?.Folder}: {string.Join(' ', view.Panels.Second?.Names ?? [])} | {model.Notice?.Text} | {window.open}";
+        List<string> reached = [];
+        string Folders() => $"working {(view.Panels.Active == left ? "left" : "right")}, cut {FileClip.Cut?.Files.Count}, on their way {window.Model.Moving.Jobs.Count}, said {window.Model.Notice?.Text}, reached {string.Join("; ", reached.TakeLast(12))} | {string.Join(' ', Directory.GetFileSystemEntries(here).Select(Path.GetFileName))} | {string.Join(' ', Directory.GetFileSystemEntries(there).Select(Path.GetFileName))} | {left.Folder}: {string.Join(' ', left.Names)} | {view.Panels.Second?.Folder}: {string.Join(' ', view.Panels.Second?.Names ?? [])} | {model.Notice?.Text} | {window.open}";
+        // What the keys and the mouse have reached, for when something does not work.
+        void Listen(FilesPanel panel, string side)
+        {
+            string What(object source) => $"{side} {source.GetType().Name}{(Controls.Spoken.Row(source) is { Content: FileRow row } ? " " + row.Name : "")}";
+            panel.AddHandler(UIElement.KeyDownEvent, new Microsoft.UI.Xaml.Input.KeyEventHandler((_, args) => reached.Add($"{args.Key} on {What(args.OriginalSource)}")), handledEventsToo: true);
+            panel.AddHandler(UIElement.PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, args) => reached.Add($"pressed {What(args.OriginalSource)} at {args.GetCurrentPoint(panel).Position}")), handledEventsToo: true);
+            var moves = 0;
+            panel.AddHandler(UIElement.PointerMovedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, args) => { if (args.Pointer.IsInContact && ++moves % 8 == 1) reached.Add($"moved {moves} over {What(args.OriginalSource)}, {panel.Mouse}"); }), handledEventsToo: true);
+            panel.AddHandler(UIElement.PointerReleasedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, args) => reached.Add($"released {What(args.OriginalSource)} at {args.GetCurrentPoint(panel).Position}")), handledEventsToo: true);
+            panel.AddHandler(UIElement.PointerCaptureLostEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, args) => reached.Add($"lost {What(args.OriginalSource)}")), handledEventsToo: true);
+        }
+        Listen(left, "left");
+        model.PropertyChanged += (_, args) => { if (args.PropertyName == nameof(AppModel.Notice) && model.Notice is { } notice) reached.Add($"said {notice.Text} {notice.Hint}"); };
         window.Preferences.FilesView = "details";
         await left.To(name, here);
         // Somebody asks twice, once for the folder and once only for the server: it is the folder.
@@ -96,6 +110,7 @@ internal static partial class LiveTest
         // Between the server and this PC, side by side
         view.Beside("", there);
         var right = view.Panels.Second!;
+        Listen(right, "right");
         await Until("a second folder is beside the first", () => right.IsRead && Path.GetFileName(right.Folder) == Path.GetFileName(there), Folders);
         await Pick(left, "eins.txt");
         await Hit((byte)'C', CtrlKey);
@@ -154,13 +169,13 @@ internal static partial class LiveTest
         // The frame of the mouse, from the empty room below the files
         var list = Seek<ListView>(left, l => l.ActualHeight > 0)!;
         await Drag(window, list, new(list.ActualWidth - 30, list.ActualHeight - 60), new(60, 12));
-        Check("a frame of the mouse chooses what it touches", left.Chosen.Count == left.Count, $"{left.Chosen.Count} of {left.Count}");
+        Check("a frame of the mouse chooses what it touches", left.Chosen.Count == left.Count, $"{left.Chosen.Count} of {left.Count}, {Folders()}");
         await Look(window, "30h-framed");
 
         // A file dragged to the other side
         await Pick(left, "b2.txt");
         await Drag(window, Line(left, "b2.txt")!, new(40, 14), null, right);
-        Console.WriteLine($"note dragging with the mouse {(await Comes(() => File.Exists(There("b2.txt"))) ? "copies a file to the other side" : "could not be tried here")}");
+        Console.WriteLine($"note dragging with the mouse {(await Comes(() => File.Exists(There("b2.txt"))) ? "copies a file to the other side" : $"could not be tried here: {string.Join("; ", reached.TakeLast(12))}")}");
         await Hit(EscapeKey);
         if (window.open is not null) await Gone(window);
 
@@ -259,9 +274,9 @@ internal static partial class LiveTest
         await Task.Delay(120);
         for (var i = 1; i <= 24; i++)
         {
-            // A move of its own as well: some of it is only heard as one.
-            Native.SetCursorPos(begin.X + (end.X - begin.X) * i / 24, begin.Y + (end.Y - begin.Y) * i / 24);
-            Native.Mouse(1, i % 2 == 0 ? 1 : -1, 0, 0, 0);
+            // To where it is on the whole display, as a mouse that is moved says it: a pointer that is only put somewhere tells the window nothing while a button is down.
+            var (x, y) = (begin.X + (end.X - begin.X) * i / 24, begin.Y + (end.Y - begin.Y) * i / 24);
+            Native.Mouse(0x8001, (int)Math.Ceiling(x * 65536.0 / Native.GetSystemMetrics(0)), (int)Math.Ceiling(y * 65536.0 / Native.GetSystemMetrics(1)), 0, 0);
             await Task.Delay(30);
         }
         await Task.Delay(400);

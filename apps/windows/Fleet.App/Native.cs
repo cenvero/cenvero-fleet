@@ -70,6 +70,12 @@ internal static unsafe partial class Native
     [LibraryImport("user32")]
     public static partial int GetSystemMetricsForDpi(int index, uint dpi);
     [LibraryImport("user32")]
+    public static partial int GetSystemMetrics(int index);
+    [LibraryImport("user32")]
+    public static partial nint WindowFromPoint(Point at);
+    [LibraryImport("user32")]
+    public static partial nint GetAncestor(nint window, uint which);
+    [LibraryImport("user32")]
     public static partial uint GetDpiForWindow(nint window);
     [LibraryImport("user32")]
     [return: MarshalAs(UnmanagedType.Bool)]

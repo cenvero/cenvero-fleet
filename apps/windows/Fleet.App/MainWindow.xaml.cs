@@ -598,12 +598,7 @@ public sealed partial class MainWindow : Window
     internal IReadOnlyList<TerminalWindow> Floats => floats;
 
     /// <summary>They belong to this window and go with it; nothing is left behind on a server. Done once the servers know it.</summary>
-    internal Task CloseFloats()
-    {
-        List<TerminalWindow> all = [.. floats];
-        foreach (var window in all) window.Close();
-        return Task.WhenAll(all.Select(w => w.End));
-    }
+    internal Task CloseFloats() => Task.WhenAll([.. floats.ToList().Select(w => w.Finish())]);
 
     /// <summary>The server on which somebody works now: in the terminal, on its page, or picked in a list.</summary>
     private string? Working => Page switch { TerminalPage page => page.Here, ServerPage page => page.Server, PairPage page => page.Now?.First, _ => Model.Marked.Count == 1 ? Model.Marked.First() : null };

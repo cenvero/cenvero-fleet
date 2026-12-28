@@ -789,6 +789,9 @@ public sealed partial class FilesPanel : UserControl
 
     // The frame of the mouse
 
+    /// <summary>For the test: what the mouse does here.</summary>
+    internal string Mouse => $"{(framing ? "frames" : pressed ? "is pressed" : "is up")}{(Now.CanDragItems ? ", can take files" : "")}{(Scroller is null ? ", nothing scrolls" : "")}";
+
     /// <summary>When the buttons for back and forward of a mouse were used here, so that the window does not go back as well.</summary>
     internal static ulong Took { get; private set; }
 
@@ -821,7 +824,10 @@ public sealed partial class FilesPanel : UserControl
         (pressed, adds) = (true, Pressed(VirtualKey.Control) || Pressed(VirtualKey.Shift));
         (last, from) = (point.Position, new(point.Position.X + scroller.HorizontalOffset, point.Position.Y + scroller.VerticalOffset));
         kept = adds ? [.. Now.SelectedItems.OfType<FileRow>().Select(rows.IndexOf)] : [];
-        if (Spoken.Row(args.OriginalSource) is null) Near.Focus(FocusState.Pointer);
+        if (Spoken.Row(args.OriginalSource) is not null) return;
+        // Nothing there can have the keys, so Windows would take them away from the files once the click is over.
+        args.Handled = true;
+        Near.Focus(FocusState.Pointer);
     }
 
     private void Move(object sender, PointerRoutedEventArgs args)
@@ -889,7 +895,10 @@ public sealed partial class FilesPanel : UserControl
         if (!framing)
         {
             // Beside the files nothing is chosen any more.
-            if (!adds && Spoken.Row(args.OriginalSource) is null) Now.SelectedItems.Clear();
+            if (Spoken.Row(args.OriginalSource) is not null) return;
+            if (!adds) Now.SelectedItems.Clear();
+            args.Handled = true;
+            DispatcherQueue.TryEnqueue(KeepKeys);
             return;
         }
         var chosen = held;

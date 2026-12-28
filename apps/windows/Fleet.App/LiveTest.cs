@@ -106,6 +106,26 @@ internal static partial class LiveTest
         await Task.Delay(500);
         await Picture(window, "4-run");
 
+        // Both halves can run side by side, each with a fleet of its own.
+        var half = Environment.GetEnvironmentVariable("FLEET_LIVE_PART") ?? "";
+        if (half != "files") await UseServers(window, client, name);
+        if (half != "servers") await UseTheRest(window, client, name);
+        if (half == "files") return;
+
+        // One agent dies.
+        window.Go("home");
+        if (Environment.GetEnvironmentVariable("FLEET_LIVE_PIDS") is not { } pids || !int.TryParse(File.ReadLines(pids).LastOrDefault(), out var pid)) { Check("the agents' process ids are known", false); return; }
+        Process.GetProcessById(pid).Kill();
+        await Until("a dead server is noticed", () => model.Servers.Any(s => s.Health == Health.Offline), Names, 90);
+        await Until("and it is what the page is about", () => model.Headline.Title == "Two of your three servers are fine", () => $"{model.Headline}");
+        await Task.Delay(700);
+        await Picture(window, "8-offline");
+    }
+
+    /// <summary>What one does with servers: jobs, playbooks, their pages, terminals, and all that Fleet does for them.</summary>
+    private static async Task UseServers(MainWindow window, FleetClient client, string name)
+    {
+        var model = window.Model;
         await UseJobs(window, client, name);
         await UseBooks(window, client, name);
         await UseReminder(window, client);
@@ -120,6 +140,12 @@ internal static partial class LiveTest
         await UseFiles(model, client, name);
         await UseTerminal(window);
         await UseFeatures(window, client);
+    }
+
+    /// <summary>Groups, menus, files, settings, and what the app is in Windows.</summary>
+    private static async Task UseTheRest(MainWindow window, FleetClient client, string name)
+    {
+        var model = window.Model;
         await UseGroups(window);
         await UseEditing(window, client, name);
         await UseMenus(window);
@@ -151,15 +177,6 @@ internal static partial class LiveTest
         window.Go("playbooks");
         await Task.Delay(700);
         await Picture(window, "7-playbooks");
-
-        // One agent dies.
-        window.Go("home");
-        if (Environment.GetEnvironmentVariable("FLEET_LIVE_PIDS") is not { } pids || !int.TryParse(File.ReadLines(pids).LastOrDefault(), out var pid)) { Check("the agents' process ids are known", false); return; }
-        Process.GetProcessById(pid).Kill();
-        await Until("a dead server is noticed", () => model.Servers.Any(s => s.Health == Health.Offline), Names, 90);
-        await Until("and it is what the page is about", () => model.Headline.Title == "Two of your three servers are fine", () => $"{model.Headline}");
-        await Task.Delay(700);
-        await Picture(window, "8-offline");
     }
 
     /// <summary>Only a Linux server has a shell; the script starts one where it can.</summary>
@@ -198,7 +215,7 @@ internal static partial class LiveTest
         // One in a window of its own, which goes on while the main window does something else.
         window.OpenFloating(name);
         window.OpenFloating(name);
-        Check("a server has one floating terminal", window.Floats.Count == 1 && window.Floats[0].Title.StartsWith(name, StringComparison.Ordinal), string.Join("; ", window.Floats.Select(f => f.Title)));
+        Check("a server has one floating terminal", window.Floats.Count == 1 && window.Floats[0].Words.StartsWith(name, StringComparison.Ordinal), string.Join("; ", window.Floats.Select(f => f.Words)));
         var floating = window.Floats[0].Panel;
         await floating.Size().WaitAsync(TimeSpan.FromSeconds(30));
         async Task Floats(string what, string text)
@@ -224,7 +241,12 @@ internal static partial class LiveTest
         await Until("another one opens", () => window.Floats is [{ Panel.Session: not null }], () => $"{window.Floats.Count}", 30);
         var second = window.Floats[0].Panel.Session;
         await window.CloseFloats().WaitAsync(TimeSpan.FromSeconds(10));
-        Check("nothing is left when the main window closes", window.Floats.Count == 0 && !await IsThere(second), $"{second}");
+        // Fleet has taken the word that it shall end, and ends it then.
+        isGone = false;
+        var ends = Stopwatch.StartNew();
+        while (!isGone && ends.Elapsed.TotalSeconds < 5) { isGone = !await IsThere(second); if (!isGone) await Task.Delay(50); }
+        Check("nothing is left when the main window closes", window.Floats.Count == 0 && isGone, $"{second}");
+        Console.WriteLine($"note its shell had ended {ends.ElapsedMilliseconds} ms after the window was closed");
         window.Go("terminal");
         window.Terminals.Close(name);
         terminal.Type("exit\r");

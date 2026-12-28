@@ -251,6 +251,16 @@ internal static class Snapshots
                 Stand(window, 1240, 690);
                 scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1a-overview-else" or "1b-overview-picked" or "1d0-server-picked" or "1l-group" or "1s-connect" or "1t-two-servers" or "1t3-two-files" or "1s4-everything" or "1s6-only-signs" or "1k-there" or "1m-new-group" or "1n-change-group" or "1p-tags" or "2b3-change-a-file" or "4a1-health" or "4a2-watched" or "4a3-backups" or "2a-server-more" or "4a-update-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "4e-files" or "4e2-files-preview" or "4e3-files-rename" or "4f3-files-icons" or "4f4-files-list" or "4h4-files-both-light" or "4d-answers" or "5-books" or "5d-asking" or "5e-run" or "5g-step" or "12b-approvals" or "13-settings" or "30-tunnels" or "31-schedules" or "32-access" or "33c-rules" or "34-guard" or "35-network" or "35d-changed" or "37-scripts" or "37d-template-plan" or "38-notifications" or "38b-new-place" or "38c-warnings" or "38d-backup" or "38g-fleet" or "39-firewall" or "39b-code" or "39d-agents" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
             }
+            // The parts of it can be made side by side. Each begins with a scene that needs none before it.
+            var part = Environment.GetEnvironmentVariable("FLEET_SNAPSHOTS_PART") ?? "";
+            string[] begins = ["1-overview", "4-updates", "31-schedules", "38-notifications"];
+            if (part.StartsWith("scenes-", StringComparison.Ordinal))
+            {
+                var which = part[^1] - '1';
+                int Of(string name) => scenes.Index().First(s => s.Item.Name == name).Index;
+                scenes = scenes[Of(begins[which])..(which + 1 < begins.Length ? Of(begins[which + 1]) : scenes.Length)];
+            }
+            else if (part.Length > 0) scenes = [];
             var silent = new SortedSet<string>();
             await Quick(window, silent);
             foreach (var (name, dark, prepare) in scenes)
@@ -279,12 +289,12 @@ internal static class Snapshots
             }
             window.open?.Hide();
             await Task.Delay(600);
-            await Alive(window, silent);
-            if (!Controls.Paint.HighContrast) await Sizes(window, silent, again is null ? folder : null);
-            if (!Controls.Paint.HighContrast) await Evening(window, silent);
+            if (part is "" or "use") await Alive(window, silent);
+            if (part is "" or "sizes") if (!Controls.Paint.HighContrast) await Sizes(window, silent, again is null ? folder : null);
+            if (part is "" or "use") if (!Controls.Paint.HighContrast) await Evening(window, silent);
             Console.WriteLine($"note {RowsInSight.Seen} lines of lists were looked at in the pictures");
             Console.WriteLine(silent.Count == 0 ? "ok   a screen reader has a name for everything one can reach" : $"BAD  not as it should be: {string.Join("; ", silent)}");
-            if (again is not null) Native.End(silent.Count > 0 ? 1 : 0);
+            if (again is not null || part is not ("" or "use")) Native.End(silent.Count > 0 ? 1 : 0);
             foreach (var light in new[] { false, true })
             {
                 window.Preferences.Theme = light ? "light" : "dark";
@@ -307,8 +317,18 @@ internal static class Snapshots
                 foreach (var floating in window.Floats) await floating.Panel.Size().WaitAsync(TimeSpan.FromSeconds(90));
                 await Task.Delay(1500);
                 await Shoot(window.Handle, Path.Combine(folder, light ? "15d-floating-light.png" : "15c-floating.png"));
+                // The main window stands in front of everything for the pictures, but not of this one.
+                if (window.AppWindow.Presenter is OverlappedPresenter over) over.IsAlwaysOnTop = false;
+                await Task.Delay(300);
+                // As when somebody asks for it again while it is behind the main window.
+                window.Activate();
+                await Task.Delay(200);
+                window.OpenFloating("db-01");
+                for (var i = 0; i < 20 && !window.Floats[0].IsSeen; i++) await Task.Delay(100);
+                if (!window.Floats[0].IsSeen) { silent.Add("floating"); Console.WriteLine("BAD  a floating terminal that is asked for again stays behind the main window"); }
+                await Task.Delay(400);
                 await Shoot(WinRT.Interop.WindowNative.GetWindowHandle(window.Floats[0]), Path.Combine(folder, light ? "15f-floating-alone-light.png" : "15e-floating-alone.png"));
-                if (window.Floats.Count != (light ? 2 : 1) || window.Floats[0].Words != ("db-01", "Production") || window.Floats[0].Title != "db-01, Production") { silent.Add("floating"); Console.WriteLine($"BAD  floating terminals: {string.Join("; ", window.Floats.Select(f => $"{f.Title} {f.Words}"))}"); }
+                if (window.Floats.Count != (light ? 2 : 1) || window.Floats[0].Words != "db-01, Production" || window.Floats[0].AppWindow.Title != "db-01, Production") { silent.Add("floating"); Console.WriteLine($"BAD  floating terminals: {string.Join("; ", window.Floats.Select(f => $"{f.AppWindow.Title} / {f.Words}"))}"); }
             }
             // Each of them has a switch of its own that holds it in front.
             if (window.Floats is [var one, var two])
@@ -329,12 +349,32 @@ internal static class Snapshots
             }
             else { silent.Add("floating"); Console.WriteLine($"BAD  there are {window.Floats.Count} floating terminals"); }
             _ = window.CloseFloats();
+            Stand(window, 1440, 940);
             await Task.Delay(500);
             if (window.Floats.Count > 0) { silent.Add("floating"); Console.WriteLine("BAD  a floating terminal is left"); }
             window.OpenTerminals("web-01", "db-01");
             await Task.Delay(1500);
             if (window.Terminals!.Seen != ("web-01", "db-01")) { silent.Add("terminals"); Console.WriteLine($"BAD  two terminals are {window.Terminals.Seen}"); }
             await Shoot(window.Handle, Path.Combine(folder, "15g-two-terminals.png"));
+            // Three tabs at the left, in a large window and in small ones: each row has its whole width, and the tools are at the right end above both.
+            for (var i = 0; i < 3 && window.Terminals.Shown.Rows[0].TabItems.Count < 3; i++) { window.Terminals.WorkIn(window.Terminals.Shown.Rows[0]); window.OpenTerminal("web-02"); }
+            foreach (var width in new[] { 1440, 900, 640 })
+            {
+                Stand(window, width, 700);
+                await Task.Delay(900);
+                await Shoot(window.Handle, Path.Combine(folder, $"15i-two-terminals-{width}.png"));
+                Windows.Foundation.Rect Place(FrameworkElement item) => item.TransformToVisual(window.Terminals).TransformBounds(new(0, 0, item.ActualWidth, item.ActualHeight));
+                var (rows, tools) = window.Terminals.Shown;
+                Windows.Foundation.Rect left = Place(rows[0]), right = Place(rows[1]), above = Place(tools);
+                var words = Shown<TextBlock>(tools, t => t.Text == TerminalWindow.Called) is not null;
+                List<Windows.Foundation.Rect> heads = [.. rows[0].TabItems.OfType<TabViewItem>().Select(Place)];
+                if (above.Bottom > Math.Min(left.Top, right.Top) + 1 || Math.Abs(above.Right - window.Terminals.ActualWidth) > 12 || !words || width == 1440 && heads.Any(h => h.Left < left.Left - 1 || h.Right > left.Right + 1 || h.Width < 90))
+                {
+                    silent.Add("terminals");
+                    Console.WriteLine($"BAD  at {width} the tools are at {above}, the rows at {left} and {right}, their tabs at {string.Join("; ", heads)}, words {words}");
+                }
+            }
+            Stand(window, 1440, 940);
             window.Preferences.Theme = "dark";
             window.ApplyTheme();
             var tray = new TrayWindow(window);
@@ -400,6 +440,8 @@ internal static class Snapshots
     {
         var model = window.Model;
         window.Zoom(0);
+        // Answers to pick one of.
+        if (model.Runner.Answers.Count == 0) model.Runner.Pretend("uname -r", new(["web-01", "web-02"], "ok", 0, "6.14.0"), new(["db-01"], "failed", 127, "sh: uname: not found"));
         // Groups that come and go while the side bar closes and opens again.
         Scene = "with other groups";
         window.Go("access");

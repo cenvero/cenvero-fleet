@@ -21,6 +21,9 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
     private readonly Grid both = new();
     private readonly Border line = new();
     private readonly Button split, floats;
+    /// <summary>What one can do here. Beside the tabs, but with two rows of tabs in a bar above both, so that each has its whole width.</summary>
+    private readonly StackPanel tools;
+    private readonly Grid top;
     private readonly Sheet places = new() { Called = "Servers" };
     private readonly ContentControl side = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
     /// <summary>Instead of the servers, when none of them could have a shell.</summary>
@@ -35,13 +38,18 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
         active = tabs;
         split = Pane.Act("Second terminal", "\uF57C", Split, "BareButton");
         ToolTipService.SetToolTip(split, "Another terminal beside this one");
-        tells = Pane.Act("Details", null, () => Tell(!main.Preferences.TerminalAbout), "BareButton");
+        tells = Pane.Act("Details", "\uE946", () => Tell(!main.Preferences.TerminalAbout), "BareButton");
         (tells.Margin, tells.VerticalAlignment, tells.HorizontalAlignment) = (new Thickness(0), VerticalAlignment.Center, HorizontalAlignment.Right);
         split.VerticalAlignment = VerticalAlignment.Center;
         // By its name while there is room: a sign alone is not found.
         floats = Pane.Act(TerminalWindow.Called, TerminalWindow.Glyph, () => { if (Server(active) is { } server) main.OpenFloating(server); });
         (floats.VerticalAlignment, floats.Margin) = (VerticalAlignment.Center, new(4, 0, 8, 0));
-        tabs.TabStripFooter = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Children = { split, tells, floats } };
+        tools = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Children = { split, tells, floats } };
+        tabs.TabStripFooter = tools;
+        var title = new TextBlock { Text = "Two terminals", Style = Paint.Style("Section"), VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.NoWrap };
+        top = new() { Height = 44, Padding = new(16, 0, 0, 0), Visibility = Visibility.Collapsed, ColumnDefinitions = { new(), new() { Width = GridLength.Auto } }, Children = { title } };
+        Grid.SetColumn(tools, 1);
+        Grid.SetRow(both, 1);
         KeyboardAccelerator add = new() { Key = VirtualKey.T, Modifiers = VirtualKeyModifiers.Control }, close = new() { Key = VirtualKey.W, Modifiers = VirtualKeyModifiers.Control };
         add.Invoked += (_, args) => { args.Handled = true; Ask(); };
         close.Invoked += (_, args) => { args.Handled = true; if (active.SelectedItem is TabViewItem tab) Close(tab); };
@@ -53,7 +61,9 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
         places.Clicked = name => main.OpenTerminal(name);
         foreach (var part in new FrameworkElement[] { tabs, line, others }) both.Children.Add(part);
         both.SizeChanged += (_, _) => Fit();
-        Content = new Grid { Children = { places, closed, both } };
+        Grid.SetRowSpan(places, 2);
+        Grid.SetRowSpan(closed, 2);
+        Content = new Grid { RowDefinitions = { new() { Height = GridLength.Auto }, new() }, Children = { top, places, closed, both } };
         Show();
     }
 
@@ -85,6 +95,18 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
     {
         var isTwo = others.TabItems.Count > 0;
         (others.Visibility, line.Visibility) = isTwo ? (Visibility.Visible, Visibility.Visible) : (Visibility.Collapsed, Visibility.Collapsed);
+        top.Visibility = isTwo && both.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
+        if (isTwo != top.Children.Contains(tools))
+        {
+            (tabs.TabStripFooter, others.TabStripFooter) = (null, null);
+            top.Children.Remove(tools);
+            // They have to be let go before they can be somewhere else.
+            tabs.UpdateLayout();
+            others.UpdateLayout();
+        }
+        // It is in one place at a time, also when the two rows have changed places.
+        if (isTwo) { if (!top.Children.Contains(tools)) top.Children.Add(tools); }
+        else if (!ReferenceEquals(tabs.TabStripFooter, tools)) { others.TabStripFooter = null; tabs.TabStripFooter = tools; }
         var isWide = both.ActualWidth >= 640;
         both.ColumnDefinitions.Clear();
         both.RowDefinitions.Clear();
@@ -97,11 +119,11 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
         line.Background = Paint.Brush("Line");
         ((TextBlock)((StackPanel)split.Content).Children[1]).Text = isTwo ? "Only one" : "Second terminal";
         AutomationProperties.SetName(split, isTwo ? "Only one terminal" : "Second terminal");
-        // In a small window the sign of the one is enough, so that the words of the other have room.
-        var room = isTwo && isWide ? both.ActualWidth / 2 : both.ActualWidth;
+        // In a small window the signs of the others are enough, so that the words of this one have room.
+        var room = both.ActualWidth;
         ((StackPanel)split.Content).Children[1].Visibility = room >= 720 ? Visibility.Visible : Visibility.Collapsed;
-        ((StackPanel)floats.Content).Children[1].Visibility = room >= 460 ? Visibility.Visible : Visibility.Collapsed;
-        tells.Visibility = room >= 460 ? Visibility.Visible : Visibility.Collapsed;
+        ((StackPanel)floats.Content).Children[1].Visibility = room >= 420 ? Visibility.Visible : Visibility.Collapsed;
+        ((StackPanel)tells.Content).Children[1].Visibility = room >= 720 ? Visibility.Visible : Visibility.Collapsed;
         floats.IsEnabled = !IsRuled;
         ToolTipService.SetToolTip(floats, IsRuled ? TerminalPanel.Ruled : $"A second shell on this server in a window of its own. It stays while you do something else ({TerminalWindow.Keys})");
     }
@@ -121,6 +143,9 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
 
     /// <summary>The server on which somebody types now.</summary>
     internal string? Here => Server(active);
+    /// <summary>For the test: the rows of tabs that are seen, and what stands beside or above them.</summary>
+    internal (IReadOnlyList<TabView> Rows, FrameworkElement Tools) Shown => (others.TabItems.Count > 0 ? [tabs, others] : [tabs], tools);
+    internal void WorkIn(TabView row) => active = row;
     /// <summary>For the test: whose shells are seen now.</summary>
     internal (string? First, string? Second) Seen => (Server(tabs), others.TabItems.Count > 0 ? Server(others) : null);
     private string? Server(TabView row) => row.SelectedItem is TabViewItem tab && sessions.TryGetValue(tab, out var session) ? session.Server : null;
@@ -197,12 +222,7 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
         tabs.IsAddTabButtonVisible = others.IsAddTabButtonVisible = !IsRuled;
         // Whoever closes the last one at the left goes on with those that were beside it.
         if (tabs.TabItems.Count == 0 && others.TabItems.Count > 0)
-        {
-            var foot = tabs.TabStripFooter;
-            tabs.TabStripFooter = null;
             (tabs, others) = (others, tabs);
-            tabs.TabStripFooter = foot;
-        }
         if (others.TabItems.Count == 0) active = tabs;
         Fit();
         ShowClosed(none);

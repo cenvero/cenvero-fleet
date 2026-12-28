@@ -48,7 +48,7 @@ public sealed partial class TerminalWindow : Window
         Panel.Changed += Show;
         Panel.Loaded += Begin;
         // Its shell ends with it, however it is closed.
-        Closed += (_, _) => { main.Model.PropertyChanged -= Changed; End = Panel.Shut(); main.Forget(this); };
+        Closed += (_, _) => { main.Model.PropertyChanged -= Changed; _ = Panel.Shut(); main.Forget(this); };
         main.Model.PropertyChanged += Changed;
         Redraw();
         Show();
@@ -58,10 +58,16 @@ public sealed partial class TerminalWindow : Window
     public string Server { get; }
     /// <summary>For the test.</summary>
     internal TerminalPanel Panel { get; }
-    /// <summary>Done once the shell is closed on the server, too.</summary>
-    internal Task End { get; private set; } = Task.CompletedTask;
+    /// <summary>Closes it. Done once the shell is closed on the server, too.</summary>
+    internal Task Finish()
+    {
+        var end = Panel.Shut();
+        Close();
+        return end;
+    }
+
     /// <summary>What the window is called, for the test.</summary>
-    internal (string Title, string More) Words => (bar.Title, bar.Subtitle);
+    internal string Words => bar.Title;
 
     private void Begin(object sender, RoutedEventArgs args)
     {
@@ -73,6 +79,7 @@ public sealed partial class TerminalWindow : Window
     public void Reveal()
     {
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter) presenter.Restore();
+        AppWindow.MoveInZOrderAtTop();
         Activate();
         Native.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
         Panel.Land();
@@ -87,6 +94,8 @@ public sealed partial class TerminalWindow : Window
         Rise();
     }
 
+    /// <summary>For the test: whether it is this window that one sees where it is.</summary>
+    internal bool IsSeen => Native.GetAncestor(Native.WindowFromPoint(new() { X = AppWindow.Position.X + AppWindow.Size.Width / 2, Y = AppWindow.Position.Y + AppWindow.Size.Height / 2 }), 2) == WinRT.Interop.WindowNative.GetWindowHandle(this);
     internal bool IsInFront => AppWindow.Presenter is OverlappedPresenter { IsAlwaysOnTop: true };
 
     private void Rise()
@@ -104,8 +113,8 @@ public sealed partial class TerminalWindow : Window
     {
         var group = main.Model.Server(Server)?.Group ?? "";
         var ended = Panel.EndedBecause is not null;
-        (bar.Title, bar.Subtitle) = (Server, string.Join(", ", new[] { group, ended ? "ended" : "" }.Where(w => w.Length > 0)));
-        Title = group.Length > 0 ? $"{Server}, {group}" : Server;
+        // The bar gives its title to the window, which shows it where one changes between windows.
+        (bar.Title, bar.Subtitle) = (group.Length > 0 ? $"{Server}, {group}" : Server, ended ? "ended" : "");
     }
 
     /// <summary>In the colors that hold now.</summary>
