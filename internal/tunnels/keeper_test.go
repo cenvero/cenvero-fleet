@@ -53,6 +53,7 @@ type bench struct {
 
 	mu      sync.Mutex
 	down    error // why servers cannot be reached
+	nobody  bool  // whether nothing answers behind them
 	dialers []*fakeTunnelDialer
 	changes chan struct{} // has room for one
 }
@@ -122,6 +123,7 @@ func newBench(t *testing.T, app *core.App) *bench {
 			return nil, b.down
 		}
 		d := newFakeTunnelDialer(false)
+		d.nobody = b.nobody
 		b.dialers = append(b.dialers, d)
 		return d, nil
 	}, Times{FirstPause: time.Millisecond, MaxPause: 20 * time.Millisecond, Patience: 20 * time.Second, Settle: 20 * time.Second})
@@ -329,21 +331,16 @@ func TestALostConnectionComesBack(t *testing.T) {
 
 func TestNothingAtTheOtherEnd(t *testing.T) {
 	b := newBench(t, newApp(t))
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	nobody := portOf(l)
-	_ = l.Close()
-	// The server of this test is this machine, where the tunnel must not lead
-	// to itself.
-	tunnel := b.open(Request{Server: "db-01", Port: nobody, LocalPort: max(1024, nobody-1)})
+	// Not a port of this machine that is free just now: the system could give the
+	// tunnel that very one, and it would lead to itself.
+	b.nobody = true
+	tunnel := b.open(Request{Server: "db-01", Port: 5432})
 	c := dialLocal(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(tunnel.LocalPort)))
 	if _, err := io.ReadAll(c); err != nil {
 		t.Fatal(err)
 	}
 	b.until("open with an explanation", func(t Tunnel) bool {
-		return t.State == StateOpen && t.Error == "Nothing answers at localhost:"+strconv.Itoa(nobody)+" there"
+		return t.State == StateOpen && t.Error == "Nothing answers at localhost:5432 there"
 	})
 }
 

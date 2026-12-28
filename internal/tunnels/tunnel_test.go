@@ -55,9 +55,10 @@ func TestParseTunnelSpec(t *testing.T) {
 	}
 }
 
-// fakeTunnelDialer dials directly, or hangs until it is closed.
+// fakeTunnelDialer dials directly, hangs until it is closed, or finds nobody.
 type fakeTunnelDialer struct {
 	hang      bool
+	nobody    bool
 	dialing   chan struct{}
 	done      chan struct{}
 	closeOnce sync.Once
@@ -68,7 +69,13 @@ func newFakeTunnelDialer(hang bool) *fakeTunnelDialer {
 }
 
 func (d *fakeTunnelDialer) Dial(network, addr string) (net.Conn, error) {
-	d.dialing <- struct{}{}
+	select {
+	case d.dialing <- struct{}{}:
+	default: // nobody counts them any more
+	}
+	if d.nobody {
+		return nil, errors.New("connect failed (Connection refused)")
+	}
 	if d.hang {
 		<-d.done
 		return nil, io.EOF
