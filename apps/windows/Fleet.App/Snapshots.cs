@@ -1080,9 +1080,96 @@ internal static class Snapshots
         await Stays("the approvals");
         window.Go("scripts");
         await Stays("the scripts");
+        // Whether the focus comes along must not depend on how quickly one thing follows the other. So the same way
+        // ten times with another pause, each of them once with a look after every step and once with one at its end.
+        async Task Ways()
+        {
+            List<string> moves = [];
+            string Of(object? item) => item is FrameworkElement one ? $"{one.GetType().Name} {AutomationProperties.GetName(one)}".Trim() : item?.GetType().Name ?? "nothing";
+            Microsoft.UI.Xaml.Input.GettingFocusEventArgs? last = null;
+            void Moves(UIElement sender, Microsoft.UI.Xaml.Input.GettingFocusEventArgs args)
+            {
+                if (ReferenceEquals(args, last)) return;
+                last = args;
+                moves.Add($"{Of(args.OldFocusedElement)} -> {Of(args.NewFocusedElement)} ({args.FocusState}, {args.Direction}{(window.IsGone(args.OldFocusedElement) ? ", the old one is gone" : "")})");
+            }
+            void Got(object sender, RoutedEventArgs args) => moves.Add($"got {Of(args.OriginalSource)}");
+            window.Content.GettingFocus += Moves;
+            window.Content.GotFocus += Got;
+            (string Name, Action Go)[] steps =
+            [
+                ("a playbook", () => window.OpenBook(model.Books, "/fleet/playbooks/release-the-shop.yaml")), ("its editor", model.Books.Edit), ("the playbook after editing", model.Books.Discard),
+                ("commands", () => window.Go("run")), ("the approvals", () => window.Go("approvals")), ("the scripts", () => window.Go("scripts")),
+            ];
+            var (looks, misses) = (0, 0);
+            foreach (var wait in new[] { 0, 1, 8, 17, 33, 60, 110, 180, 320, 600 })
+                foreach (var each in new[] { true, false })
+                {
+                    moves.Clear();
+                    foreach (var (at, (name, go)) in steps.Index())
+                    {
+                        moves.Add($"[{name}]");
+                        go();
+                        if (wait > 0) await Task.Delay(wait); else await Task.Yield();
+                        if (!each && at < steps.Length - 1) continue;
+                        // There at last, and also a while later: what is still on its way must not take it away again.
+                        for (var i = 0; i < 20 && !InPage(); i++) await Task.Delay(50);
+                        await Task.Delay(120);
+                        looks++;
+                        if (InPage()) continue;
+                        misses++;
+                        check(false, $"the focus comes along to {name}, {(each ? "step by step" : "at once")}");
+                        Console.WriteLine($"note with {wait} ms between the steps it is on {Name()}, after {string.Join("; ", moves.TakeLast(16))}");
+                        // The next one begins in the page again, so that each miss is one of its own.
+                        (Microsoft.UI.Xaml.Input.FocusManager.FindFirstFocusableElement(window.Page) as Control)?.Focus(FocusState.Programmatic);
+                        await Task.Delay(60);
+                        moves.Clear();
+                    }
+                }
+            window.Content.GettingFocus -= Moves;
+            window.Content.GotFocus -= Got;
+            Console.WriteLine($"note the focus was looked for {looks} times on its way through the pages and was not there {misses} times");
+        }
+        await Ways();
         for (var i = 0; i < 12 && Focused() is not ListViewItem; i++) await Press(tab);
         await Press(down);
         check(Focused() is ListViewItem && Name().Contains("renew-certificates", StringComparison.Ordinal), $"an arrow goes to the next script, but the focus is on {Name()}");
+        // What has the focus goes away or is switched off, and nothing else on the page changes.
+        foreach (var hides in new[] { true, false })
+        {
+            if (Microsoft.UI.Xaml.Input.FocusManager.FindLastFocusableElement(window.Page) is not Control end) { check(false, "the page of the scripts has nothing for the focus"); break; }
+            end.Focus(FocusState.Programmatic);
+            await Task.Delay(100);
+            check(ReferenceEquals(Focused(), end), $"the last thing of the page can have the focus, but it is on {Name()}");
+            if (hides) end.Visibility = Visibility.Collapsed; else end.IsEnabled = false;
+            await Stays($"the scripts when what has it is {(hides ? "hidden" : "switched off")}");
+            if (hides) end.Visibility = Visibility.Visible; else end.IsEnabled = true;
+            await Task.Delay(100);
+        }
+        // But whoever goes out of the page stays there: with a screen reader, and with Tab.
+        Button? Running(DependencyObject item)
+        {
+            if (item is UIElement { Visibility: Visibility.Collapsed }) return null;
+            if (item is Button { ActualWidth: > 0 } found && AutomationProperties.GetName(found) == "2 running") return found;
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) if (Running(VisualTreeHelper.GetChild(item, i)) is { } below) return below;
+            return null;
+        }
+        (window.Page as IPlace)?.Land();
+        await Task.Delay(100);
+        if (Running(window.Content) is { } running)
+        {
+            FrameworkElementAutomationPeer.CreatePeerForElement(running)?.SetFocus();
+            await Task.Delay(400);
+            check(ReferenceEquals(Focused(), running), $"a screen reader can go to what is running, but the focus is on {Name()}");
+        }
+        else check(false, "nothing says what is running");
+        (window.Page as IPlace)?.Land();
+        await Task.Delay(100);
+        for (var i = 0; i < 40 && InPage(); i++) await Press(tab);
+        await Task.Delay(400);
+        check(!InPage(), "Tab leads out of the page");
+        (window.Page as IPlace)?.Land();
+        await Task.Delay(100);
         window.Go("settings:backup");
         await Stays("the settings");
         for (var i = 0; i < 6 && Focused() is not ComboBox; i++) await Press(tab);
