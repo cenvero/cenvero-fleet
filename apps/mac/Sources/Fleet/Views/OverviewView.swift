@@ -158,6 +158,7 @@ private struct Hint: View {
         let f = model.features, gone = Set(seen.split(separator: ",").map(String.init))
         var all: [(id: String, title: String, text: String, button: String, go: () -> Void)] = []
         if f.has("backups"), f.backups?.backups.isEmpty != false { all.append(("backup", "Fleet itself has no backup yet", "If this Mac breaks, you would have to add every server again.", "Set it up", { model.show(.backups) })) }
+        if let server = model.servers.first(where: { $0.hasTerminal && $0.health == .ok }) { all.append(("floating", "Keep a terminal in sight", "A floating terminal has a window of its own. It stays while you do something else in Fleet.", "Open one", { model.openTerminal(server.name) })) }
         if f.has("notify"), f.notices?.targets.isEmpty != false { all.append(("notices", "Hear about it when this Mac is asleep", "Fleet can write to a chat when a server stops answering.", "Choose a chat", { model.show(.notices) })) }
         if model.servers.count > 3, model.grouped.isEmpty { all.append(("groups", "Put servers into groups", "Then you can update them, or run something on them, all at once.", "Make a group", { model.newGroup() })) }
         if f.has("schedules"), f.schedules.schedules.isEmpty { all.append(("schedules", "Let a server do something every night", "Such as a backup of its database. It also works while this Mac is off.", "Make a schedule", { model.show(automation: .schedules) })) }

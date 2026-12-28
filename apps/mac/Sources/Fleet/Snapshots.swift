@@ -51,6 +51,7 @@ enum Snapshots {
         Scene(name: "2l-icons-light", dark: false) { _ in },
         Scene(name: "2m-columns") { $0.files.view = .columns; $0.files.left?.selection = ["config.yaml"] },
         Scene(name: "2n-two") { $0.files.view = .list; $0.files.two(true, $0) },
+        Scene(name: "2q-shells") { $0.show(.terminal) },
         Scene(name: "2p-terminals") { $0.terminals(on: "web-01", "web-02") },
         Scene(name: "3-activity") { $0.files.closeRight(); $0.show(.activity) },
         Scene(name: "3-activity-light", dark: false) { $0.show(.activity) },

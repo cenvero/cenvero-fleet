@@ -247,6 +247,9 @@ You see who asks, on which servers, and exactly what would run. **Approve** runs
 
 **What it is for:** typing commands on a server yourself.
 
+**A floating terminal** has a window of its own, so you can watch it while you do something else in Fleet. In the Mac app press *Floating terminal* on this page: next to a server, or above an open
+session for a second shell on the same server. It is also in the menu of a right click on a server, in the search, and on ⇧⌘T.
+
 Every session has a tab and goes on while you look at another page. *Details* shows how the server is doing. *Try something risky* takes a
 command and one that undoes it; the server runs the second by itself unless you keep the change. *Run on
 several servers* sends one command to many servers and puts equal answers together.
@@ -344,6 +347,7 @@ closes. Anything with consequences still asks first.
 | ⌥⌘I | Alt+Shift+P | Show or hide the details of what you pick |
 | ⌘, | | Settings |
 | ⌘T | | A shell on the server you picked |
+| ⇧⌘T | | A floating terminal on it, in a window of its own |
 | ⇧⌘F | | The files of the server you picked |
 | ⌘U | | Look for updates on the servers you picked |
 | ⇧⌘R | | Restart the servers you picked (asks first) |
