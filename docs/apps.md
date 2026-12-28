@@ -102,7 +102,7 @@ Every page works the same way:
   |---|---|
   | **Home** | How everything is, the one thing that matters most now, and what people do most |
   | **Servers** | All servers, and your groups |
-  | **Connect** | Terminal, files, tunnels, one command on many servers, comparing |
+  | **Connect** | Terminal, files, two servers side by side, tunnels, one command on many servers, comparing |
   | **Automate** | Playbooks, schedules, scripts, background jobs, templates, AI helpers |
   | **Maintain** | Updates, health, watched files, backups, notifications |
   | **Protect** | Approvals, access, secrets, rules, keys, the audit log. A number says that something waits for your yes |
@@ -119,7 +119,7 @@ Every page works the same way:
 happen. *Show what runs* shows the exact command.
 
 **Changes that could lock you out go back by themselves.** This is so for firewalls and ports. A bar at the top counts down
-three minutes. Check that you can still sign in (*Open a second shell*), then press **Keep it**. If you do
+three minutes. Check that you can still sign in (*Open a second shell*, on Windows *Floating terminal*), then press **Keep it**. If you do
 nothing, the server undoes the change, even if Fleet can't reach it any more.
 
 **In a small window** the app leaves out what matters least: the side bar goes away (the button at the top brings it back; on Windows its signs stay as long as there is room), lists show fewer columns, and details lie over the list instead of beside it.
