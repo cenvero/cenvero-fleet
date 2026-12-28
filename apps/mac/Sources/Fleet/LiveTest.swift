@@ -400,6 +400,36 @@ enum LiveTest {
         try await model.transfer(try await client.copy(from: (name, base + "/a & b/note.txt"), to: ("", base + "/moved.txt"), isFolder: false, moving: true))
         check("a file moves", FileManager.default.fileExists(atPath: base + "/moved.txt") && !FileManager.default.fileExists(atPath: base + "/a & b/note.txt"))
         try FileManager.default.removeItem(at: place.appending(path: "a & b/note.tar.gz"))
+        try await client.makeFile("new.txt", in: base + "/a & b", server: name)
+        try await client.duplicate(base + "/a & b/new.txt", server: name)
+        try await client.makeFolder("sub", in: base + "/a & b", server: name)
+        try await client.move(base + "/a & b/new.txt", to: base + "/a & b/sub/new.txt", server: name)
+        try await client.setMode(0o600, of: base + "/a & b/sub/new.txt", server: name)
+        let inside = try await client.folder(name, base + "/a & b/sub").entries.map { FileEntry($0) }
+        check("a file is made, moved, and only its owner may read it", inside.map(\.name) == ["new.txt"] && inside.first?.mode == 0o600, "\(inside)")
+        check("a copy beside it has a name of its own", try await client.folder(name, base + "/a & b").entries.count { $0.name.hasPrefix("new") } == 1)
+        // The way one does it in the window: copied here, pasted there, and again.
+        model.files.go(name, base + "/a & b/sub"); model.show(.files)
+        if let there = model.files.active {
+            await there.start(client)
+            await until("a folder of a server is open", "\(there.path) \(there.problem ?? "")") { there.path == base + "/a & b/sub" }
+            there.selection = ["new.txt"]
+            _ = model.copyFiles(there)
+            model.files.go("", base)
+            if let here = model.files.active {
+                await here.start(client)
+                model.pasteFiles(into: here)
+                await until("a file is pasted on this Mac", "\(here.entries.map(\.name)) \(model.notice?.text ?? "")") { here.entries.contains { $0.name == "new.txt" } }
+                model.pasteFiles(into: here)
+                await until("a taken name leads to a question", "\(String(describing: model.files.clash))") { model.files.clash != nil }
+                if let errand = model.files.clash { model.files.clash = nil; model.carry(errand, .both) }
+                await until("both are kept", "\(here.entries.map(\.name))") { here.entries.contains { $0.name == "new 2.txt" } }
+                await Snapshots.shoot(window, "\(folder)/live-23-files.png")
+            }
+        }
+        for left in ["new.txt", "new 2.txt"] { try? FileManager.default.removeItem(at: place.appending(path: left)) }
+        try await client.delete(base + "/a & b/sub", isFolder: true, server: name)
+        for left in try await client.folder(name, base + "/a & b").entries where left.name.hasPrefix("new") { try await client.delete(left.path, isFolder: false, server: name) }
         try await client.rename(base + "/a & b/copy 1.bin", to: "copy 2.bin", server: name)
         check("the folder lists it", try await client.folder(name, base + "/a & b").entries.map(\.name) == ["copy 2.bin"])
         try await client.delete(base + "/a & b", isFolder: true, server: name)

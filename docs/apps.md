@@ -96,15 +96,24 @@ Such servers have no terminal and no tunnels in the app.
 
 Every page works the same way:
 
-- **Left:** everything Fleet can do, in sections: your groups, *Tools*, *Maintenance*, *Automation* and *Security*. A click on the title of a
-  section folds it. In the Windows app the page you are on stays in sight all the same.
-- **Middle:** a list. Pick something with a click. Pick several servers with ⌘-click (Ctrl-click), and actions are for
+- **Left:** seven places. Each says in a second line what is inside, and the one you are in shows its pages below it:
+
+  | Place | What is inside |
+  |---|---|
+  | **Home** | How everything is, the one thing that matters most now, and what people do most |
+  | **Servers** | All servers, and your groups |
+  | **Connect** | Terminal, files, tunnels, one command on many servers, comparing |
+  | **Automate** | Playbooks, schedules, scripts, background jobs, templates, AI helpers |
+  | **Maintain** | Updates, health, watched files, backups, notifications |
+  | **Protect** | Approvals, access, secrets, rules, keys, the audit log. A number says that something waits for your yes |
+  | **Activity** | What happened, and when |
+
+  A click on a place shows a large tile for each thing inside, with what it is for and how it stands.
+- **Middle:** the page. In a list, pick something with a click. Pick several servers with ⌘-click (Ctrl-click), and actions are for
   all of them. A right-click shows what can be done.
 - **Right:** only when you have picked something: its details, with the actions that fit. The cross closes them. Return or a double-click opens the full page.
-- **Bottom:** only when there is something to say: what is running, what waits for you, or that the app is not connected.
-  Click a part to go there.
-
-Buttons such as *Details*, *What happened lately* and *More about this server* show more about the page you are on.
+- **Bottom:** only when something is running, or the app is not connected. Click a part to go there.
+- **Search** (⌘K, Ctrl+K) knows every page and everything one can do, in your own words, too.
 
 **Before something important happens, the app asks.** The question names the servers and says what will
 happen. *Show what runs* shows the exact command.
@@ -130,7 +139,7 @@ Colour means that something needs you. Everything that is fine is grey.
 
 ## The pages
 
-### Overview
+### Home
 
 **What it is for:** seeing in one look whether something needs you.
 
@@ -139,8 +148,9 @@ top, then the groups, then the servers. The ring around a server and the number 
 load. The orange dots that run along the lines are only a sign of life; they are faster for busy servers. The line to a lost server is
 red and broken. With more than 40 servers, each group is one circle.
 
-Below the tree is a card for each thing that needs you, with its likely cause and what helps. Below the cards is everything Fleet can do, each with how it stands there.
-*What happened lately* shows what happened since you last looked, and what comes next.
+Below the tree is the one thing that matters most, with its likely cause, what helps, and a button for it. *More things* shows the others.
+Then come the things people do most, and now and then one suggestion of something you do not use yet; the cross sends it away for good. *Everything
+Fleet can do* shows all of it on one page.
 
 **Behind it:** the controller asks every server for its readings once a minute. It works out problems from them, for example when a disk will be full if it goes on growing like this.
 
@@ -159,7 +169,9 @@ saving that table as a CSV or JSON file.
 
 Double-click a server to open it.
 
-| Tab | What it is for |
+Its first page says how it is, and has a tile for everything you can do there.
+
+| Page | What it is for |
 |---|---|
 | **Summary** | How the server is, in one sentence, and its last 24 hours. *More about this server* has what fills the disk, its group and tags, and what happened lately |
 | **Services** | Programs that run in the background, such as a web server. Start, stop or restart one |
@@ -233,15 +245,20 @@ typed into them.
 
 ### Files
 
-**What it is for:** moving files between your computer and your servers, or from one server to another.
+**What it is for:** the files of your computer and of your servers, as in the file manager you know.
 
-Open a folder on each side and drag files across. Files of your own computer can be dropped in as well.
-*Download* puts a copy into your Downloads folder. A double-click shows a text file, and *Change* edits it there (up to 2 MB). A file that somebody else has changed meanwhile is not overwritten.
-A right-click also moves a file to the other side, packs files into an archive or unpacks one. The Windows app only reads a file whose lines end in more than one way, because changing it there would change them all. **There is no
-trash on a server:** what you delete is gone.
+At the side are the folders of your computer and your servers. A folder is shown as icons, in a list or in columns; a click on the head of a column of the list sorts
+by it. The lower edge says where you are: click a part to go there.
 
-- *Compare both folders* shows what is different, by content and not by date.
-- *Keep them the same* copies every change from one side to the other as long as the controller runs. One side leads.
+- **Copy and paste** works between any two places, also with other programs. Dragging does, too: within a server things
+  move (with ⌥ they are copied), to another place they are copied.
+- **When a name is taken,** the app asks: keep both, replace, or skip.
+- **The space bar** shows a file. A text file can be changed there (up to 2 MB); one that somebody else has changed meanwhile is not overwritten.
+- **Return** renames, *Get Info* shows size, date and who may do what, and lets you change that.
+- **There is no trash on a server:** what you delete is gone.
+- *Open a second folder beside it* (in the menu with the dots) shows two at once. Then *Compare both folders* shows what is different, by
+  content and not by date.
+- *Kept the same* copies every change from one side to the other as long as the controller runs. One side leads.
   When a lot would be deleted at once, it waits for your yes.
 
 **Behind it:** `fleet file` and `fleet sync`. Copies are checked, and go on where they stopped after a break.
@@ -305,7 +322,11 @@ closes. Anything with consequences still asks first.
 | ⌘K | Ctrl+K | Search |
 | ⌘N | Ctrl+N | Add a server |
 | ⇧⌘N | Ctrl+Shift+N | Make a group |
-| ⌘1 to ⌘9 | Ctrl+1 to Ctrl+9 | Overview, Servers, Activity, Approvals, Terminal, Files, Tunnels, Updates, Playbooks |
+| ⌘1 to ⌘7 | Ctrl+1 to Ctrl+7 | Home, Servers, Connect, Automate, Maintain, Protect, Activity |
+| ⌘↑ and ⌘↓ | Alt+Up and Enter | In files: to the folder above, and into the one you picked |
+| Space | Space | In files: look at the one you picked |
+| ⌥⌘N | Ctrl+Shift+N | In files: a new folder |
+| ⇧⌘. | | In files: show hidden ones |
 | ⌘[ and ⌘] | Alt+Left and Alt+Right | Back and forward |
 | ⌘+, ⌘−, ⌘0 | Ctrl++, Ctrl+−, Ctrl+0 | Larger, smaller, usual size |
 | ⌥⌘I | Alt+Shift+P | Show or hide the details of what you pick |

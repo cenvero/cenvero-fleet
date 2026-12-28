@@ -42,7 +42,13 @@ enum Snapshots {
         Scene(name: "2h-same-light", dark: false) { _ in },
         Scene(name: "2i-new-same") { $0.files.beginning = .init(a: Place(server: "", path: "/Users/you/site"), b: Place(server: "web-01", path: "/srv/site")) },
         Scene(name: "2j-folders") { $0.files.beginning = nil; $0.files.comparing = .init(a: Place(server: "", path: "/Users/you/site"), b: Place(server: "web-01", path: "/srv/site")) },
-        Scene(name: "3-activity") { $0.files.comparing = nil; $0.files.same = false; $0.show(.activity) },
+        Scene(name: "2k-files") { $0.files.comparing = nil; $0.files.same = false; $0.files.view = .list; $0.files.go("web-01"); $0.show(.files) },
+        Scene(name: "2k-files-light", dark: false) { $0.files.left?.selection = ["app.js", "config.yaml"] },
+        Scene(name: "2l-icons") { $0.files.view = .icons },
+        Scene(name: "2l-icons-light", dark: false) { _ in },
+        Scene(name: "2m-columns") { $0.files.view = .columns; $0.files.left?.selection = ["config.yaml"] },
+        Scene(name: "2n-two") { $0.files.view = .list; $0.files.put("", left: false) },
+        Scene(name: "3-activity") { $0.files.closeRight(); $0.show(.activity) },
         Scene(name: "3-activity-light", dark: false) { $0.show(.activity) },
         Scene(name: "4-updates") { $0.show(.updates) },
         Scene(name: "4e-health") { $0.show(.health) },
@@ -131,6 +137,7 @@ enum Snapshots {
         saveIcon("\(folder)/0-icon.png")
         #endif
         model.features.show(DemoFeatures(), withGuards: false)
+        if !quiet || ProcessInfo.processInfo.environment["FLEET_TRY"] != nil { await tryFiles(model, window) }
         let wanted = ProcessInfo.processInfo.environment["FLEET_SCENES"]?.split(separator: ",").map(String.init)
         for scene in scenes {
             if quiet, let wanted, !wanted.contains(scene.name) { scene.prepare(model); continue }
@@ -170,6 +177,75 @@ enum Snapshots {
         }
         if !quiet { await many(model, window, folder) }
         exit(0) // terminate would ask an open sheet first
+    }
+
+    /// The file manager with the made-up files: what one does with keys and clipboard.
+    private static func tryFiles(_ model: AppModel, _ window: NSWindow) async {
+        func check(_ what: String, _ good: Bool, _ more: String = "") { print("\(good ? "ok  " : "BAD ") files: \(what)\(good ? "" : " " + more)"); fflush(stdout) }
+        func wait(_ what: String, _ more: @autoclosure () -> String = "", _ done: () -> Bool) async { for _ in 0..<60 where !done() { try? await Task.sleep(for: .milliseconds(50)) }; check(what, done(), more()) }
+        let files = model.files
+        (files.view, files.same) = (.list, false)
+        files.go("web-01"); model.show(.files)
+        guard let web = files.active else { return check("a folder opens", false) }
+        await wait("a server shows its folder", "\(web.path)") { web.path == "/srv/shop" && web.entries.count == 9 }
+        web.selection = ["app.js", "config.yaml"]
+        _ = model.copyFiles(web)
+        await web.load("/srv/shop/css", nil)
+        check("back leads to the folder before", web.canGoBack && model.canGoBack)
+        model.pasteFiles(into: web)
+        await wait("two files are pasted into another folder", "\(web.entries.map(\.name))") { Set(web.entries.map(\.name)) == ["shop.css", "print.css", "app.js", "config.yaml"] }
+        model.pasteFiles(into: web)
+        await wait("names that are taken lead to a question", "\(String(describing: files.clash?.clashes))") { files.clash?.clashes == ["app.js", "config.yaml"] }
+        if let errand = files.clash { files.clash = nil; model.carry(errand, .both) }
+        await wait("both are kept under names of their own", "\(web.entries.map(\.name))") { web.entries.contains { $0.name == "app 2.js" } && web.entries.contains { $0.name == "config 2.yaml" } }
+        web.selection = ["app 2.js"]
+        _ = model.copyFiles(web, cut: true)
+        files.go("db-01")
+        guard let db = files.active else { return }
+        await db.start(nil)
+        model.pasteFiles(into: db)
+        await wait("a file moves to another server", "\(db.entries.map(\.name))") { db.entries.contains { $0.name == "app 2.js" } && (try? DemoFiles.shared.list("web-01", "/srv/shop/css"))?.contains { $0.name == "app 2.js" } == false }
+        files.go("web-01", "/srv")
+        guard let web = files.active else { return }
+        await web.start(nil)
+        web.selection = ["shop"]
+        _ = model.copyFiles(web)
+        await web.load("/tmp", nil)
+        model.pasteFiles(into: web)
+        await wait("a folder arrives with everything in it") { (try? DemoFiles.shared.list("web-01", "/tmp/shop/img"))?.count == 3 }
+        model.bring([Carried(server: "web-01", path: "/tmp/shop", name: "shop", folder: true)], to: web, into: "/tmp/shop/img", moving: true)
+        try? await Task.sleep(for: .milliseconds(200))
+        check("a folder never goes into itself", (try? DemoFiles.shared.list("web-01", "/tmp/shop")) != nil)
+        await web.goUp(nil)
+        check("up selects where one came from", web.path == "/" && web.selection == ["tmp"], "\(web.path) \(web.selection)")
+        guard !quiet else { return }
+        // With the keys of the keyboard, sent to this window only.
+        func press(_ characters: String, _ code: UInt16, _ keys: NSEvent.ModifierFlags = []) async {
+            for type in [NSEvent.EventType.keyDown, .keyUp] { if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: keys, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code) { NSApp.sendEvent(event) } }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        func table(_ view: NSView?) -> NSTableView? { view.flatMap { view in (view as? NSTableView).flatMap { $0.numberOfColumns > 2 ? $0 : nil } ?? view.subviews.lazy.compactMap(table).first } }
+        await web.load("/srv/shop", nil)
+        try? await Task.sleep(for: .milliseconds(500))
+        window.makeKeyAndOrderFront(nil)
+        guard let list = table(window.contentView) else { return check("the list is one of the system", false) }
+        window.makeFirstResponder(list)
+        web.selection = ["start.sh"]
+        try? await Task.sleep(for: .milliseconds(300))
+        await press("\r", 36)
+        check("Return lets one type another name", web.renaming == "start.sh", "\(String(describing: web.renaming))")
+        if let field = window.firstResponder as? NSTextView { field.selectAll(nil); field.insertText("begin.sh", replacementRange: field.selectedRange()) }
+        await press("\r", 36)
+        await wait("and Return again keeps it", "\(web.entries.map(\.name)) \(String(describing: web.renaming))") { web.entries.contains { $0.name == "begin.sh" } && !web.entries.contains { $0.name == "start.sh" } }
+        window.makeFirstResponder(list)
+        web.selection = ["css"]
+        try? await Task.sleep(for: .milliseconds(300))
+        await press("\u{F701}", 125, .command)
+        await wait("⌘↓ opens a folder", web.path) { web.path == "/srv/shop/css" }
+        if let list = table(window.contentView) { window.makeFirstResponder(list) }
+        await press("\u{F700}", 126, .command)
+        await wait("⌘↑ leads up again", web.path) { web.path == "/srv/shop" }
+        model.show(.home)
     }
 
     /// How it looks and how long things take with 300 servers. The build machine

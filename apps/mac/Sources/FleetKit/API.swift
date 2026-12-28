@@ -165,6 +165,7 @@ public enum API {
             public var isDir: Bool
             public var type: String?
             public var modTime: Date?
+            public var mode: UInt32?
         }
         public var path: String
         public var entries: [Entry]

@@ -224,38 +224,3 @@ struct Tile: View {
         .buttonStyle(.plain).onHover { over = $0 }.moves(.pick, over).accessibilityLabel([title, about, state].filter { !$0.isEmpty }.joined(separator: ", "))
     }
 }
-
-/// Inside a room: what else is in it, above the page one is on.
-struct RoomBar: View {
-    @Environment(AppModel.self) private var model
-    var room: Room
-    var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 6) {
-                pill("All", "square.grid.2x2", false) { model.show(.room(room)) }.help("All of \(room.title)")
-                ForEach(model.pages(of: room), id: \.self) { place in pill(place.title, nil, model.place == place) { model.visit(place) } }
-            }
-            .padding(.horizontal, Metrics.edge - 6).padding(.vertical, 12)
-        }
-        .scrollIndicators(.never).overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
-    }
-
-    private func pill(_ title: String, _ symbol: String?, _ here: Bool, _ go: @escaping () -> Void) -> some View {
-        Pill(title: title, symbol: symbol, here: here, go: go)
-    }
-    private struct Pill: View {
-        var title: String
-        var symbol: String?
-        var here: Bool
-        var go: () -> Void
-        @State private var over = false
-        var body: some View {
-            Button(action: go) {
-                HStack(spacing: 7) { if let symbol { Image(systemName: symbol).font(.sized(12)) }; Text(title) }
-                    .font(.sized(14, here ? .semibold : .regular)).foregroundStyle(here ? Ink.text : Ink.text2).padding(.horizontal, 14).frame(height: 34 * Metrics.zoom)
-                    .background(here ? Ink.picked : over ? Ink.hover : .clear, in: Capsule()).contentShape(Capsule())
-            }
-            .buttonStyle(.plain).onHover { over = $0 }.accessibilityAddTraits(here ? .isSelected : [])
-        }
-    }
-}

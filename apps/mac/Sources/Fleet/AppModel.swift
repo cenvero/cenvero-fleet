@@ -255,15 +255,19 @@ final class AppModel {
 
     /// Whether a playbook is open on its page: it is closed before one leaves.
     private var bookOpen: Bool { path.isEmpty && page == .automation && automation == .playbooks && (kind == .ansible ? playbooks.chosen != nil : books.book != nil && books.draft == nil) }
-    var canGoBack: Bool { bookOpen || !before.isEmpty }
-    var canGoForward: Bool { !ahead.isEmpty }
+    /// The folder one is in, which has a way back of its own.
+    private var folder: Browser? { page == .files && path.isEmpty && !files.same ? files.active : nil }
+    var canGoBack: Bool { bookOpen || folder?.canGoBack == true || !before.isEmpty }
+    var canGoForward: Bool { folder?.canGoForward == true || !ahead.isEmpty }
     func goBack() {
         if bookOpen { return kind == .ansible ? playbooks.close() : books.close() }
+        if let folder, folder.canGoBack { Task { await folder.goBack(client) }; return }
         guard let last = before.popLast() else { return }
         ahead.append(here)
         here = last
     }
     func goForward() {
+        if let folder, folder.canGoForward { Task { await folder.goForward(client) }; return }
         guard let next = ahead.popLast() else { return }
         before.append(here)
         here = next
