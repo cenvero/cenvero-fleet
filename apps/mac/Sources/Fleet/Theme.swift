@@ -51,22 +51,22 @@ enum Metrics {
     /// How large the person wants everything, from 0.85 to 1.4.
     static var zoom = CGFloat(UserDefaults.standard.object(forKey: "zoom") as? Double ?? 1)
     /// From the edge of a page or list to its content.
-    static let edge: CGFloat = 32
+    static let edge: CGFloat = 26
     static let radius: CGFloat = 10
-    static var row: CGFloat { 54 * zoom }
+    static var row: CGFloat { 42 * zoom }
     static var compact: CGFloat { 36 * zoom }
-    static var tall: CGFloat { 66 * zoom }
-    static var details: CGFloat { 350 * zoom }
+    static var tall: CGFloat { 58 * zoom }
+    static var details: CGFloat { 330 * zoom }
 }
 
 extension Font {
     static func sized(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .system(size: size * Metrics.zoom, weight: weight) }
-    static var title: Font { sized(18, .semibold) }
-    static var heading: Font { sized(16, .semibold) }
-    static var reading: Font { sized(15) }
+    static var title: Font { sized(17, .semibold) }
+    static var heading: Font { sized(15, .semibold) }
+    static var reading: Font { sized(14) }
     static var quiet: Font { sized(13) }
     /// Heads of columns and groups.
-    static var label: Font { sized(12.5, .medium) }
+    static var label: Font { sized(12, .medium) }
     /// Only for what is code or an address: paths, ports, versions, commands.
     static func code(_ size: CGFloat = 12.5, _ weight: Font.Weight = .regular) -> Font { .system(size: size * Metrics.zoom, weight: weight, design: .monospaced) }
 }
@@ -213,36 +213,33 @@ struct Spark: View {
 }
 
 /// The buttons: one that matters, ordinary ones, and quiet ones in rows.
-struct Press: ButtonStyle {
+struct Press: PrimitiveButtonStyle {
     enum Kind { case strong, normal, quiet }
     var kind = Kind.normal
     var danger = false
 
     func makeBody(configuration: Configuration) -> some View { Face(kind: kind, danger: danger, configuration: configuration) }
 
+    /// The buttons of the system, in the sizes this app needs.
     private struct Face: View {
-        @Environment(\.isEnabled) private var enabled
         @Environment(\.controlSize) private var size
-        @State private var hovering = false
         var kind: Kind
         var danger: Bool
         var configuration: Configuration
-
         var body: some View {
-            let shape = RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous)
-            // Large ones are for the one thing to do on an otherwise empty page.
-            let large = size == .large
-            configuration.label.font(.sized(large ? 15.5 : 14, .medium)).lineLimit(1).fixedSize()
-                .foregroundStyle(danger ? Ink.red : kind == .strong ? Ink.onStrong : kind == .quiet && !hovering ? Ink.text2 : Ink.text)
-                .padding(.horizontal, large ? 22 : kind == .quiet ? 10 : 15).frame(height: (large ? 44 : 33) * Metrics.zoom)
-                .background(kind == .strong ? Ink.strong : kind == .normal ? Ink.raised : hovering ? Ink.hover : .clear, in: shape)
-                .overlay { if kind == .normal { shape.strokeBorder(Ink.edge) } }
-                .opacity(!enabled ? 0.4 : configuration.isPressed ? 0.7 : 1).contentShape(shape).onHover { hovering = $0 }
+            // A large one is for the one thing to do on an otherwise empty page.
+            let large = size == .large, button = Button(configuration).font(.sized(large ? 15 : 13.5, large ? .semibold : .regular)).lineLimit(1).fixedSize()
+            switch kind {
+            case .strong: button.buttonStyle(.borderedProminent).controlSize(large ? .extraLarge : .large)
+            case .normal: button.buttonStyle(.bordered).foregroundStyle(danger ? Ink.red : Ink.text).controlSize(large ? .extraLarge : .large)
+            // It has no edge, so it keeps its distance from what stands beside it.
+            case .quiet: button.buttonStyle(.borderless).foregroundStyle(danger ? Ink.red : Ink.text2).controlSize(large ? .extraLarge : .large).padding(.horizontal, 7)
+            }
         }
     }
 }
 
-extension ButtonStyle where Self == Press {
+extension PrimitiveButtonStyle where Self == Press {
     static var strong: Press { Press(kind: .strong) }
     static var normal: Press { Press() }
     static var quiet: Press { Press(kind: .quiet) }
@@ -264,43 +261,7 @@ struct Choice<Value: Hashable>: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous), now = options.first { $0.value == chosen }?.title ?? "Choose"
-        Menu {
-            Picker(title, selection: $chosen) { ForEach(options, id: \.value) { Text($0.title).tag($0.value) } }.pickerStyle(.inline).labelsHidden()
-        } label: {
-            HStack(spacing: 8) {
-                Text(now).lineLimit(1).truncationMode(.middle)
-                Image(systemName: "chevron.up.chevron.down").font(.sized(9, .semibold)).foregroundStyle(Ink.text3)
-            }
-            .font(.sized(13, .medium)).foregroundStyle(Ink.text).padding(.horizontal, 10).frame(height: 27 * Metrics.zoom).background(hovering ? Ink.picked : Ink.raised, in: shape).overlay { shape.strokeBorder(Ink.edge) }.contentShape(shape)
-        }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).opacity(enabled ? 1 : 0.4).onHover { hovering = $0 }
-        .accessibilityLabel(title).accessibilityValue(now)
-    }
-}
-
-/// The words between which one chooses; the chosen one is underlined.
-struct Tabs<Value: Hashable>: View {
-    var options: [(value: Value, title: String, count: Int)]
-    @Binding var chosen: Value
-    @Namespace private var space
-
-    var body: some View {
-        HStack(spacing: 22) {
-            ForEach(options, id: \.value) { option in
-                let on = option.value == chosen
-                Button { chosen = option.value } label: {
-                    HStack(spacing: 6) {
-                        Text(option.title).fontWeight(on ? .medium : .regular).foregroundStyle(on ? Ink.text : Ink.text2)
-                        if option.count > 0 { Text("\(option.count)").foregroundStyle(Ink.text3).monospacedDigit() }
-                    }
-                    .font(.reading).frame(height: 39 * Metrics.zoom).overlay(alignment: .bottom) { if on { Ink.text.frame(height: 1.5).matchedGeometryEffect(id: "line", in: space) } }.contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
-            }
-            Spacer(minLength: 0)
-        }
-        .moves(.tab, chosen).padding(.horizontal, Metrics.edge).background(alignment: .bottom) { Ink.line.frame(height: 1) }
+        Picker(title, selection: $chosen) { ForEach(options, id: \.value) { Text($0.title).tag($0.value) } }.pickerStyle(.menu).labelsHidden().controlSize(.large).font(.sized(13.5)).fixedSize()
     }
 }
 
@@ -308,44 +269,39 @@ struct Tabs<Value: Hashable>: View {
 struct Switcher<Value: Hashable>: View {
     var options: [(value: Value, title: String)]
     @Binding var chosen: Value
-    @Namespace private var space
-
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(options, id: \.value) { option in
-                let on = option.value == chosen
-                Button { chosen = option.value } label: {
-                    Text(option.title).font(.quiet).foregroundStyle(on ? Ink.text : Ink.text2).lineLimit(1).padding(.horizontal, 10).frame(height: 23 * Metrics.zoom)
-                        .background { if on { RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Ink.picked).matchedGeometryEffect(id: "knob", in: space) } }.contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
-            }
-        }
-        .moves(.tab, chosen).padding(2).background(Ink.hover, in: RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous).strokeBorder(Ink.line) }.fixedSize()
+        Picker("", selection: $chosen) { ForEach(options, id: \.value) { Text($0.title).tag($0.value) } }.pickerStyle(.segmented).labelsHidden().controlSize(.large).fixedSize()
     }
 }
 
+extension View {
+    /// A menu that looks like the buttons beside it.
+    func menuButton() -> some View { menuStyle(.button).buttonStyle(.bordered).menuIndicator(.visible).controlSize(.large).font(.sized(13.5)).foregroundStyle(Ink.text).fixedSize() }
+}
+
 /// A field to narrow down a list.
-struct FilterField: View {
+struct FilterField: NSViewRepresentable {
     var prompt: String
     @Binding var text: String
-    var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "magnifyingglass").font(.sized(11, .medium)).foregroundStyle(Ink.text3)
-            TextField(prompt, text: $text).textFieldStyle(.plain).font(.reading)
-            if !text.isEmpty { Button { text = "" } label: { Image(systemName: "xmark.circle.fill").font(.sized(11)).foregroundStyle(Ink.text3) }.buttonStyle(.plain).accessibilityLabel("Clear") }
-        }
-        .typed()
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = NSSearchField()
+        (field.placeholderString, field.delegate, field.controlSize, field.sendsSearchStringImmediately) = (prompt, context.coordinator, .large, true)
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        return field
+    }
+    func updateNSView(_ field: NSSearchField, context: Context) { context.coordinator.text = $text; if field.stringValue != text { field.stringValue = text } }
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var text: Binding<String>
+        init(text: Binding<String>) { self.text = text }
+        func controlTextDidChange(_ note: Notification) { if let field = note.object as? NSSearchField { text.wrappedValue = field.stringValue } }
     }
 }
 
 extension View {
     /// The look of something one types into.
-    func typed() -> some View {
-        textFieldStyle(.plain).font(.reading).padding(.horizontal, 10).padding(.vertical, 5).frame(minHeight: 28 * Metrics.zoom)
-            .background(Ink.hover, in: RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous)).overlay { RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous).strokeBorder(Ink.edge) }
-    }
+    func typed() -> some View { textFieldStyle(.roundedBorder).font(.reading).controlSize(.large) }
 }
 
 /// A field with its name above it.
@@ -386,11 +342,13 @@ struct Line<Content: View>: View {
     @State private var hovering = false
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         HStack(spacing: 0) { content }
-            .font(.reading).lineLimit(1).padding(.horizontal, Metrics.edge).frame(height: height).frame(maxWidth: .infinity, alignment: .leading)
-            .background(hovering && !picked ? Ink.hover : .clear)
-            .background { if picked { if let glide { Ink.picked.matchedGeometryEffect(id: "picked", in: glide) } else { Ink.picked } } }.overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
-            .contentShape(Rectangle()).onHover { hovering = $0 }
+            .font(.reading).lineLimit(1).padding(.horizontal, 12).frame(height: height).frame(maxWidth: .infinity, alignment: .leading)
+            .background(hovering && !picked ? Ink.hover : .clear, in: shape)
+            .background { if picked { if let glide { shape.fill(Ink.picked).matchedGeometryEffect(id: "picked", in: glide) } else { shape.fill(Ink.picked) } } }
+            .overlay(alignment: .bottom) { if !picked { Ink.line.frame(height: 1).padding(.leading, 12) } }
+            .padding(.horizontal, Metrics.edge - 12).contentShape(Rectangle()).onHover { hovering = $0 }
     }
 }
 

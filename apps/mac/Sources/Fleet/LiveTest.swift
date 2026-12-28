@@ -412,7 +412,7 @@ enum LiveTest {
         model.files.go(name, base + "/a & b/sub"); model.show(.files)
         if let there = model.files.active {
             await there.start(client)
-            await until("a folder of a server is open", "\(there.path) \(there.problem ?? "")") { there.path == base + "/a & b/sub" }
+            await until("a folder of a server is open", "\(there.path) \(there.problem ?? "")") { there.path.hasSuffix(base + "/a & b/sub") } // /var is a link to /private/var
             there.selection = ["new.txt"]
             _ = model.copyFiles(there)
             model.files.go("", base)

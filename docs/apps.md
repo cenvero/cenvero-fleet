@@ -122,6 +122,9 @@ happen. *Show what runs* shows the exact command.
 three minutes. Check that you can still sign in (*Open a second shell*), then press **Keep it**. If you do
 nothing, the server undoes the change, even if Fleet can't reach it any more.
 
+**In a small window** the app leaves out what matters least: the side bar goes away (the button at the top brings it back; on Windows its signs stay as long as there is room), lists show fewer columns, and details lie over the list instead of beside it.
+Make the window larger and all of it comes back.
+
 ### What the signs mean
 
 Colour means that something needs you. Everything that is fine is grey.
@@ -185,6 +188,15 @@ The menu of a server has *Remove from Fleet*. That removes the agent and the ent
 
 **Behind it:** `fleet service`, `fleet port`, `fleet firewall`, `fleet doctor` and `fleet drift`. Windows servers have fewer tabs that work: Fleet can't
 manage their firewall or check their health yet.
+
+### Two servers
+
+**What it is for:** working on two servers at the same time.
+
+*Connect*, then *Two servers*, shows two of them side by side, always with the same page of both: their services, files, logs, network, health. A click on a name shows another server there.
+*Both terminals* opens a terminal on each, and *Both folders* the files of both, also side by side. In a small window the second server stands below the first.
+
+There are quicker ways to it: the tile *Side by side* on the page of a server, and in the list of servers picking two of them with ⌘ or Ctrl. The app remembers which two they were.
 
 ### Groups
 
@@ -259,10 +271,11 @@ there, or type a path after Ctrl+L.
 - **Text files** can be changed in the app (up to 2 MB); one that somebody else has changed meanwhile is not overwritten. On the Mac the space bar
   shows a file. On Windows a double-click on a file of a server shows it, and *Preview* (Alt+P, or the space bar) shows what is in a file beside the list.
   Files of your own computer open in their own programs. The Windows app only reads a file whose lines end in more than one way, because changing it there would change them all.
-- *Get Info* (Mac) or *Properties* (Windows) shows size, date and who may do what, and lets you change that on servers that are not Windows ones.
+- Return (Mac) or F2 (Windows) renames. *Get Info* (Mac) or *Properties* (Windows) shows size, date and who may do what, and lets you change that on servers that are not Windows ones.
 - **There is no trash on a server:** what you delete is gone, and the app asks first. On your own Windows computer it goes to the recycle bin without a question.
-- *Second folder* (on the Mac *Open a second folder beside it*, in the menu with the dots) shows two at once. Then *Compare both folders* shows what
-  is different, by content and not by date.
+- **Two folders side by side:** *Second folder* on Windows, or the button with the divided window at the top of the Mac app, shows a second one, of another server or of
+  your computer. The name above each folder is a menu with all places. Drag from one to the other. *Compare both folders* (in the menu with the dots) shows what is
+  different, by content and not by date.
 - *Kept the same* copies every change from one side to the other as long as the controller runs. One side leads.
   When a lot would be deleted at once, it waits for your yes.
 - The menu with the dots also packs files into an archive, unpacks one, and downloads. **Download** puts a copy into your Downloads folder.

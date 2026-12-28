@@ -9,22 +9,27 @@ import SwiftUI
 struct ServerView: View {
     @Environment(AppModel.self) private var model
     var name: String
+    /// Beside another one: the bar with the pages stands above both.
+    var inPair = false
     @State private var browser: Browser
     @State private var day: API.History.Row?
     @State private var detail: API.ServerDetail?
     @State private var services: [API.Service]?
     /// What takes the room, what kind of machine it is, and what happened there.
     @AppStorage("serverMore") private var more = false
+    @Environment(\.pageWidth) private var width
+    /// Beside another one, or in a small window.
+    private var tight: Bool { width < 460 }
 
-    init(name: String) {
-        self.name = name
+    init(name: String, inPair: Bool = false) {
+        (self.name, self.inPair) = (name, inPair)
         _browser = State(initialValue: Browser(server: name))
     }
 
     var body: some View {
         if let server = model.server(name) {
             VStack(spacing: 0) {
-                if model.part != .overview { ServerBar(parts: parts) }
+                if model.part != .overview, !inPair { ServerBar(parts: parts) }
                 switch model.part {
                 case .overview: summary(server)
                 case .services: ServicesPanel(server: name)
@@ -75,14 +80,14 @@ struct ServerView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(insight?.words ?? (server.health == .offline ? "It does not answer" : server.health == .pending ? "Waits for its first reading" : "It is fine")).font(.sized(30, .semibold)).tracking(-0.4).foregroundStyle(insight == nil && server.health != .offline ? Ink.text : server.health == .offline ? Ink.red : Ink.amber)
+                        Text(insight?.words ?? (server.health == .offline ? "It does not answer" : server.health == .pending ? "Waits for its first reading" : "It is fine")).font(.sized(tight ? 22 : 30, .semibold)).tracking(-0.4).foregroundStyle(insight == nil && server.health != .offline ? Ink.text : server.health == .offline ? Ink.red : Ink.amber)
                         if let insight {
                             Text(insight.detail).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true)
                             if let advice = Advice(insight.kind) { Text(advice.helps).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true) }
                             HStack(spacing: 6) { ForEach(Array(insight.actions.filter { $0.title != "Open \(name)" }.prefix(2).enumerated()), id: \.element) { index, action in Button(action.title) { model.act(insight, action) }.buttonStyle(Press(kind: index == 0 ? .strong : .quiet)) } }.padding(.top, 9)
                         } else { Text([server.doing, server.uptime.isEmpty || server.health == .offline ? "" : "runs for \(server.uptime)"].filter { !$0.isEmpty }.joined(separator: ", ")).foregroundStyle(Ink.text2) }
                     }
-                    .font(.reading).lineSpacing(2).frame(maxWidth: 680, alignment: .leading).padding(.horizontal, Metrics.edge).padding(.top, 38).padding(.bottom, 32)
+                    .font(.reading).lineSpacing(2).frame(maxWidth: 680, alignment: .leading).padding(.horizontal, Metrics.edge).padding(.top, tight ? 22 : 38).padding(.bottom, tight ? 20 : 32)
                     if !failed.isEmpty {
                         Head(text: failed.count == 1 ? "One service has failed" : "\(Wording.spelled(failed.count)) services have failed") { Button("All services") { model.part = .services }.buttonStyle(.quiet) }
                         Ink.line.frame(height: 1)
@@ -91,12 +96,11 @@ struct ServerView: View {
                     tiles(server).padding(.top, failed.isEmpty ? 0 : 26)
                     Text("The last 24 hours").font(.heading).padding(.horizontal, Metrics.edge).padding(.top, 34).padding(.bottom, 4)
                     // Always in this order, so that the eye finds them without reading.
-                    HStack(spacing: 0) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0, alignment: .top), count: tight ? 1 : 3), spacing: 18) {
                         Reading(title: "CPU", value: server.cpu, about: Course.processor.words(cpu.compactMap(\.self)), series: cpu, limit: model.features.limits.cpu)
                         Reading(title: "Memory", value: server.memory, about: amount(metrics?.memoryUsedBytes, metrics?.memoryTotalBytes) ?? "", series: memory, limit: model.features.limits.memory)
                         Reading(title: "Disk", value: server.disk, about: amount(metrics?.diskUsedBytes, metrics?.diskTotalBytes) ?? "", series: disk, limit: model.features.limits.disk)
                     }
-                    .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 4) {
                         if failed.isEmpty, !shown.isEmpty { Button(shown.count == 1 ? "One service runs" : "All \(shown.count) services run") { model.part = .services }.buttonStyle(.quiet) }
                         if !more { Button("More about this server") { more = true }.buttonStyle(.quiet) }
@@ -110,12 +114,13 @@ struct ServerView: View {
 
     /// Everything one can do here.
     private func tiles(_ server: Server) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 196 * Metrics.zoom), spacing: 12, alignment: .top)], spacing: 12) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: (tight ? 130 : 196) * Metrics.zoom), spacing: tight ? 8 : 12, alignment: .top)], spacing: tight ? 8 : 12) {
             if server.hasTerminal { Small(symbol: "terminal", title: "Terminal", state: "") { model.terminal(on: name) }.disabled(server.health == .offline) }
             ForEach(parts.filter { $0.value != .overview }, id: \.value) { part in
                 Small(symbol: Self.symbol(part.value), title: part.title, state: part.count > 0 ? Self.words(part.value, part.count) : "", asks: true) { model.part = part.value }
             }
             if server.hasTunnels, model.features.has("tunnels") { Small(symbol: "point.topleft.down.to.point.bottomright.curvepath", title: "Tunnel", state: "") { model.tunnelTo = name; model.show(.tunnels) } }
+            if !inPair, let other = model.partner(of: name) { Small(symbol: "rectangle.split.2x1", title: "Side by side", state: "with \(other)") { model.open(name, beside: other) } }
             Small(symbol: "arrow.down.to.line", title: "Updates", state: model.updates(name) > 0 ? "\(model.updates(name)) ready" : "") { model.show(.updates) }
         }
         .padding(.horizontal, Metrics.edge)
@@ -129,18 +134,20 @@ struct ServerView: View {
 
     private struct Small: View {
         @Environment(\.isEnabled) private var enabled
+        @Environment(\.pageWidth) private var width
         var symbol, title, state: String
         var asks = false
         var go: () -> Void
         @State private var over = false
         var body: some View {
             Button(action: go) {
-                HStack(spacing: 13) {
-                    Image(systemName: symbol).font(.sized(15)).frame(width: 36 * Metrics.zoom, height: 36 * Metrics.zoom).background(Ink.picked, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    VStack(alignment: .leading, spacing: 1) { Text(title).font(.sized(15, .medium)); if !state.isEmpty { Text(state).font(.quiet).foregroundStyle(asks ? Ink.amber : Ink.text3) } }
+                let tight = width < 460, side = (tight ? 20 : 36) * Metrics.zoom
+                HStack(spacing: tight ? 8 : 13) {
+                    Image(systemName: symbol).font(.sized(tight ? 13 : 15)).frame(width: side, height: side).background(tight ? .clear : Ink.picked, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    VStack(alignment: .leading, spacing: 1) { Text(title).font(.sized(tight ? 13.5 : 15, .medium)).minimumScaleFactor(0.9); if !state.isEmpty { Text(state).font(.quiet).foregroundStyle(asks ? Ink.amber : Ink.text3) } }
                     Spacer(minLength: 0)
                 }
-                .lineLimit(1).padding(.horizontal, 14).frame(height: 66 * Metrics.zoom).background(over ? Ink.picked : Ink.hover, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).contentShape(Rectangle()).opacity(enabled ? 1 : 0.45)
+                .lineLimit(1).padding(.horizontal, tight ? 10 : 14).frame(height: (tight ? 52 : 66) * Metrics.zoom).background(over ? Ink.picked : Ink.hover, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).contentShape(Rectangle()).opacity(enabled ? 1 : 0.45)
             }
             .buttonStyle(.plain).onHover { over = $0 }
         }
@@ -212,7 +219,7 @@ struct ServiceLine: View {
         let busy = model.jobs.active.contains { $0.task == "service" && $0.params?["unit"] == service.name && $0.result(for: server)?.state.isOver == false }
         Line {
             Sign(kind: service.failed ? .failed : service.isRunning ? .fine : .waiting).padding(.trailing, 9)
-            Text(service.title).fontWeight(.medium).frame(width: 190, alignment: .leading).help(service.name)
+            Text(service.title).fontWeight(.medium).frame(minWidth: 80, idealWidth: 190, maxWidth: 190, alignment: .leading).help(service.name)
             Text(service.failed ? "Failed" : service.isRunning ? service.description ?? "Running" : "Not running").foregroundStyle(service.failed ? Ink.red : Ink.text2)
             Spacer(minLength: 12)
             if busy { ProgressView().controlSize(.small) } else if model.jobs.can("service", [model.server(server)].compactMap(\.self)) {
@@ -226,16 +233,18 @@ struct ServiceLine: View {
 }
 
 /// Above the pages of a server: all of them, and the way back to the first.
-private struct ServerBar: View {
+struct ServerBar: View {
     @Environment(AppModel.self) private var model
     var parts: [(value: AppModel.Part, title: String, count: Int)]
+    /// Above two servers the first page is one of them like the others.
+    var whole = false
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
                 ForEach(parts, id: \.value) { part in
                     let here = part.value == model.part
                     Button { model.part = part.value } label: {
-                        HStack(spacing: 7) { if part.value == .overview { Image(systemName: "chevron.left").font(.sized(11, .semibold)) }; Text(part.title); if part.count > 0 { Text("\(part.count)").foregroundStyle(Ink.amber) } }
+                        HStack(spacing: 7) { if part.value == .overview, !whole { Image(systemName: "chevron.left").font(.sized(11, .semibold)) }; Text(part.title); if part.count > 0 { Text("\(part.count)").foregroundStyle(Ink.amber) } }
                             .font(.sized(14, here ? .semibold : .regular)).foregroundStyle(here ? Ink.text : Ink.text2).padding(.horizontal, 14).frame(height: 34 * Metrics.zoom).background(here ? Ink.picked : .clear, in: Capsule()).contentShape(Capsule())
                     }
                     .buttonStyle(.plain).accessibilityAddTraits(here ? .isSelected : [])

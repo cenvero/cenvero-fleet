@@ -31,7 +31,10 @@ enum Snapshots {
         Scene(name: "1g-change-group") { $0.grouping = nil; $0.editGroup("Production") },
         Scene(name: "1h-tags") { $0.grouping = nil; $0.tagging = $0.server("web-01") },
         Scene(name: "2-server") { $0.tagging = nil;  $0.open("db-01") },
-        Scene(name: "2b-files") { $0.part = .files },
+        Scene(name: "2o-pair") { $0.open("web-01", beside: "web-02") },
+        Scene(name: "2o-pair-logs") { $0.part = .logs },
+        Scene(name: "2o-pair-files") { $0.part = .files },
+        Scene(name: "2b-files") { $0.open("db-01"); $0.part = .files },
         Scene(name: "2c-network") { $0.part = .network },
         Scene(name: "2d-services") { $0.part = .services },
         Scene(name: "2e-health") { $0.open("db-01", .health) },
@@ -47,7 +50,8 @@ enum Snapshots {
         Scene(name: "2l-icons") { $0.files.view = .icons },
         Scene(name: "2l-icons-light", dark: false) { _ in },
         Scene(name: "2m-columns") { $0.files.view = .columns; $0.files.left?.selection = ["config.yaml"] },
-        Scene(name: "2n-two") { $0.files.view = .list; $0.files.put("", left: false) },
+        Scene(name: "2n-two") { $0.files.view = .list; $0.files.two(true, $0) },
+        Scene(name: "2p-terminals") { $0.terminals(on: "web-01", "web-02") },
         Scene(name: "3-activity") { $0.files.closeRight(); $0.show(.activity) },
         Scene(name: "3-activity-light", dark: false) { $0.show(.activity) },
         Scene(name: "4-updates") { $0.show(.updates) },
@@ -137,7 +141,7 @@ enum Snapshots {
         saveIcon("\(folder)/0-icon.png")
         #endif
         model.features.show(DemoFeatures(), withGuards: false)
-        if !quiet || ProcessInfo.processInfo.environment["FLEET_TRY"] != nil { await tryFiles(model, window) }
+        if !quiet || ProcessInfo.processInfo.environment["FLEET_TRY"] != nil { await tryWindow(model, window); await tryFiles(model, window) }
         let wanted = ProcessInfo.processInfo.environment["FLEET_SCENES"]?.split(separator: ",").map(String.init)
         for scene in scenes {
             if quiet, let wanted, !wanted.contains(scene.name) { scene.prepare(model); continue }
@@ -180,11 +184,100 @@ enum Snapshots {
     }
 
     /// The file manager with the made-up files: what one does with keys and clipboard.
+    /// Every page in windows of every size: none may want more than there is, and
+    /// two servers have to be there at the same time.
+    private static func tryWindow(_ model: AppModel, _ window: NSWindow) async {
+        func check(_ what: String, _ good: Bool, _ more: String = "") { print("\(good ? "ok  " : "BAD ") window: \(what)\(good ? "" : " " + more)"); fflush(stdout) }
+        func pause(_ time: Int = 120) async { try? await Task.sleep(for: .milliseconds(time)) }
+        func tables(_ view: NSView?) -> [NSTableView] { view.map { view in [(view as? NSTableView).flatMap { $0.numberOfColumns > 1 ? $0 : nil }].compactMap(\.self) + view.subviews.flatMap(tables) } ?? [] }
+        let before = window.frame
+        func size(_ width: CGFloat, _ height: CGFloat) { window.setFrame(CGRect(x: before.minX, y: before.maxY - height, width: width, height: height), display: true) }
+        let pages: [(String, () -> Void)] = [("Home", { model.show(.home) }), ("Servers", { model.show(.servers) }), ("Files", { model.show(.files) }), ("Run a command", { model.show(.run) }), ("Compare", { model.show(.compare) }),
+            ("Updates", { model.show(.updates) }), ("Approvals", { model.show(.approvals) }), ("Activity", { model.show(.activity) }), ("Tunnels", { model.show(.tunnels) }), ("Playbooks", { model.show(automation: .playbooks) }),
+            ("Schedules", { model.show(automation: .schedules) }), ("Access", { model.show(security: .access) }), ("Rules", { model.show(security: .rules) }), ("a server", { model.open("web-01") }), ("two servers", { model.open("web-01", beside: "web-02") })]
+        var large: [String] = [], left: [String] = []
+        for (width, height) in [(560.0, 500.0), (760, 560), (1000, 700), (1700, 1000)] {
+            for (name, open) in pages {
+                size(width, height); open(); await pause()
+                if abs(window.frame.width - width) > 1 || abs(window.frame.height - height) > 1 { large.append("\(name) at \(Int(width)) is \(window.frame.size)") }
+                // Lists that belong to no page that is open.
+                if let content = window.contentView, name == "Home" || name == "Rules", !tables(content).isEmpty { left.append("\(name) at \(Int(width))") }
+            }
+        }
+        check("every page fits into every size", large.isEmpty, large.joined(separator: ", "))
+        check("nothing of a page stays when another one opens", left.isEmpty, left.joined(separator: ", "))
+        model.show(.servers); size(620, 520); await pause(400)
+        check("the side bar makes room in a small window", model.columns == .detailOnly, "\(model.columns)")
+        size(1300, 800); await pause(400)
+        check("and comes back in a large one", model.columns == .all, "\(model.columns)")
+        let wide = tables(window.contentView).first?.tableColumns.count ?? 0
+        // Small and large again and again, as somebody does who pulls at a corner.
+        func pull(_ what: String, _ column: String) async {
+            var late: [String] = []
+            for width in [700.0, 1300, 620, 1500, 900, 1250, 700] {
+                size(width, 600)
+                func wrong() -> [NSTableView] { tables(window.contentView).filter { list in list.tableColumns.contains { $0.title == column } && abs(list.columnsEnd - list.shownWidth) > 2 } }
+                for _ in 0..<20 where !wrong().isEmpty { await pause(50) }
+                await pause(150)
+                for list in wrong() { late.append("\(Int(list.columnsEnd)) of \(Int(list.shownWidth)) at \(Int(width)): \(list.tableColumns.map { "\($0.title) \(Int($0.width))" })") }
+            }
+            check("\(what) as wide as its place, also after changes", late.isEmpty, late.joined(separator: "; "))
+        }
+        await pull("the list of servers is", "How it is")
+        // Made anew at once in a large window, as when one comes from another page.
+        var cut: [String] = []
+        for _ in 0..<6 {
+            size(1440, 900); model.show(.home); await pause(60); model.show(.servers); await pause(500)
+            if let list = tables(window.contentView).first, abs(list.columnsEnd - list.shownWidth) > 2 || list.tableColumns.count < 6 { cut.append("\(list.tableColumns.count) columns, \(Int(list.columnsEnd)) of \(Int(list.shownWidth))") }
+        }
+        check("and it is whole every time one comes to it", cut.isEmpty, cut.joined(separator: "; "))
+        // The place becomes narrower and the window does not: details open, or a second folder.
+        cut = []
+        func whole(_ what: String) async {
+            await pause(500)
+            for list in tables(window.contentView) where abs(list.columnsEnd - list.shownWidth) > 2 || list.frame.width > list.shownWidth + 2 { cut.append("\(what): \(Int(list.columnsEnd)) of \(Int(list.shownWidth)), \(Int(list.frame.width)) in all") }
+        }
+        for _ in 0..<3 {
+            model.marked = ["web-01"]; await whole("details open"); model.marked = []; await whole("details closed")
+        }
+        model.files.go("web-01"); model.show(.files); await whole("one folder")
+        for _ in 0..<3 { model.files.two(true, model); await whole("two folders"); model.files.closeRight(); await whole("one folder again") }
+        check("lists stay whole when something opens beside them", cut.isEmpty, cut.joined(separator: "; "))
+        model.show(.servers)
+        size(700, 600); await pause(400)
+        let list = tables(window.contentView).first
+        check("the list of servers leaves out columns", (list?.tableColumns.count ?? 9) < wide, "\(wide) and \(list?.tableColumns.count ?? 0)")
+        size(1300, 800)
+        model.open("web-01", beside: "web-02"); model.part = .files; await pause(700)
+        // The list of servers waits below them.
+        func folders() -> Int { tables(window.contentView).count { $0.tableColumns.contains { $0.title == "Size" } } }
+        check("two servers show their files at once", folders() == 2, "\(folders())")
+        model.show(.files); model.files.two(true, model); await pause(700)
+        await pull("each of two folders is", "Size")
+        check("two folders stand beside each other", folders() == 2 && model.files.left?.server != model.files.right?.server, "\(folders())")
+        model.folders(on: "db-01", "web-03"); await pause(500)
+        check("and can be of two servers one works on", folders() == 2 && model.files.left?.server == "db-01" && model.files.right?.server == "web-03", "\(folders())")
+        model.terminals(on: "web-01", "web-02"); await pause(300)
+        check("so can two terminals", model.terminals.current?.server == "web-01" && model.terminals.second?.server == "web-02", "\(model.terminals.sessions.map(\.server))")
+        model.terminals.choose(model.terminals.second?.id ?? UUID())
+        check("which change places", model.terminals.current?.server == "web-02" && model.terminals.second?.server == "web-01")
+        for tab in model.terminals.sessions { model.terminals.close(tab.id) }
+        model.files.closeRight()
+        window.setFrame(before, display: true); await pause(300)
+    }
+
     private static func tryFiles(_ model: AppModel, _ window: NSWindow) async {
         func check(_ what: String, _ good: Bool, _ more: String = "") { print("\(good ? "ok  " : "BAD ") files: \(what)\(good ? "" : " " + more)"); fflush(stdout) }
         func wait(_ what: String, _ more: @autoclosure () -> String = "", _ done: () -> Bool) async { for _ in 0..<60 where !done() { try? await Task.sleep(for: .milliseconds(50)) }; check(what, done(), more()) }
         let files = model.files
         (files.view, files.same) = (.list, false)
+        // Asked for twice at the same time, as the page and a click do: it is the wanted folder, not the first one.
+        let twice = Browser(server: "web-01")
+        twice.wanted = "/srv"
+        async let one: Void = twice.start(nil)
+        async let two: Void = twice.start(nil)
+        _ = await (one, two)
+        check("a folder that is asked for twice opens once", twice.path == "/srv" && !twice.canGoBack, twice.path)
         files.go("web-01"); model.show(.files)
         guard let web = files.active else { return check("a folder opens", false) }
         await wait("a server shows its folder", "\(web.path)") { web.path == "/srv/shop" && web.entries.count == 9 }
@@ -345,9 +438,11 @@ enum Snapshots {
     /// Higher than usual, to see all of a long page.
     private static let tall = CGFloat(ProcessInfo.processInfo.environment["FLEET_TALL"].flatMap(Double.init) ?? 940)
 
+    private static let wide = CGFloat(ProcessInfo.processInfo.environment["FLEET_WIDE"].flatMap(Double.init) ?? 1440)
+
     static func place(_ window: NSWindow) {
         let top = (window.screen ?? NSScreen.main)?.visibleFrame.maxY ?? 940
-        window.setFrame(NSRect(x: quiet ? -6000 : 0, y: top - tall, width: 1440, height: tall), display: true)
+        window.setFrame(NSRect(x: quiet ? -6000 : 0, y: top - tall, width: wide, height: tall), display: true)
     }
 
     /// The build machine has a small display, and AppKit shrinks windows to it.

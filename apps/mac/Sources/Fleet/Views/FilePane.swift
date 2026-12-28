@@ -8,6 +8,8 @@ import SwiftUI
 /// One folder, as the file manager of the system shows it.
 struct FilePane: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.pageWidth) private var width
+    @Environment(\.colorScheme) private var scheme
     var browser: Browser
     /// Where the window has no tools for files above.
     var hasTools = false
@@ -86,16 +88,19 @@ struct FilePane: View {
             TableColumn("Name", value: \.name, comparator: .localizedStandard) { entry in
                 HStack(spacing: 6) { Image(nsImage: FileIcons.icon(entry)).resizable().frame(width: 18, height: 18); NameField(model: model, browser: browser, entry: entry) }
             }
-            .width(min: 180, ideal: 360)
-            TableColumn("Date Modified", value: \.moment) { Text(FileIcons.words($0.modified)).foregroundStyle(.secondary) }.width(min: 90, ideal: 170)
+            .width(min: 130, ideal: max(150, width - (width > 420 ? 190 : 0) - (width > 660 ? 160 : 0) - 130))
+            // In little room first the kind is left out, then the date.
+            if width > 420 { TableColumn("Date Modified", value: \.moment) { Text(FileIcons.words($0.modified)).foregroundStyle(.secondary) }.width(min: 90, ideal: width > 520 ? 170 : 130) }
             TableColumn("Size", value: \.size) { Text($0.isFolder ? "--" : $0.size.size).foregroundStyle(.secondary).monospacedDigit() }.width(min: 60, ideal: 84).alignment(.trailing)
-            TableColumn("Kind", value: \.kind) { Text($0.kind).foregroundStyle(.secondary) }.width(min: 70, ideal: 140)
+            if width > 660 { TableColumn("Kind", value: \.kind) { Text($0.kind).foregroundStyle(.secondary) }.width(min: 70, ideal: 140) }
         } rows: {
             ForEach(browser.shown) { entry in
                 if entry.isFolder { TableRow(entry).itemProvider { model.provider([entry], from: browser.server) }.dropDestination(for: Dropped.self) { items in take(items.flatMap(\.things), into: entry.path) } } else { TableRow(entry).itemProvider { model.provider([entry], from: browser.server) } }
             }
         }
         .font(.sized(13)).lineLimit(1).alternatingRowBackgrounds(.enabled).scrollContentBackground(.hidden)
+        // Its head keeps the colours it was made with, also when the Mac turns dark.
+        .id(scheme).filling("Name", least: 130, width: width)
         .contextMenu(forSelectionType: String.self) { menu($0) } primaryAction: { names in if let one = browser.entries.first(where: { names.contains($0.name) }) { open(one) } }
     }
 
@@ -192,10 +197,10 @@ struct FilePane: View {
                 Button { Task { await browser.goForward(model.client) } } label: { Image(systemName: "chevron.right") }.disabled(!browser.canGoForward).help("Forward").accessibilityLabel("Forward")
             }
             .controlGroupStyle(.navigation).fixedSize()
-            Text(browser.title).font(.sized(14, .semibold)).lineLimit(1)
-            Spacer(minLength: 12)
-            FileTools(model: model, browser: browser)
-            FilterField(prompt: "Search", text: $browser.search).frame(width: 170 * Metrics.zoom)
+            if width > 380 { Text(browser.title).font(.sized(14, .semibold)).lineLimit(1) }
+            Spacer(minLength: 0)
+            FileTools(model: model, browser: browser).labelStyle(.iconOnly)
+            if width > 300 { FilterField(prompt: "Search", text: $browser.search).frame(minWidth: 70, maxWidth: 170 * Metrics.zoom) }
         }
         .padding(.horizontal, 14).frame(height: 50 * Metrics.zoom).overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
     }
@@ -231,8 +236,8 @@ struct FolderCommands: View {
         if beside {
             let files = model.files
             Divider()
-            if files.right == nil { Button("Open a Second Folder Beside It") { files.put(browser.server.isEmpty ? model.servers.first { $0.health != .offline }?.name ?? "" : "", left: false); files.isRight = true } } else {
-                Button("Close the Second Folder") { files.closeRight() }
+            if files.right == nil { Button("Two Folders Side by Side") { files.two(true, model) } } else {
+                Button("One Folder") { files.closeRight() }
                 if model.features.has("copies") { Button("Compare Both Folders…") { files.comparing = files.pair }.disabled(files.pair == nil) }
                 if model.features.has("syncs"), let pair = files.pair, pair.a.server.isEmpty != pair.b.server.isEmpty { Button("Keep Them the Same…") { files.beginning = pair } }
             }

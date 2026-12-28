@@ -58,7 +58,18 @@ final class Browser {
         return sorted.filter(\.isFolder) + sorted.filter { !$0.isFolder }
     }
 
+    /// Opens the folder to begin with. The page and whoever leads to it both ask for
+    /// it: the second one waits for the first, or it would open another folder.
     func start(_ client: FleetClient?) async {
+        while let beginning { await beginning.value }
+        guard path.isEmpty || wanted != nil else { return }
+        // It takes its mark away itself: who waits for it would otherwise see it for ever.
+        let work = Task { await begin(client); beginning = nil }
+        beginning = work
+        await work.value
+    }
+    private var beginning: Task<Void, Never>?
+    private func begin(_ client: FleetClient?) async {
         let target = wanted
         wanted = nil
         guard path.isEmpty || target != nil else { return }

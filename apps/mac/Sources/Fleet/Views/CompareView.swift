@@ -23,49 +23,65 @@ struct CompareView: View {
     var body: some View {
         let run = model.jobs.last("compare"), results = run?.results ?? [], answers = Job.answers(results)
         let silent = results.filter { $0.state.isOver && $0.state != .done }
-        WorkSplit {
+        Group {
             if choices.isEmpty {
                 Beginning(title: "Compare unavailable", text: "Update the Fleet controller on this Mac") { Button("Settings") { model.settings() }.buttonStyle(.normal) }
             } else {
-                let matches = answers.map { Match(answer: $0.text, servers: $0.servers) }
-                let missing = silent.isEmpty ? [] : [Match(answer: "No answer", servers: silent.map(\.server), failed: true)]
-                Rows(items: matches + missing, selection: $selected, open: { match in
-                    if let name = match.servers.first, match.servers.count == 1 { model.open(name) }
-                }) {
-                    Head(title(run, answers), more: subtitle(run))
-                    if let run, !run.isOver { Head(text: "Asking \(run.total) servers") { Track(value: run.progress) } }
-                    Columns { Text("Answer").column(); Text("Servers").column(); Text("Count").column(66, end: true) }
-                } cells: { match in
-                    HStack(spacing: 9) {
-                        Sign(kind: match.failed ? .failed : .fine)
-                        Text(match.answer).font(.code()).textSelection(.enabled)
-                    }.column()
-                    Text(match.servers.joined(separator: ", ")).column().foregroundStyle(Ink.text2)
-                    Text("\(match.servers.count)").column(66, end: true)
-                }
-            }
-        } details: {
-            if !choices.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let selected {
-                        Part(title: "Servers") {
-                            ForEach(selected, id: \.self) { name in
-                                Button { model.open(name) } label: { Fact(name: name, value: model.server(name)?.group ?? "") }.buttonStyle(.plain)
+                VStack(spacing: 0) {
+                    controls(run)
+                    if run != nil {
+                        Ink.line.frame(height: 1)
+                        WorkSplit(beside: selected != nil, close: { selected = nil }) {
+                            let matches = answers.map { Match(answer: $0.text, servers: $0.servers) }
+                            let missing = silent.isEmpty ? [] : [Match(answer: "No answer", servers: silent.map(\.server), failed: true)]
+                            Rows(items: matches + missing, selection: $selected, open: { match in
+                                if let name = match.servers.first, match.servers.count == 1 { model.open(name) }
+                            }) {
+                                Head(title(run, answers), more: subtitle(run))
+                                if let run, !run.isOver { Head(text: "Asking \(run.total) servers") { Track(value: run.progress) } }
+                                Columns { Text("Answer").column(); Text("Servers").column(); Text("Count").column(66, end: true) }
+                            } cells: { match in
+                                HStack(spacing: 9) {
+                                    Sign(kind: match.failed ? .failed : .fine)
+                                    Text(match.answer).font(.code()).textSelection(.enabled)
+                                }.column()
+                                Text(match.servers.joined(separator: ", ")).column().foregroundStyle(Ink.text2)
+                                Text("\(match.servers.count)").column(66, end: true)
                             }
-                        }
-                    }
-                    Text("Compare").font(.title)
-                    Field(title: "What") { Choice("What", choices.map { ($0.id, $0.title) }, $what) }
-                    if what == "package" { TextField("Program", text: $program).typed().onSubmit { if !program.isEmpty && run?.isOver != false { go() } } }
-                    ServerPicker(chosen: $chosen)
-                    Text(model.targets(chosen.sorted())).foregroundStyle(Ink.text2)
-                    Button("Compare", action: go).buttonStyle(model.primary).disabled(chosen.isEmpty || (what == "package" && program.trimmingCharacters(in: .whitespaces).isEmpty) || run?.isOver == false)
+                        } details: { if let selected { about(selected, answers) } }
+                    } else { Spacer(minLength: 0) }
                 }
             }
         }
+        .font(.reading)
         .onAppear {
             if chosen.isEmpty { chosen = model.comparison.isEmpty ? Set(model.servers.map(\.name)) : model.comparison }
             if let params = run?.params { what = params["what"] ?? what; program = params["name"] ?? program }
+        }
+    }
+
+    /// What to compare and where: first on the page, as it is what one came for.
+    private func controls(_ run: Job.Run?) -> some View {
+        let program = program.trimmingCharacters(in: .whitespaces)
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("What the servers have in common, and which one is different").foregroundStyle(Ink.text2)
+            HStack(spacing: 12) {
+                Choice("What", choices.map { ($0.id, $0.title) }, $what)
+                if what == "package" { TextField("Program", text: $program, prompt: Text("nginx")).typed().frame(minWidth: 90, maxWidth: 220).onSubmit { if !program.isEmpty && run?.isOver != false { go() } } }
+                ServerPicker(chosen: $chosen)
+                Spacer(minLength: 0)
+                Button("Compare", action: go).buttonStyle(model.primary).disabled(chosen.isEmpty || (what == "package" && program.isEmpty) || run?.isOver == false)
+            }
+        }
+        .padding(.horizontal, Metrics.edge).padding(.top, 16).padding(.bottom, 18)
+    }
+
+    @ViewBuilder private func about(_ names: [String], _ answers: [Job.Answer]) -> some View {
+        Part(title: "Servers") {
+            ForEach(names, id: \.self) { name in Button { model.open(name) } label: { Fact(name: name, value: model.server(name)?.group ?? "") }.buttonStyle(.plain) }
+            if let other = answers.first(where: { $0.servers != names })?.servers.first, let one = names.first {
+                Button("\(one) beside \(other)") { model.open(one, beside: other) }.buttonStyle(.normal).padding(.top, 8)
+            }
         }
     }
 

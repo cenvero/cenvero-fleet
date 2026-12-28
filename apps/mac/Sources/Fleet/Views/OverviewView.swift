@@ -31,7 +31,7 @@ struct OverviewView: View {
                             Next()
                             Wishes()
                         }
-                        .frame(maxWidth: 900).padding(.horizontal, 44).padding(.top, 34)
+                        .frame(maxWidth: 900).padding(.horizontal, width < 760 ? Metrics.edge : 44).padding(.top, width < 760 ? 14 : 34)
                     }
                     .frame(maxWidth: .infinity).padding(.bottom, 52)
                 }
@@ -48,10 +48,10 @@ struct OverviewView: View {
         let troubled = Set(model.insights.map(\.server)).union(model.servers.filter { $0.health != .ok }.map(\.name)).subtracting([""])
         let lost = model.servers.count { $0.health == .offline && model.insight(for: $0.name) == nil }
         return VStack(spacing: 5) {
-            Text(Wording.fine(model.servers.count { !troubled.contains($0.name) }, of: model.servers.count)).font(.sized(34, .semibold)).tracking(-0.5).foregroundStyle(Ink.text).contentTransition(.opacity).accessibilityAddTraits(.isHeader)
+            Text(Wording.fine(model.servers.count { !troubled.contains($0.name) }, of: model.servers.count)).font(.sized(width < 760 ? 26 : 34, .semibold)).tracking(-0.5).foregroundStyle(Ink.text).contentTransition(.opacity).accessibilityAddTraits(.isHeader)
             if troubled.isEmpty { Text("Nothing needs you right now") } else if lost > 0 { Text(Wording.lost(lost)) } else if model.insights.isEmpty { Text("The others wait for their first reading") }
         }
-        .font(.sized(17)).foregroundStyle(Ink.text2).multilineTextAlignment(.center).padding(.horizontal, Metrics.edge).padding(.top, 44)
+        .font(.sized(17)).foregroundStyle(Ink.text2).multilineTextAlignment(.center).padding(.horizontal, Metrics.edge).padding(.top, width < 760 ? 24 : 44)
     }
 }
 
@@ -133,7 +133,7 @@ private struct Wishes: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("What do you want to do?").font(.sized(21, .semibold)).tracking(-0.2).accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 268 * Metrics.zoom), spacing: 16, alignment: .top)], spacing: 16) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 226 * Metrics.zoom), spacing: 16, alignment: .top)], spacing: 16) {
                 Tile(symbol: "arrow.down.to.line", title: "Update my servers", about: "One after the other. Fleet stops if something goes wrong", state: model.waitingUpdates > 0 ? "\(model.waitingUpdates) ready" : "") { model.show(.updates) }
                 Tile(symbol: "terminal", title: "Work on a server", about: "Open a terminal, look at its logs, restart a service") { model.show(.terminal) }
                 Tile(symbol: "folder", title: "Copy files", about: "From this Mac to a server and back, or between two servers") { model.show(.files) }

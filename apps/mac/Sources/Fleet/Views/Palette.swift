@@ -105,7 +105,7 @@ struct Palette: View {
                 .padding(8)
             }
         }
-        .frame(width: 640).background(Ink.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Ink.edge) }
+        .frame(maxWidth: 640).background(Ink.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Ink.edge) }
         .shadow(color: .black.opacity(0.35), radius: 36, y: 16)
         .onAppear { typing = true }
         .onChange(of: model.query) { chosen = 0 }
