@@ -86,7 +86,7 @@ struct FilePane: View {
         @Bindable var browser = browser
         return Table(of: FileEntry.self, selection: $browser.selection, sortOrder: $browser.order) {
             TableColumn("Name", value: \.name, comparator: .localizedStandard) { entry in
-                HStack(spacing: 6) { Image(nsImage: FileIcons.icon(entry)).resizable().frame(width: 18, height: 18); NameField(model: model, browser: browser, entry: entry) }
+                HStack(spacing: 6) { Image(nsImage: FileIcons.icon(entry)).resizable().scaledToFit().frame(width: 18, height: 18); NameField(model: model, browser: browser, entry: entry) }
             }
             .width(min: 130, ideal: max(150, width - (width > 420 ? 190 : 0) - (width > 660 ? 160 : 0) - 130))
             // In little room first the kind is left out, then the date.
@@ -297,7 +297,7 @@ private struct PathBar: View {
             }
             if let one = browser.chosen.first, browser.chosen.count == 1, !one.isFolder {
                 Image(systemName: "chevron.right").font(.sized(8, .semibold)).foregroundStyle(.tertiary)
-                Image(nsImage: FileIcons.icon(one)).resizable().frame(width: 14, height: 14); Text(one.name)
+                Image(nsImage: FileIcons.icon(one)).resizable().scaledToFit().frame(width: 14, height: 14); Text(one.name)
             }
             Spacer(minLength: 16)
             if let moving = model.moving.first(where: { $0.to == browser.server || $0.way.hasPrefix(browser.server) }) {
@@ -309,7 +309,7 @@ private struct PathBar: View {
         .font(.sized(11.5)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).padding(.horizontal, 12).frame(height: 28 * Metrics.zoom).overlay(alignment: .top) { Ink.line.frame(height: 1) }
     }
     private func step(_ name: String, _ image: Image?, _ path: String) -> some View {
-        Button { Task { await browser.load(path, model.client) } } label: { HStack(spacing: 4) { if let image { image.font(.sized(11)) } else { Image(nsImage: FileIcons.folder).resizable().frame(width: 14, height: 14) }; Text(name) } }.buttonStyle(.plain).help(path)
+        Button { Task { await browser.load(path, model.client) } } label: { HStack(spacing: 4) { if let image { image.font(.sized(11)) } else { Image(nsImage: FileIcons.folder).resizable().scaledToFit().frame(width: 14, height: 14) }; Text(name) } }.buttonStyle(.plain).help(path)
     }
     private var summary: String {
         let chosen = browser.chosen, all = browser.shown.count
@@ -361,7 +361,7 @@ private struct IconGrid<Commands: View>: View {
     private func cell(_ entry: FileEntry) -> some View {
         let picked = browser.selection.contains(entry.name)
         return VStack(spacing: 5) {
-            Image(nsImage: FileIcons.icon(entry)).resizable().frame(width: 64 * Metrics.zoom, height: 64 * Metrics.zoom).padding(6).background(picked ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Image(nsImage: FileIcons.icon(entry)).resizable().scaledToFit().frame(width: 64 * Metrics.zoom, height: 64 * Metrics.zoom).padding(6).background(picked ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             Group {
                 if browser.renaming == entry.name { NameField(model: model, browser: browser, entry: entry) } else {
                     Text(entry.name).lineLimit(2).multilineTextAlignment(.center).truncationMode(.middle).padding(.horizontal, 5).padding(.vertical, 1)
@@ -374,7 +374,7 @@ private struct IconGrid<Commands: View>: View {
         .frame(maxWidth: .infinity).frame(height: 122 * Metrics.zoom).contentShape(Rectangle())
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("grid")) } action: { frames[entry.name] = $0 }
         .gesture(TapGesture(count: 2).onEnded { open(entry) }).simultaneousGesture(TapGesture().onEnded { pick(entry.name) })
-        .onDrag { if !browser.selection.contains(entry.name) { browser.selection = [entry.name] }; return model.provider(browser.chosen, from: browser.server) } preview: { Image(nsImage: FileIcons.icon(entry)).resizable().frame(width: 48, height: 48) }
+        .onDrag { if !browser.selection.contains(entry.name) { browser.selection = [entry.name] }; return model.provider(browser.chosen, from: browser.server) } preview: { Image(nsImage: FileIcons.icon(entry)).resizable().scaledToFit().frame(width: 48, height: 48) }
         .contextMenu { menu(browser.selection.contains(entry.name) ? browser.selection : [entry.name]) }
         .accessibilityElement(children: .ignore).accessibilityLabel("\(entry.name), \(entry.kind)").accessibilityAddTraits(picked ? .isSelected : []).accessibilityAction { open(entry) }
     }
@@ -441,7 +441,7 @@ private struct ColumnView<Commands: View>: View {
         return List(selection: picked) {
             ForEach(entries) { entry in
                 HStack(spacing: 6) {
-                    Image(nsImage: FileIcons.icon(entry)).resizable().frame(width: 18, height: 18)
+                    Image(nsImage: FileIcons.icon(entry)).resizable().scaledToFit().frame(width: 18, height: 18)
                     if here { NameField(model: model, browser: browser, entry: entry) } else { Text(entry.name).truncationMode(.middle) }
                     Spacer(minLength: 0)
                     if entry.isFolder { Image(systemName: "chevron.right").font(.sized(9, .semibold)).foregroundStyle(.tertiary) }
@@ -456,7 +456,7 @@ private struct ColumnView<Commands: View>: View {
     private func about(_ entry: FileEntry) -> some View {
         ScrollView {
             VStack(spacing: 14) {
-                Image(nsImage: FileIcons.icon(entry)).resizable().frame(width: 128, height: 128)
+                Image(nsImage: FileIcons.icon(entry)).resizable().scaledToFit().frame(width: 128, height: 128)
                 VStack(spacing: 3) { Text(entry.name).font(.sized(14, .semibold)).multilineTextAlignment(.center); Text("\(entry.kind) – \(entry.size.size)").foregroundStyle(.secondary) }
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 6) { GridRow { Text("Modified").foregroundStyle(.secondary); Text(FileIcons.words(entry.modified)) } }
                 Button("Open") { open(entry) }.controlSize(.large)
@@ -481,7 +481,7 @@ private struct FileInfo: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
-                Image(nsImage: FileIcons.icon(entry)).resizable().frame(width: 56, height: 56)
+                Image(nsImage: FileIcons.icon(entry)).resizable().scaledToFit().frame(width: 56, height: 56)
                 VStack(alignment: .leading, spacing: 2) { Text(entry.name).font(.sized(15, .semibold)).textSelection(.enabled); Text(entry.kind).foregroundStyle(.secondary) }
             }
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 7) {

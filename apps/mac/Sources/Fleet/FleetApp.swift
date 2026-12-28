@@ -19,7 +19,7 @@ struct FleetApp: App {
                 .frame(minWidth: 560, minHeight: 440)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in model.look(false) }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.look(true) }
-                .onAppear { Look.chosen.apply() }
+                .onAppear { Look.chosen.apply(); FileIcons.prepare() }
                 .task { await Snapshots.takeIfAsked(model) }
                 .task { await LiveTest.runIfAsked(model) }
                 .task { await model.stayConnected() }
@@ -56,8 +56,11 @@ struct FleetApp: App {
             CommandMenu("Server") {
                 // The open server, or the marked ones.
                 let names = model.chosen
+                // On the page with the terminals it is the server one types on.
+                let shell = (names.count == 1 ? names.first : names.isEmpty && model.page == .terminal ? model.terminals.current?.server : nil).flatMap { model.server($0) }.flatMap { $0.hasTerminal ? $0.name : nil }
+                Button("Open a Shell") { if let shell { model.terminal(on: shell) } }.keyboardShortcut("t").disabled(shell == nil)
+                Button("Floating Terminal") { if let shell { model.openTerminal(shell) } }.keyboardShortcut("t", modifiers: [.command, .shift]).disabled(shell == nil)
                 Group {
-                    Button("Open a Shell") { if let name = names.first { model.terminal(on: name) } }.keyboardShortcut("t").disabled(names.count != 1 || model.server(names.first ?? "")?.hasTerminal == false)
                     Button("Browse Files") { if let name = names.first { model.files.begin(name); model.show(.files) } }.keyboardShortcut("f", modifiers: [.command, .shift]).disabled(names.count != 1)
                     Divider()
                     Button("Look for Updates") { model.jobs.ask("check-updates", on: names, in: model) }.keyboardShortcut("u")

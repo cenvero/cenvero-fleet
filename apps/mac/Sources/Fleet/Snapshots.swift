@@ -51,6 +51,7 @@ enum Snapshots {
         Scene(name: "2l-icons-light", dark: false) { _ in },
         Scene(name: "2m-columns") { $0.files.view = .columns; $0.files.left?.selection = ["config.yaml"] },
         Scene(name: "2n-two") { $0.files.view = .list; $0.files.two(true, $0) },
+        Scene(name: "2q-shells") { $0.show(.terminal) },
         Scene(name: "2p-terminals") { $0.terminals(on: "web-01", "web-02") },
         Scene(name: "3-activity") { $0.files.closeRight(); $0.show(.activity) },
         Scene(name: "3-activity-light", dark: false) { $0.show(.activity) },
@@ -141,7 +142,7 @@ enum Snapshots {
         saveIcon("\(folder)/0-icon.png")
         #endif
         model.features.show(DemoFeatures(), withGuards: false)
-        if !quiet || ProcessInfo.processInfo.environment["FLEET_TRY"] != nil { await tryWindow(model, window); await tryFiles(model, window) }
+        if !quiet || ProcessInfo.processInfo.environment["FLEET_TRY"] != nil { await tryWindow(model, window); await tryFloating(model, folder); await tryFiles(model, window) }
         let wanted = ProcessInfo.processInfo.environment["FLEET_SCENES"]?.split(separator: ",").map(String.init)
         for scene in scenes {
             if quiet, let wanted, !wanted.contains(scene.name) { scene.prepare(model); continue }
@@ -184,6 +185,32 @@ enum Snapshots {
     }
 
     /// The file manager with the made-up files: what one does with keys and clipboard.
+    /// A floating terminal, in a window made like that of the app but out of sight.
+    private static func tryFloating(_ model: AppModel, _ folder: String) async {
+        let host = NSHostingController(rootView: TerminalWindow(server: "web-01").environment(model))
+        host.sceneBridgingOptions = .all
+        let window = NSWindow(contentViewController: host)
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 820, height: 480))
+        if quiet { window.setFrameOrigin(NSPoint(x: -3000, y: 300)) } else { window.center() }
+        window.orderFront(nil)
+        func level(_ wanted: NSWindow.Level) async -> Bool { for _ in 0..<40 where window.level != wanted { try? await Task.sleep(for: .milliseconds(50)) }; return window.level == wanted }
+        let was = model.terminals.inFront
+        model.terminals.inFront = []
+        let first = await level(.normal)
+        model.terminals.inFront = ["db-01"]
+        try? await Task.sleep(for: .milliseconds(200))
+        let other = window.level == .normal
+        model.terminals.inFront = ["web-01"]
+        let front = await level(.floating)
+        await shoot(window, "\(folder)/21-floating.png")
+        model.terminals.inFront = []
+        let last = await level(.normal)
+        print(first && other && front && last ? "ok   window: a floating terminal stays in front when it is told to, and only that one" : "BAD  window: floating terminal \(first) \(other) \(front) \(last)"); fflush(stdout)
+        model.terminals.inFront = was
+        window.close()
+    }
+
     /// Every page in windows of every size: none may want more than there is, and
     /// two servers have to be there at the same time.
     private static func tryWindow(_ model: AppModel, _ window: NSWindow) async {
@@ -281,15 +308,23 @@ enum Snapshots {
         files.go("web-01"); model.show(.files)
         guard let web = files.active else { return check("a folder opens", false) }
         await wait("a server shows its folder", "\(web.path)") { web.path == "/srv/shop" && web.entries.count == 9 }
+        #if arch(arm64) // the Intel build machines never answer when they are asked for an icon, and the app goes on
+        await wait("the icons of the system arrive") { IconStore.shared.has(.folder) && IconStore.shared.has(FileNames.type(of: "app.js")) }
+        #endif
         web.selection = ["app.js", "config.yaml"]
         _ = model.copyFiles(web)
         await web.load("/srv/shop/css", nil)
         check("back leads to the folder before", web.canGoBack && model.canGoBack)
         model.pasteFiles(into: web)
         await wait("two files are pasted into another folder", "\(web.entries.map(\.name))") { Set(web.entries.map(\.name)) == ["shop.css", "print.css", "app.js", "config.yaml"] }
+        #if arch(arm64)
         model.pasteFiles(into: web)
         await wait("names that are taken lead to a question", "\(String(describing: files.clash?.clashes))") { files.clash?.clashes == ["app.js", "config.yaml"] }
         if let errand = files.clash { files.clash = nil; model.carry(errand, .both) }
+        #else
+        // A question of the system shows an icon. The Intel build machines have nobody who draws one, and it would wait for ever.
+        if let held = files.clipboard { model.carry(Errand(things: held.things, browser: web, folder: web.path, moving: false, taken: Set(web.entries.map(\.name))), .both) }
+        #endif
         await wait("both are kept under names of their own", "\(web.entries.map(\.name))") { web.entries.contains { $0.name == "app 2.js" } && web.entries.contains { $0.name == "config 2.yaml" } }
         web.selection = ["app 2.js"]
         _ = model.copyFiles(web, cut: true)

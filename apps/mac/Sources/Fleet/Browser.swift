@@ -138,18 +138,37 @@ final class Browser {
     }
 }
 
-/// The icons of the system, each asked for once.
-enum FileIcons {
-    private static var known: [String: NSImage] = [:]
-    static let folder = NSWorkspace.shared.icon(for: .folder)
-    static func icon(_ entry: FileEntry) -> NSImage {
-        if entry.isFolder { return folder }
-        let ending = (entry.name as NSString).pathExtension.lowercased()
-        if let icon = known[ending] { return icon }
-        let icon = NSWorkspace.shared.icon(for: FileNames.type(of: entry.name))
-        known[ending] = icon
-        return icon
+/// The icons of the system, each asked for once. The program of the system that has
+/// them can be slow or stuck, so nobody waits for it: until an icon is there, a
+/// plain symbol stands for it.
+@Observable
+final class IconStore {
+    static let shared = IconStore()
+    private var known: [UTType: NSImage] = [:]
+    @ObservationIgnored private var asked: Set<UTType> = []
+    /// One after the other: if there is never an answer, one thread is lost and not all.
+    @ObservationIgnored private let queue = DispatchQueue(label: "icons", qos: .userInitiated)
+    private static let folder = plain("folder.fill"), file = plain("doc")
+    private static func plain(_ name: String) -> NSImage { NSImage(systemSymbolName: name, accessibilityDescription: nil) ?? NSImage() }
+
+    func has(_ type: UTType) -> Bool { known[type] != nil }
+    func icon(_ type: UTType) -> NSImage {
+        if let icon = known[type] { return icon }
+        if asked.insert(type).inserted {
+            queue.async {
+                nonisolated(unsafe) let icon = NSWorkspace.shared.icon(for: type)
+                DispatchQueue.main.async { IconStore.shared.known[type] = icon }
+            }
+        }
+        return type == .folder ? Self.folder : Self.file
     }
+}
+
+enum FileIcons {
+    static var folder: NSImage { IconStore.shared.icon(.folder) }
+    static func icon(_ entry: FileEntry) -> NSImage { entry.isFolder ? folder : IconStore.shared.icon(FileNames.type(of: entry.name)) }
+    /// The usual ones, before somebody opens a folder.
+    static func prepare() { for type in [UTType.folder, .data, .plainText] { _ = IconStore.shared.icon(type) } }
     /// As the system says it in its own lists: "Today at 14:41".
     static func words(_ date: Date?) -> String { date.map { formatter.string(from: $0) } ?? "--" }
     private static let formatter: DateFormatter = {

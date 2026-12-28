@@ -20,6 +20,8 @@ final class TerminalCenter {
 
     /// The one that is shown beside the chosen one.
     var beside: UUID?
+    /// The servers whose floating terminal stays above all other windows.
+    var inFront = Set(UserDefaults.standard.stringArray(forKey: "terminalsInFront") ?? []) { didSet { UserDefaults.standard.set(inFront.sorted(), forKey: "terminalsInFront") } }
 
     var current: Tab? { sessions.first { $0.id == chosen } ?? sessions.last }
     var second: Tab? { beside == current?.id ? nil : sessions.first { $0.id == beside } }
@@ -51,6 +53,15 @@ final class TerminalCenter {
     }
 }
 
+/// A terminal in a window of its own has the same name and picture everywhere.
+struct FloatingLabel: View {
+    static let symbol = "macwindow.on.rectangle"
+    var short = false
+    var body: some View {
+        if short { Image(systemName: Self.symbol).accessibilityLabel("Floating terminal") } else { HStack(spacing: 6) { Image(systemName: Self.symbol).font(.sized(12.5)); Text("Floating terminal") } }
+    }
+}
+
 /// Terminals in tabs, with what belongs to their server beside them.
 struct TerminalPage: View {
     @Environment(AppModel.self) private var model
@@ -79,6 +90,7 @@ struct TerminalPage: View {
         } else { beginning }
     }
 
+    @Environment(\.pageWidth) private var width
     private var second: TerminalCenter.Tab? { model.terminals.second }
     private func face(_ tab: TerminalCenter.Tab, _ name: String) -> some View {
         VStack(spacing: 0) {
@@ -102,7 +114,7 @@ struct TerminalPage: View {
                             Button { model.terminals.close(tab.id) } label: { Image(systemName: "xmark").font(.sized(9, .bold)).foregroundStyle(Ink.text3).frame(width: 18, height: 18).contentShape(Rectangle()) }
                                 .buttonStyle(.plain).accessibilityLabel("Close the session on \(tab.server)")
                         }
-                        .font(.reading).lineLimit(1).padding(.leading, 15).padding(.trailing, 8).frame(height: 36 * Metrics.zoom).background(on ? Ink.terminal : .clear).environment(\.colorScheme, on ? .dark : scheme)
+                        .font(.reading).lineLimit(1).padding(.leading, 15).padding(.trailing, 8).frame(height: 42 * Metrics.zoom).background(on ? Ink.terminal : .clear).environment(\.colorScheme, on ? .dark : scheme)
                         .overlay(alignment: .trailing) { Ink.line.frame(width: 1) }.contentShape(Rectangle()).onTapGesture { model.terminals.choose(tab.id) }
                         .accessibilityElement(children: .contain).accessibilityAddTraits(on ? .isSelected : [])
                     }
@@ -115,11 +127,12 @@ struct TerminalPage: View {
                 if second != nil { Button("Only One") { model.terminals.beside = nil }; Divider() }
                 ForEach(model.terminals.sessions.filter { $0.id != current.id && $0.id != second?.id }) { tab in Button("\(tab.server) (open)") { model.terminals.beside = tab.id } }
                 Section("A new session on") { ForEach(possible) { server in Button(server.name) { model.terminals.open(beside: server.name, model.client) } } }
-            } label: { Label("Side by Side", systemImage: "rectangle.split.2x1").labelStyle(.iconOnly) }.menuStyle(.button).buttonStyle(.borderless).fixedSize().help("A second terminal beside this one")
+            } label: { Label("Side by Side", systemImage: "rectangle.split.2x1").labelStyle(.iconOnly) }.menuStyle(.button).buttonStyle(.borderless).fixedSize().help("A second terminal beside this one").padding(.leading, 10)
             Button { about.toggle() } label: { Text("Details") }
                 .buttonStyle(.quiet).help("About \(current.server)").accessibilityLabel("About \(current.server)")
-            Button { model.openTerminal(current.server) } label: { Image(systemName: "macwindow.badge.plus").font(.sized(12.5)).frame(width: 30, height: 30).contentShape(Rectangle()) }
-                .buttonStyle(.plain).foregroundStyle(Ink.text2).help("A session in a window of its own").accessibilityLabel("Open a window").padding(.trailing, 8)
+            // By its name while there is room: an icon alone is not found.
+            Button { model.openTerminal(current.server) } label: { FloatingLabel(short: width < 620) }
+                .buttonStyle(.normal).disabled(ruled).help("A second shell on \(current.server) in a window of its own. It stays while you do something else (⇧⌘T)").padding(.leading, 6).padding(.trailing, 10)
         }
         .overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
     }
@@ -146,16 +159,16 @@ struct TerminalPage: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(possible) { server in
-                        Button { model.terminal(on: server.name) } label: {
-                            Line {
-                                Sign(server.health).padding(.trailing, 9)
-                                Text(server.name).fontWeight(.medium).frame(width: 150 * Metrics.zoom, alignment: .leading)
-                                Text(server.group).foregroundStyle(Ink.text2).frame(width: 130 * Metrics.zoom, alignment: .leading)
-                                Text(server.system).foregroundStyle(Ink.text3)
-                                Spacer()
-                            }
+                        Line {
+                            Sign(server.health).padding(.trailing, 9)
+                            Text(server.name).fontWeight(.medium).frame(width: 150 * Metrics.zoom, alignment: .leading)
+                            if width > 560 { Text(server.group).foregroundStyle(Ink.text2).frame(width: 130 * Metrics.zoom, alignment: .leading) }
+                            if width > 760 { Text(server.system).foregroundStyle(Ink.text3) }
+                            Spacer(minLength: 8)
+                            Button("Open") { model.terminal(on: server.name) }.buttonStyle(.normal).accessibilityLabel("Open a shell on \(server.name)")
+                            Button { model.openTerminal(server.name) } label: { FloatingLabel() }.buttonStyle(.normal).help("In a window of its own. It stays while you do something else").accessibilityLabel("Floating terminal on \(server.name)").padding(.leading, 8)
                         }
-                        .buttonStyle(.plain)
+                        .onTapGesture { model.terminal(on: server.name) }
                     }
                 }
             }

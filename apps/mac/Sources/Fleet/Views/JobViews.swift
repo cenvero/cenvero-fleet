@@ -75,7 +75,7 @@ struct ServerActions: View {
         if let name = names.first, names.count == 1 {
             Button("Open") { model.open(name) }
             Menu("Open Beside") { ForEach(model.servers.filter { $0.name != name }) { other in Button(other.name) { model.open(name, beside: other.name) } } }
-            if model.server(name)?.hasTerminal != false { Button("Open a Shell") { model.terminal(on: name) } }
+            if model.server(name)?.hasTerminal != false { Button("Open a Shell") { model.terminal(on: name) }; Button("Floating Terminal") { model.openTerminal(name) } }
             Divider()
         }
         if jobs.can("check-updates", servers) { Button("Look for Updates") { jobs.ask("check-updates", on: names, in: model) } }

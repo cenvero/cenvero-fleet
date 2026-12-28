@@ -95,7 +95,8 @@ struct RootView: View {
         }
         if let server = model.current {
             ToolbarItemGroup(placement: .primaryAction) {
-                if server.hasTerminal, server.health != .offline { Button("Shell", systemImage: "terminal") { model.terminal(on: server.name) }.help("Open a shell on \(server.name)") }
+                if server.hasTerminal, server.health != .offline { Button("Shell", systemImage: "terminal") { model.terminal(on: server.name) }.help("Open a shell on \(server.name) (⌘T)") }
+                if server.hasTerminal, server.health != .offline { Button("Floating Terminal", systemImage: FloatingLabel.symbol) { model.openTerminal(server.name) }.help("Floating terminal: a shell in a window of its own (⇧⌘T)") }
                 if server.health != .offline { Button("Files", systemImage: "folder") { model.files.begin(server.name); model.show(.files) }.help("Files on \(server.name)") }
                 if model.servers.count > 1 {
                     Menu { ForEach(model.servers.filter { $0.name != server.name }) { other in Button(other.name) { model.open(server.name, beside: other.name, model.part) } } } label: { Label("Side by Side", systemImage: "rectangle.split.2x1") }.help("Another server beside this one: both show the same page")
