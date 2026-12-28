@@ -668,6 +668,25 @@ internal static class Snapshots
         Console.WriteLine($"note the colors changed on {looked} pages with {filled} lines, which took {turns.Average():0} ms and {turns.Max()} ms at most");
         Check(turns.Average() < 600, $"other colors take {turns.Average():0} ms");
 
+        // The list of the search lies above the window: once it is open while that happens, and once shut.
+        Scene = "with the search";
+        window.Go("home");
+        foreach (var isOpen in new[] { true, false })
+            foreach (var light in new[] { true, false })
+            {
+                window.Find("db");
+                await Task.Delay(400);
+                if (!isOpen) { window.LeaveSearch(); await Task.Delay(300); }
+                Turn(light);
+                await Task.Delay(400);
+                if (!isOpen) { window.Find("db"); await Task.Delay(400); }
+                var lists = VisualTreeHelper.GetOpenPopupsForXamlRoot(window.Content.XamlRoot).Select(p => p.Child).Where(c => c is not null and not ToolTip).ToList();
+                Check(lists.Count > 0, $"the search shows its list, {(isOpen ? "open" : "shut")} while the colors changed");
+                foreach (var shown in lists) foreach (var what in Old(shown, light)) Check(false, $"the search, {(isOpen ? "open" : "shut")} while the colors changed: {what}");
+                window.LeaveSearch();
+                await Task.Delay(300);
+            }
+
         // The tabs of a server stay free where the window has no room beside the page.
         Scene = "with little room";
         Stand(window, 1000, 700);
@@ -1181,6 +1200,51 @@ internal static class Snapshots
     }
 
     /// <summary>
+    /// What still has a color of ours that only the other theme has. Whether it can be read by
+    /// chance does not matter: it was not chosen again.
+    /// </summary>
+    private static SortedSet<string> Old(DependencyObject root, bool wasDark)
+    {
+        var all = Application.Current.Resources.MergedDictionaries[1].ThemeDictionaries;
+        Dictionary<Windows.UI.Color, string> Of(string theme)
+        {
+            Dictionary<Windows.UI.Color, string> colors = [];
+            foreach (var (key, value) in (ResourceDictionary)all[theme]) if (value is SolidColorBrush { Color.A: > 0 } brush) colors.TryAdd(brush.Color, $"{key}");
+            return colors;
+        }
+        var (left, now) = (Of(wasDark ? "Default" : "Light"), Of(wasDark ? "Light" : "Default"));
+        var old = left.Where(c => !now.ContainsKey(c.Key)).ToDictionary();
+        SortedSet<string> found = [];
+        Walk(root, root);
+        return found;
+
+        void Walk(DependencyObject item, DependencyObject part)
+        {
+            if (item is UIElement { Visibility: Visibility.Collapsed } or WebView2) return;
+            if (item is UserControl or ContentDialog || item.GetType().Namespace == "Fleet.App.Controls") part = item;
+            void Is(Brush? brush, string what)
+            {
+                if (brush is SolidColorBrush { Color: var color } && old.TryGetValue(color, out var name)) found.Add($"{part.GetType().Name} keeps {name} of the other theme for {what}");
+            }
+            string Said(string text) => $"“{text[..Math.Min(24, text.Length)]}”";
+            switch (item)
+            {
+                case TextBlock text:
+                    if (text.Text.Trim().Length == 0) break;
+                    Is(text.Foreground, Said(text.Text));
+                    foreach (var run in text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>()) Is(run.ReadLocalValue(Microsoft.UI.Xaml.Documents.TextElement.ForegroundProperty) as Brush, Said(run.Text));
+                    break;
+                case IconElement icon: Is(icon.Foreground, "a sign"); break;
+                case Microsoft.UI.Xaml.Shapes.Shape shape: Is(shape.Fill, "a shape"); Is(shape.Stroke, "a line"); break;
+                case Border border: Is(border.Background, "a ground"); Is(border.BorderBrush, "an edge"); break;
+                case Panel panel: Is(panel.Background, "a ground"); break;
+                case ContentPresenter presenter: Is(presenter.Background, "a ground"); Is(presenter.BorderBrush, "an edge"); break;
+            }
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Walk(VisualTreeHelper.GetChild(item, i), part);
+        }
+    }
+
+    /// <summary>
     /// The colors are switched while the page is open, as Windows does it in the evening. After that
     /// every text has to stand out from its ground, also in what opens: lists, menus, questions.
     /// </summary>
@@ -1201,20 +1265,20 @@ internal static class Snapshots
         if (RowsInSight.Filled(window) is var now && now != rows) wrong.Add($"{scene}: {rows} lines say something, but {now} after the colors changed");
         // On a busy machine some colors are still on their way; what stays wrong is wrong.
         var before = wrong.ToList();
-        var old = Others(dark);
-        Kept(window.Content, window.Content);
+        void Kept(DependencyObject item) => wrong.UnionWith(Old(item, dark).Select(o => $"{scene}: {o}"));
+        Kept(window.Content);
         See(window.Content, Controls.Paint.Color("Canvas"), "page");
         if (wrong.Count > before.Count)
         {
             await Task.Delay(900);
             wrong.Clear();
             wrong.UnionWith(before);
-            Kept(window.Content, window.Content);
+            Kept(window.Content);
             See(window.Content, Controls.Paint.Color("Canvas"), "page");
         }
         // The pointer of the machine can rest on something. Its words are gone as soon as it moves, and with them the old colors.
         IEnumerable<DependencyObject> Popups() => VisualTreeHelper.GetOpenPopupsForXamlRoot(window.Content.XamlRoot).Select(p => p.Child).Where(c => c is not null and not ToolTip);
-        foreach (var popup in Popups()) { Kept(popup, popup); See(popup, Controls.Paint.Color("Raise"), "what is open"); }
+        foreach (var popup in Popups()) { Kept(popup); See(popup, Controls.Paint.Color("Raise"), "what is open"); }
         if (window.open is not null) return;
         List<Control> openers = [];
         void Collect(DependencyObject item)
@@ -1233,44 +1297,6 @@ internal static class Snapshots
             foreach (var popup in Popups()) See(popup, Controls.Paint.Color("Raise"), $"what {FrameworkElementAutomationPeer.CreatePeerForElement(opener)?.GetName()} opens");
             if (opener is ComboBox open) open.IsDropDownOpen = false; else (opener as Button)?.Flyout.Hide();
             await Task.Delay(60);
-        }
-
-        // Every color of ours that only the other theme has. Whether it can still be read by chance does not matter: it was not chosen again.
-        static Dictionary<Windows.UI.Color, string> Others(bool wasDark)
-        {
-            var all = Application.Current.Resources.MergedDictionaries[1].ThemeDictionaries;
-            Dictionary<Windows.UI.Color, string> Of(string theme)
-            {
-                Dictionary<Windows.UI.Color, string> colors = [];
-                foreach (var (key, value) in (ResourceDictionary)all[theme]) if (value is SolidColorBrush { Color.A: > 0 } brush) colors.TryAdd(brush.Color, $"{key}");
-                return colors;
-            }
-            var (left, now) = (Of(wasDark ? "Default" : "Light"), Of(wasDark ? "Light" : "Default"));
-            return left.Where(c => !now.ContainsKey(c.Key)).ToDictionary();
-        }
-        void Kept(DependencyObject item, DependencyObject part)
-        {
-            if (item is UIElement { Visibility: Visibility.Collapsed } or WebView2) return;
-            if (item is UserControl or ContentDialog || item.GetType().Namespace == "Fleet.App.Controls") part = item;
-            void Is(Brush? brush, string what)
-            {
-                if (brush is SolidColorBrush { Color: var color } && old.TryGetValue(color, out var name)) wrong.Add($"{scene}: {part.GetType().Name} keeps {name} of the other theme for {what}");
-            }
-            string Said(string text) => $"“{text[..Math.Min(24, text.Length)]}”";
-            switch (item)
-            {
-                case TextBlock text:
-                    if (text.Text.Trim().Length == 0) break;
-                    Is(text.Foreground, Said(text.Text));
-                    foreach (var run in text.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>()) Is(run.ReadLocalValue(Microsoft.UI.Xaml.Documents.TextElement.ForegroundProperty) as Brush, Said(run.Text));
-                    break;
-                case IconElement icon: Is(icon.Foreground, "a sign"); break;
-                case Microsoft.UI.Xaml.Shapes.Shape shape: Is(shape.Fill, "a shape"); Is(shape.Stroke, "a line"); break;
-                case Border border: Is(border.Background, "a ground"); Is(border.BorderBrush, "an edge"); break;
-                case Panel panel: Is(panel.Background, "a ground"); break;
-                case ContentPresenter presenter: Is(presenter.Background, "a ground"); Is(presenter.BorderBrush, "an edge"); break;
-            }
-            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Kept(VisualTreeHelper.GetChild(item, i), part);
         }
 
         void See(DependencyObject item, Windows.UI.Color below, string where)

@@ -266,6 +266,8 @@ public sealed partial class MainWindow : Window
             {
                 Controls.Paint.Redraw(Root, Pages, Side, PlaceTools);
                 Freshen();
+                // Dialogs, menus and lists that are open lie above the window and are no part of it, such as that of the search.
+                if (Root.XamlRoot is { } root) foreach (var popup in Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(root)) if (popup.Child is { } above) Controls.Paint.Redraw(above);
                 if (open is { } question) Controls.Paint.Redraw(question);
                 if (jobs?.Content is { } done) Controls.Paint.Redraw(done);
             }
@@ -735,6 +737,8 @@ public sealed partial class MainWindow : Window
     private bool wasInside;
     /// <summary>The page is still to get the focus. Whatever comes in its place until then gets it instead.</summary>
     private bool lands;
+    /// <summary>How often somebody has asked for the search. The page that is on its way must not take the keys away from it again.</summary>
+    private int searches;
 
     /// <summary>Whether the focus of the keyboard goes away with the page, or is on something that stays, such as the side bar.</summary>
     private void Leaving() => wasInside = IsInside;
@@ -748,10 +752,11 @@ public sealed partial class MainWindow : Window
     {
         if (!wasInside || busyDialog || Page is not { } page) { lands = false; return; }
         lands = true;
+        var before = searches;
         DispatcherQueue.TryEnqueue(() =>
         {
-            // Another page has come, which gets it.
-            if (!ReferenceEquals(Page, page)) return;
+            // Another page has come, which gets it, or somebody searches.
+            if (!ReferenceEquals(Page, page) || before != searches) return;
             lands = false;
             if (busyDialog) return;
             // What has the focus may only go away while the page is laid out.
@@ -1048,10 +1053,15 @@ public sealed partial class MainWindow : Window
 
     // Search
 
+    /// <summary>For the test.</summary>
+    internal void LeaveSearch() => Search.Close();
+
     /// <summary>Opens the search, with some text already in it.</summary>
     public void Find(string text)
     {
-        if (Model.Setup.Kind == SetupKind.Ready && !busyDialog) Search.Open(text);
+        if (Model.Setup.Kind != SetupKind.Ready || busyDialog) return;
+        (lands, searches) = (false, searches + 1);
+        Search.Open(text);
     }
 
     /// <summary>What can be made, as far as this Fleet knows it when somebody looks.</summary>

@@ -23,8 +23,11 @@ public sealed partial class StatusSign : Grid, IDrawn
         AutomationProperties.SetAccessibilityView(this, AccessibilityView.Raw);
         IsHitTestVisible = false;
         Draw();
+        // In a list that opens and closes the lines are used again.
+        Loaded += (_, _) => { if (turn != Paint.Turn) Draw(); };
     }
 
+    private int turn;
     public void Redraw() => Draw();
 
     public Health Health
@@ -49,13 +52,14 @@ public sealed partial class StatusSign : Grid, IDrawn
 
     private void Become(Kind now)
     {
-        if (now == kind) return;
+        if (now == kind && turn == Paint.Turn) return;
         kind = now;
         Draw();
     }
 
     private void Draw()
     {
+        turn = Paint.Turn;
         Children.Clear();
         var quiet = Paint.Brush("InkText3");
         switch (kind)

@@ -57,7 +57,14 @@ public static class Paint
     }
 
     /// <summary>The colors themselves are others now, as with high contrast.</summary>
-    public static void Forget() => Brushes.Clear();
+    public static void Forget()
+    {
+        Brushes.Clear();
+        Turn++;
+    }
+
+    /// <summary>Another number each time. What is not in the window while its colors change sees by it, once it is back, that they are others.</summary>
+    public static int Turn { get; private set; }
     private static readonly Dictionary<(string, ElementTheme), SolidColorBrush> Brushes = [];
     public static SolidColorBrush Solid(Color color) => new(color);
     public static Style Style(string name) => (Style)Application.Current.Resources[name];

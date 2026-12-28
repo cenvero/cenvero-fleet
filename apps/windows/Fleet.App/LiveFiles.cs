@@ -146,19 +146,19 @@ internal static partial class LiveTest
         // The app knows what it has put there itself. How often would reading it from the clipboard have failed?
         SortedDictionary<string, int> reads = [];
         var strange = 0;
-        for (var i = 0; i < 60; i++)
+        for (var i = 0; i < 600; i++)
         {
             var one = new FileClip.Held(left.Server, next?.Files ?? [], i % 3 == 0);
             FileClip.Put(one);
             if (i % 3 == 0) { FileClip.Done(one); one = one with { IsCut = false }; FileClip.Put(one); }
-            if (i % 5 > 0) await Task.Delay(i % 5 * 12);
+            if (i % 5 > 0) await Task.Delay(i % 50 == 1 ? 300 : i % 5 * 8);
             if (!ReferenceEquals(await FileClip.Take(), one)) strange++;
             string how;
             try { how = global::Windows.ApplicationModel.DataTransfer.Clipboard.GetContent() is var held && held.Contains(FileClip.Mark) ? (await held.GetDataAsync(FileClip.Mark))?.GetType().Name ?? "nothing" : "without its mark"; }
             catch (Exception problem) { how = $"{problem.GetType().Name} {problem.HResult:X}"; }
             reads[how] = reads.GetValueOrDefault(how) + 1;
         }
-        Check("what was put on the clipboard here is known again", strange == 0, $"{strange} of 60 are strange");
+        Check("what was put on the clipboard here is known again", strange == 0, $"{strange} of 600 are strange");
         Console.WriteLine($"note its mark was read as {string.Join(", ", reads.Select(r => $"{r.Key} {r.Value} times"))}");
         await Pick(right, "b2 - Copy.txt");
         right.Cut();
