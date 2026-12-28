@@ -137,6 +137,7 @@ public sealed partial class OverviewPage : UserControl, IPlace, IDrawn
         List<(string Id, bool IsThere, string Title, string Text, string Button, Action Go)> all =
         [
             ("backup", model.Has("backups") && features.Backups is { } known && (known.Backups?.Count ?? 0) == 0, "Fleet itself has no backup yet", "If this PC breaks, you would have to add every server again", "Set it up", () => main.Go("backups")),
+            ("floating", model.Servers.Any(s => model.CanOpenShell(s.Name)), "Keep a terminal in sight", "A floating terminal has a window of its own. It stays while you do something else in Fleet", "Open one", () => main.OpenFloating(model.Servers.First(s => model.CanOpenShell(s.Name)).Name)),
             ("notices", model.Has("notify") && features.Notices is { } notices && (notices.Targets?.Count ?? 0) == 0, "Hear about it when this PC is asleep", "Fleet can write to a chat when a server stops answering", "Choose a chat", () => main.Go("notices")),
             ("groups", model.Has("tags") && model.Servers.Count > 3 && model.Grouped.Count == 0, "Put servers into groups", "Then you can update them, or run something on them, all at once", "Make a group", () => main.NewGroup()),
             ("schedules", model.Has("schedules") && !features.Schedules.Refreshing && (features.Schedules.Schedules?.Count ?? 0) == 0, "Let a server do something every night", "Such as a backup of its database. It also works while this PC is off", "Make a schedule", () => main.Go("schedules")),

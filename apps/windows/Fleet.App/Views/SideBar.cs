@@ -80,11 +80,12 @@ public sealed partial class SideBar : NavigationView
     {
         var tag = args.IsSettingsInvoked ? Settings : args.InvokedItemContainer?.Tag as string;
         if (tag is not { Length: > 0 }) return;
-        if (tag == NewGroup) { main.NewGroup(main.Model.Marked); return; }
-        main.Go(tag);
-        // A click also folds what is open and unfolds what is not. Where one is stays open.
+        // Only once the click is over: until then the view is at work on the same entries, and fails when they fold.
         DispatcherQueue.TryEnqueue(() =>
         {
+            if (tag == NewGroup) { main.NewGroup(main.Model.Marked); return; }
+            main.Go(tag);
+            // A click also folds what is open and unfolds what is not. Where one is stays open.
             Show();
             // What lies over the page goes when somebody has chosen.
             if (DisplayMode != NavigationViewDisplayMode.Expanded && !rooms.ContainsKey(tag)) IsPaneOpen = false;

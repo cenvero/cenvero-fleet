@@ -194,6 +194,38 @@ internal static partial class LiveTest
         await Shows("a shell goes on while another page is shown", "still-42");
         window.OpenTerminal(name);
         Check("a server can have several shells", window.Terminals!.Count == 2);
+
+        // One in a window of its own, which goes on while the main window does something else.
+        window.OpenFloating(name);
+        window.OpenFloating(name);
+        Check("a server has one floating terminal", window.Floats.Count == 1 && window.Floats[0].Title.StartsWith(name, StringComparison.Ordinal), string.Join("; ", window.Floats.Select(f => f.Title)));
+        var floating = window.Floats[0].Panel;
+        await floating.Size().WaitAsync(TimeSpan.FromSeconds(30));
+        async Task Floats(string what, string text)
+        {
+            var watch = Stopwatch.StartNew();
+            var said = "";
+            while (!(said = await floating.Screen()).Contains(text, StringComparison.Ordinal) && watch.Elapsed.TotalSeconds < 30) await Task.Delay(200);
+            Check(what, said.Contains(text, StringComparison.Ordinal), $"{floating.EndedBecause}\n{said.Trim()}");
+        }
+        await Floats("a floating terminal shows a prompt", "#");
+        window.Go("servers");
+        floating.Type("echo floats-$((6*7))\r");
+        await Floats("it goes on while another page is shown", "floats-42");
+        var (client, first) = (window.Model.Client!, floating.Session);
+        // Fleet still knows a shell for a while after its end, but takes nothing for it any more.
+        async Task<bool> IsThere(string? session) { try { await client.Type(session ?? "", [13]); return true; } catch (FleetError) { return false; } }
+        Check("its shell is there", await IsThere(first), $"{first}");
+        window.Floats[0].Close();
+        var isGone = false;
+        for (var i = 0; i < 25 && !isGone; i++) { await Task.Delay(200); isGone = !await IsThere(first); }
+        Check("a closed window has ended its shell", window.Floats.Count == 0 && isGone, $"{first}");
+        window.OpenFloating(name);
+        await Until("another one opens", () => window.Floats is [{ Panel.Session: not null }], () => $"{window.Floats.Count}", 30);
+        var second = window.Floats[0].Panel.Session;
+        await window.CloseFloats().WaitAsync(TimeSpan.FromSeconds(10));
+        Check("nothing is left when the main window closes", window.Floats.Count == 0 && !await IsThere(second), $"{second}");
+        window.Go("terminal");
         window.Terminals.Close(name);
         terminal.Type("exit\r");
         await Until("the end of the shell is noticed", () => terminal.EndedBecause is not null, () => screen);

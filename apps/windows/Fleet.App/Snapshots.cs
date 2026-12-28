@@ -30,6 +30,8 @@ internal static class Snapshots
             var jobs = model.Jobs;
             void Pick(string page, params string[] servers) { window.Go(page); model.Mark(servers); }
             var again = Environment.GetEnvironmentVariable("FLEET_SNAPSHOTS_AGAIN");
+            // With large letters there is less room on the display.
+            void Full() => Stand(window, again is null ? 1440 : 1240, again is null ? 940 : 690);
             var scenes = new (string Name, bool Dark, Func<Task> Prepare)[]
             {
                 ("1-overview", true, () => Do(() => window.Go("home"))),
@@ -58,7 +60,7 @@ internal static class Snapshots
                 ("1s3-automate-light", false, () => Do(() => window.Go("automate"))),
                 ("1s4-everything", true, () => Do(() => window.Go("everything"))),
                 ("1s5-tall", true, () => Do(() => { window.Go("home"); Stand(window, 1300, 1040); })),
-                ("1s6-only-signs", true, () => Do(() => { Stand(window, 1440, 940); window.OpenPane(false); window.Go("maintain"); })),
+                ("1s6-only-signs", true, () => Do(() => { Full(); window.OpenPane(false); window.Go("maintain"); })),
                 ("1k-there", true, async () =>
                 {
                     // The page before is gone at once, and only the new one fades in.
@@ -76,7 +78,7 @@ internal static class Snapshots
                 ("1t5-two-servers-light", false, () => Do(() => { (window.Page as PairPage)?.Turn(Part.Summary); window.OpenBoth("db-01", "web-01"); })),
                 ("1t6-two-networks-light", false, () => Do(() => (window.Page as PairPage)?.Turn(Part.Network))),
                 ("1t7-two-folders", true, () => Do(() => window.OpenFolders("web-01", "web-02"))),
-                ("2-server", true, async () => { View(window).Toggle(); await Server(window, "db-01"); }),
+                ("2-server", true, async () => { if (window.Page is FilesPage) View(window).Toggle(); await Server(window, "db-01"); }),
                 ("2a-server-more", true, () => Do(() => (window.Page as ServerPage)?.TellMore(true))),
                 ("2b-files", true, () => { (window.Page as ServerPage)?.TellMore(false); return Server(window, "db-01", Part.Files); }),
                 ("2b2-read-a-file", true, () => Do(() => _ = window.Present(ReaderDialog.Pretend("db-01", Sample, SampleText, null)))),
@@ -240,7 +242,7 @@ internal static class Snapshots
                 ("21-small-server", true, () => { Stand(window, 1000, 700); return Server(window, "db-01"); }),
                 ("21a-small-server-more", true, () => Do(() => (window.Page as ServerPage)?.TellMore(true))),
                 ("21b-small-server-more-light", false, () => Do(() => { })),
-                ("22-add-server", true, () => Do(() => { (window.Page as ServerPage)?.TellMore(false); Stand(window, 1440, 940); window.Go("home"); window.AddServer(); })),
+                ("22-add-server", true, () => Do(() => { (window.Page as ServerPage)?.TellMore(false); Full(); window.Go("home"); window.AddServer(); })),
                 ("22b-adding", true, () => Do(() => (window.open as AddServerDialog)?.Pretend())),
             };
             // A few of them again with other settings of the display, see scripts/pictures.ps1.
@@ -295,6 +297,44 @@ internal static class Snapshots
                 await Task.Delay(500);
                 if (!light) await Shoot(window.Handle, Path.Combine(folder, "15a-terminal-about.png"));
             }
+            foreach (var light in new[] { false, true })
+            {
+                window.Preferences.Theme = light ? "light" : "dark";
+                window.ApplyTheme();
+                // The same one again when it is there, and beside it one of another server.
+                window.OpenFloating("db-01");
+                if (light) window.OpenFloating("web-02");
+                foreach (var floating in window.Floats) await floating.Panel.Size().WaitAsync(TimeSpan.FromSeconds(90));
+                await Task.Delay(1500);
+                await Shoot(window.Handle, Path.Combine(folder, light ? "15d-floating-light.png" : "15c-floating.png"));
+                await Shoot(WinRT.Interop.WindowNative.GetWindowHandle(window.Floats[0]), Path.Combine(folder, light ? "15f-floating-alone-light.png" : "15e-floating-alone.png"));
+                if (window.Floats.Count != (light ? 2 : 1) || window.Floats[0].Words != ("db-01", "Production") || window.Floats[0].Title != "db-01, Production") { silent.Add("floating"); Console.WriteLine($"BAD  floating terminals: {string.Join("; ", window.Floats.Select(f => $"{f.Title} {f.Words}"))}"); }
+            }
+            // Each of them has a switch of its own that holds it in front.
+            if (window.Floats is [var one, var two])
+            {
+                void Front(string when, bool ofOne, bool ofTwo) { if ((one.IsInFront, two.IsInFront) != (ofOne, ofTwo)) { silent.Add("in front"); Console.WriteLine($"BAD  {when} {one.Server} is {(one.IsInFront ? "in front" : "as usual")} and {two.Server} {(two.IsInFront ? "in front" : "as usual")}"); } }
+                Front("at first", false, false);
+                two.Hold(true);
+                Front("with the switch of the other", false, true);
+                two.Hold(false);
+                one.Hold(true);
+                Front("with its own switch", true, false);
+                await Task.Delay(300);
+                await Shoot(WinRT.Interop.WindowNative.GetWindowHandle(one), Path.Combine(folder, "15h-floating-in-front-light.png"));
+                one.Close();
+                window.OpenFloating("db-01");
+                if (window.Floats.FirstOrDefault(f => f.Server == "db-01") is not { IsInFront: true } again2) { silent.Add("in front"); Console.WriteLine("BAD  it is forgotten that a terminal stays in front"); }
+                else { again2.Hold(false); if (again2.IsInFront) { silent.Add("in front"); Console.WriteLine("BAD  a terminal cannot go behind the others again"); } }
+            }
+            else { silent.Add("floating"); Console.WriteLine($"BAD  there are {window.Floats.Count} floating terminals"); }
+            _ = window.CloseFloats();
+            await Task.Delay(500);
+            if (window.Floats.Count > 0) { silent.Add("floating"); Console.WriteLine("BAD  a floating terminal is left"); }
+            window.OpenTerminals("web-01", "db-01");
+            await Task.Delay(1500);
+            if (window.Terminals!.Seen != ("web-01", "db-01")) { silent.Add("terminals"); Console.WriteLine($"BAD  two terminals are {window.Terminals.Seen}"); }
+            await Shoot(window.Handle, Path.Combine(folder, "15g-two-terminals.png"));
             window.Preferences.Theme = "dark";
             window.ApplyTheme();
             var tray = new TrayWindow(window);
@@ -406,7 +446,7 @@ internal static class Snapshots
         Check(window.Entries.SequenceEqual(seven) && window.ChosenEntry == "home", $"on the first page the side bar has {string.Join(' ', window.Entries)}, and {window.ChosenEntry} is marked");
         async Task Press(string id)
         {
-            if (window.Entry(id) is { IsLoaded: true, ActualHeight: > 0 } entry && new NavigationViewItemAutomationPeer(entry).GetPattern(PatternInterface.Invoke) is Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider press) press.Invoke();
+            if (window.Entry(id) is { IsLoaded: true, ActualHeight: > 0 } entry && new NavigationViewItemAutomationPeer(entry).GetPattern(PatternInterface.SelectionItem) is Microsoft.UI.Xaml.Automation.Provider.ISelectionItemProvider press) press.Select();
             else Check(false, $"there is no entry {id} to press");
             await Task.Delay(120);
         }

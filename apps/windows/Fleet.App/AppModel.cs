@@ -136,6 +136,10 @@ public sealed partial class AppModel : Observable
     public event Action<IReadOnlyList<Insight>>? InsightsRead;
 
     public bool Has(string feature) => IsDemo || Hello?.Features.Contains(feature) == true;
+    /// <summary>Nobody can check what is typed into a shell, so a rule for commands keeps all of them closed.</summary>
+    public bool IsRuled => !IsDemo && Features.Rules is var rules && rules.Never.Count + rules.Ask.Count > 0;
+    /// <summary>Whether a shell can be opened there now.</summary>
+    public bool CanOpenShell(string server) => HasTerminal(server) && !IsRuled && Server(server) is { Health: not Health.Offline };
     public bool HasTerminal(string server) => Has("terminal") && Server(server) is not { HasTerminal: false };
     public bool HasTunnels(string server) => Has("tunnels") && Server(server) is not { HasTunnels: false };
     public Server? Server(string name) => Servers.FirstOrDefault(s => s.Name == name);

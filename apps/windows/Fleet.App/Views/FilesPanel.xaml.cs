@@ -327,8 +327,10 @@ public sealed partial class FilesPanel : UserControl
         else rows.Become(wanted, r => r.Name, r => r.Name, r => r, (old, one) => old.Take(one.Entry));
         filling = false;
         if (!ReferenceEquals(Now.ItemsSource, rows)) Now.ItemsSource = rows;
-        // The keys work in an empty folder, too.
+        // The keys work in an empty folder, too, and stay when something comes into it.
+        var hasKeys = XamlRoot is { } root && ReferenceEquals(FocusManager.GetFocusedElement(root), Now);
         foreach (var list in Lists) list.IsTabStop = rows.Count == 0;
+        if (hasKeys && rows.Count > 0) DispatcherQueue.TryEnqueue(KeepKeys);
         Head.Show(Order);
         NothingText.Text = problem ?? (rows.Count > 0 ? "" : words.Length > 0 ? $"Nothing in this folder has “{words}” in its name." : "This folder is empty.");
         (Nothing.Visibility, Retry.Visibility) = (NothingText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed, problem is null ? Visibility.Collapsed : Visibility.Visible);
@@ -405,6 +407,9 @@ public sealed partial class FilesPanel : UserControl
 
     /// <summary>What can have the focus without anything moving: a line that is in sight, or the list when it is empty.</summary>
     private Control Near => (Now.SelectedItem is { } chosen ? Now.ContainerFromItem(chosen) as Control : null) ?? Enumerable.Range(0, rows.Count).Select(i => Now.ContainerFromIndex(i) as Control).FirstOrDefault(c => c is not null) ?? Now;
+
+    /// <summary>What had the keys may be gone with what it stood for; then they go on in the files, but never away from a field in which somebody types.</summary>
+    private void KeepKeys() { if (FocusManager.GetFocusedElement(XamlRoot) is not TextBox) Land(); }
 
     /// <summary>Takes the keys to the files.</summary>
     public bool Land()
@@ -634,7 +639,7 @@ public sealed partial class FilesPanel : UserControl
             var isOwn = held.IsCut && FileClip.Cut is not null;
             if (!await Work.Bring(held.Server, held.Files, server, folder, held.IsCut)) return;
             if (isOwn) FileClip.Done();
-            if (server == Server && folder == Folder && !(held.Server == server && !held.IsCut)) { await Refresh(); Choose(names); }
+            if (server == Server && folder == Folder && !(held.Server == server && !held.IsCut)) { await Refresh(); Choose(names); KeepKeys(); }
         }
         catch (Exception problem) { main.Model.Report(problem); }
     }

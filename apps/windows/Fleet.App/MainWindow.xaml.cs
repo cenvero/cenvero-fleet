@@ -162,15 +162,10 @@ public sealed partial class MainWindow : Window
         end();
     }
 
-    public void Quit()
+    public async void Quit()
     {
+        if (quitting) return;
         quitting = true;
-        Model.Disconnect();
-        Remember();
-        (kept.GetValueOrDefault(typeof(TerminalPage)) as TerminalPage)?.Shut();
-        tray?.Dispose();
-        notifier.Stop();
-        if (!yielding) Updater.Finish(restart: restarting);
         // An update waits for the end of the app, so nothing may hold it up for long.
         new Thread(() =>
         {
@@ -178,6 +173,15 @@ public sealed partial class MainWindow : Window
             Log.Write("quit", new TimeoutException("BAD  the app did not end by itself"));
             Native.End(Script.Active ? 1 : 0);
         }) { IsBackground = true }.Start();
+        Remember();
+        AppWindow.Hide();
+        // A shell that nobody closes would stay on its server for a quarter of an hour.
+        try { await Task.WhenAny(Task.WhenAll(CloseFloats(), (kept.GetValueOrDefault(typeof(TerminalPage)) as TerminalPage)?.Shut() ?? Task.CompletedTask), Task.Delay(2000)); }
+        catch (Exception problem) { Log.Write("terminals", problem); }
+        Model.Disconnect();
+        tray?.Dispose();
+        notifier.Stop();
+        if (!yielding) Updater.Finish(restart: restarting);
         Application.Current.Exit();
     }
 
@@ -188,6 +192,7 @@ public sealed partial class MainWindow : Window
         // Without a fleet to watch there is no reason to stay.
         if (!Preferences.StayInTray || Model.Setup.Kind != SetupKind.Ready) { Leave(Quit); return; }
         Remember();
+        _ = CloseFloats();
         AppWindow.Hide();
         if (Preferences.ToldAboutTray) return;
         notifier.Tell("Fleet keeps watching", "You find it in the notification area. In Settings you can have it quit instead.");
@@ -249,6 +254,7 @@ public sealed partial class MainWindow : Window
         // What is open belongs to the window, too.
         if (open is { } dialog) dialog.RequestedTheme = Controls.Paint.Theme;
         if (jobs?.Content is FrameworkElement list) list.RequestedTheme = Controls.Paint.Theme;
+        foreach (var window in floats) window.Redraw();
         if (redraws) return;
         // Not as something that can wait: in a window that moves, that would never come.
         redraws = DispatcherQueue.TryEnqueue(() =>
@@ -568,6 +574,43 @@ public sealed partial class MainWindow : Window
     {
         var two = new PairPlace(first, second, part);
         if (Page is PairPage page) { page.Leave(); page.Come(two, isNew: true); } else To("pair", typeof(PairPage), two);
+    }
+
+    /// <summary>The floating terminals, one for each server at most.</summary>
+    private readonly List<TerminalWindow> floats = [];
+    private int floated;
+
+    /// <summary>A second shell on a server, in a window of its own. The one that is there already comes to the front.</summary>
+    public void OpenFloating(string server)
+    {
+        if (Model.Setup.Kind != SetupKind.Ready) return;
+        if (floats.Find(f => f.Server == server) is { } known) { known.Reveal(); return; }
+        if (!Model.CanOpenShell(server)) { Model.Notice = new(Model.IsRuled ? TerminalPanel.Ruled : $"There is no shell on {server} now", IsProblem: true); return; }
+        var window = new TerminalWindow(this, server, floated++);
+        floats.Add(window);
+        window.Panel.Floats += OpenFloating;
+        window.Activate();
+    }
+
+    /// <summary>It is closed.</summary>
+    internal void Forget(TerminalWindow window) => floats.Remove(window);
+    /// <summary>For the test.</summary>
+    internal IReadOnlyList<TerminalWindow> Floats => floats;
+
+    /// <summary>They belong to this window and go with it; nothing is left behind on a server. Done once the servers know it.</summary>
+    internal Task CloseFloats()
+    {
+        List<TerminalWindow> all = [.. floats];
+        foreach (var window in all) window.Close();
+        return Task.WhenAll(all.Select(w => w.End));
+    }
+
+    /// <summary>The server on which somebody works now: in the terminal, on its page, or picked in a list.</summary>
+    private string? Working => Page switch { TerminalPage page => page.Here, ServerPage page => page.Server, PairPage page => page.Now?.First, _ => Model.Marked.Count == 1 ? Model.Marked.First() : null };
+    private void FloatKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        if (Working is { } server) OpenFloating(server); else Go("terminal");
     }
 
     /// <summary>A shell on each of two servers, side by side. One that is open already is used again.</summary>
@@ -1012,6 +1055,7 @@ public sealed partial class MainWindow : Window
             yield return new(FindingKind.Server, "", name, string.Join(", ", new[] { server.Doing, server.Group }.Where(t => t.Length > 0)), () => Open(name), health: health);
             if (health == Health.Offline) { yield return On("\uE72C", "Reconnect", "", () => Model.Reconnect(name)); continue; }
             if (Model.HasTerminal(name)) yield return On("\uE756", "Open a shell", "", () => OpenTerminal(name));
+            if (Model.CanOpenShell(name)) yield return new(FindingKind.OnServer, TerminalWindow.Glyph, TerminalWindow.Called, $"on {name}, in a window of its own", () => OpenFloating(name), TerminalWindow.Keys, server: name) { Also = "shell second window detach open" };
             yield return On("\uE8B7", "Browse files", "", () => Go("files:" + name));
             if (Model.HasTunnels(name)) yield return On("\uE71B", "Open a tunnel", "", () => Go("tunnel:" + name));
             if (Model.Has("guards") && !server.IsWindows) yield return new(FindingKind.OnServer, "\uE72E", "Try something risky", $"on {name}, goes back by itself", () => _ = Present(new GuardDialog(name)), server: name) { Also = "guard undo dead man" };

@@ -26,6 +26,7 @@ internal static class ServerMenu
         {
             Add("Open", "\uE8A7", () => main.Open(one), !isOpen);
             Add("Open terminal", "\uE756", () => main.OpenTerminal(one), model.HasTerminal(one));
+            Add(TerminalWindow.Called, TerminalWindow.Glyph, () => main.OpenFloating(one), model.CanOpenShell(one));
             if (main.Partner(one) is { } partner) Add($"Side by side with {partner}", "\uF57C", () => main.OpenBoth(one, partner));
             Line();
         }

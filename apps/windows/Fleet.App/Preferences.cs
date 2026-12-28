@@ -46,6 +46,8 @@ public sealed class Preferences
     public Dictionary<string, bool> Columns { get; set; } = [];
     /// <summary>Whether the servers are shown as what they are made of instead of how they are.</summary>
     public bool Machines { get; set; }
+    /// <summary>The servers whose floating terminal stays in front of all windows.</summary>
+    public List<string> InFront { get; set; } = [];
     /// <summary>The two servers that were shown side by side last.</summary>
     public string[]? Pair { get; set; }
     /// <summary>How files are shown: "details", "list" or "icons".</summary>

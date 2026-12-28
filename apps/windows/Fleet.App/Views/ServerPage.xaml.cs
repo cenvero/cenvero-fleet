@@ -35,9 +35,14 @@ public sealed partial class ServerPage : UserControl, IPlace
         this.turned = turned;
         InitializeComponent();
         if (IsHalf) Top.Visibility = Visibility.Collapsed;
+        SizeChanged += (_, _) => Shorten();
         ToolTipService.SetToolTip(Parts.Items[(int)Part.Services], Glossary.Services);
         ToolTipService.SetToolTip(Parts.Items[(int)Part.Network], Glossary.OpenPorts);
     }
+
+    private Button? floats;
+    /// <summary>By its name while there is room beside the name of the server.</summary>
+    private void Shorten() { if (floats?.Content is StackPanel words && ActualWidth > 0) words.Children[1].Visibility = ActualWidth >= 600 ? Visibility.Visible : Visibility.Collapsed; }
 
     /// <summary>For the test and the pictures.</summary>
     internal string Server => place.Name;
@@ -147,7 +152,7 @@ public sealed partial class ServerPage : UserControl, IPlace
     {
         var name = place.Name;
         var lost = server?.Health == Health.Offline;
-        var now = $"{server is null} {lost} {main.Model.HasTerminal(name)}";
+        var now = $"{server is null} {lost} {main.Model.HasTerminal(name)} {main.Model.CanOpenShell(name)}";
         if (now == offered) return;
         offered = now;
         tools.Children.Clear();
@@ -157,6 +162,12 @@ public sealed partial class ServerPage : UserControl, IPlace
         {
             if (main.Model.HasTerminal(name)) tools.Children.Add(Pane.Act("Shell", "\uE756", () => main.OpenTerminal(name)));
             tools.Children.Add(Pane.Act("Files", "\uE8B7", () => Choose(Part.Files)));
+            if (main.Model.CanOpenShell(name))
+            {
+                tools.Children.Add(floats = Pane.Act(TerminalWindow.Called, TerminalWindow.Glyph, () => main.OpenFloating(name)));
+                ToolTipService.SetToolTip(floats, $"{TerminalWindow.Called}. {TerminalWindow.About} ({TerminalWindow.Keys})");
+                Shorten();
+            }
         }
         var more = new Button { Style = Controls.Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 } };
         AutomationProperties.SetName(more, $"More for {name}");

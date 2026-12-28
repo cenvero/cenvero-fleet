@@ -83,6 +83,8 @@ internal static partial class LiveTest
         await Until("and once more the other way round", () => left.Names is ["sub", "one.txt" or "packed.tar.gz", _, "b10.txt", "b2.txt"], Folders, 5);
         await Look(window, "30c-sorted-by-size");
         await Click(window, Find<Button>(window, "Sort by name")!);
+        await Until("and by name again", () => left.Names is ["sub", "b2.txt", "b10.txt", "one.txt", ..], Folders, 5);
+        await Task.Delay(400);
 
         await Pick(left, "one.txt");
         await Hit(F2Key);
@@ -99,7 +101,8 @@ internal static partial class LiveTest
         await Hit((byte)'C', CtrlKey);
         await Click(window, Seek<ListView>(right, _ => true)!);
         await Hit((byte)'V', CtrlKey);
-        await Until("Ctrl+C and Ctrl+V copy from a server to this PC", () => File.Exists(There("eins.txt")) && right.Names is ["eins.txt"], Folders);
+        await Until("Ctrl+C and Ctrl+V copy from a server to this PC", () => File.Exists(There("eins.txt")) && right.Chosen is [{ Name: "eins.txt" }], Folders);
+        await Task.Delay(300);
         await Hit((byte)'V', CtrlKey);
         await Until("a name that is taken is asked about", () => window.open is ClashDialog { IsLoaded: true }, Folders);
         await Look(window, "30e-taken");

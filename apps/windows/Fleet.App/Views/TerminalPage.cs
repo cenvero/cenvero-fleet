@@ -20,7 +20,7 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
     private TabView active;
     private readonly Grid both = new();
     private readonly Border line = new();
-    private readonly Button split;
+    private readonly Button split, floats;
     private readonly Sheet places = new() { Called = "Servers" };
     private readonly ContentControl side = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
     /// <summary>Instead of the servers, when none of them could have a shell.</summary>
@@ -36,16 +36,19 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
         split = Pane.Act("Second terminal", "\uF57C", Split, "BareButton");
         ToolTipService.SetToolTip(split, "Another terminal beside this one");
         tells = Pane.Act("Details", null, () => Tell(!main.Preferences.TerminalAbout), "BareButton");
-        (tells.Margin, tells.VerticalAlignment, tells.HorizontalAlignment) = (new Thickness(4, 0, 8, 0), VerticalAlignment.Center, HorizontalAlignment.Right);
+        (tells.Margin, tells.VerticalAlignment, tells.HorizontalAlignment) = (new Thickness(0), VerticalAlignment.Center, HorizontalAlignment.Right);
         split.VerticalAlignment = VerticalAlignment.Center;
-        tabs.TabStripFooter = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Children = { split, tells } };
+        // By its name while there is room: a sign alone is not found.
+        floats = Pane.Act(TerminalWindow.Called, TerminalWindow.Glyph, () => { if (Server(active) is { } server) main.OpenFloating(server); });
+        (floats.VerticalAlignment, floats.Margin) = (VerticalAlignment.Center, new(4, 0, 8, 0));
+        tabs.TabStripFooter = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Children = { split, tells, floats } };
         KeyboardAccelerator add = new() { Key = VirtualKey.T, Modifiers = VirtualKeyModifiers.Control }, close = new() { Key = VirtualKey.W, Modifiers = VirtualKeyModifiers.Control };
         add.Invoked += (_, args) => { args.Handled = true; Ask(); };
         close.Invoked += (_, args) => { args.Handled = true; if (active.SelectedItem is TabViewItem tab) Close(tab); };
         KeyboardAccelerators.Add(add);
         KeyboardAccelerators.Add(close);
         KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
-        places.Columns = new(new("server", "Server", 160, 0.5, sorts: false), new("group", "Group", 160, 1, sorts: false));
+        places.Columns = new(new("server", "Server", 130, 0.5, sorts: false), new("group", "Group", 120, 1, leaves: 1, sorts: false), new("acts", "", 250, right: true, sorts: false));
         places.Above = Bars.Head("Open a shell on", "", Pane.Act("Run on several servers", null, () => main.Go("run"), "BareButton"));
         places.Clicked = name => main.OpenTerminal(name);
         foreach (var part in new FrameworkElement[] { tabs, line, others }) both.Children.Add(part);
@@ -94,8 +97,13 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
         line.Background = Paint.Brush("Line");
         ((TextBlock)((StackPanel)split.Content).Children[1]).Text = isTwo ? "Only one" : "Second terminal";
         AutomationProperties.SetName(split, isTwo ? "Only one terminal" : "Second terminal");
-        // In a small window the sign is enough.
-        ((StackPanel)split.Content).Children[1].Visibility = (isTwo && isWide ? both.ActualWidth / 2 : both.ActualWidth) >= 560 ? Visibility.Visible : Visibility.Collapsed;
+        // In a small window the sign of the one is enough, so that the words of the other have room.
+        var room = isTwo && isWide ? both.ActualWidth / 2 : both.ActualWidth;
+        ((StackPanel)split.Content).Children[1].Visibility = room >= 720 ? Visibility.Visible : Visibility.Collapsed;
+        ((StackPanel)floats.Content).Children[1].Visibility = room >= 460 ? Visibility.Visible : Visibility.Collapsed;
+        tells.Visibility = room >= 460 ? Visibility.Visible : Visibility.Collapsed;
+        floats.IsEnabled = !IsRuled;
+        ToolTipService.SetToolTip(floats, IsRuled ? TerminalPanel.Ruled : $"A second shell on this server in a window of its own. It stays while you do something else ({TerminalWindow.Keys})");
     }
 
     /// <summary>A shell on each of two servers. One that is open already is used again.</summary>
@@ -111,6 +119,8 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
         Show();
     }
 
+    /// <summary>The server on which somebody types now.</summary>
+    internal string? Here => Server(active);
     /// <summary>For the test: whose shells are seen now.</summary>
     internal (string? First, string? Second) Seen => (Server(tabs), others.TabItems.Count > 0 ? Server(others) : null);
     private string? Server(TabView row) => row.SelectedItem is TabViewItem tab && sessions.TryGetValue(tab, out var session) ? session.Server : null;
@@ -157,7 +167,7 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
     private IEnumerable<Server> Possible => main.Model.Servers.Where(s => s.Health != Health.Offline && main.Model.HasTerminal(s.Name));
 
     /// <summary>Nobody can check what is typed into a shell, so a rule for commands keeps all of them closed.</summary>
-    private bool IsRuled => (!main.Model.IsDemo || PretendsRules) && main.Model.Features.Rules is var rules && rules.Never.Count + rules.Ask.Count > 0;
+    private bool IsRuled => main.Model.IsRuled || PretendsRules;
     /// <summary>For the pictures: the made-up fleet has rules and shells.</summary>
     internal bool PretendsRules { get; set { field = value; Show(); } }
 
@@ -198,11 +208,22 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
         ShowClosed(none);
         if (none)
         {
-            places.Show([.. Possible.Select(s => new SheetRow(s.Name, $"{s.Health} {s.Group} {s.Platform}", $"{s.Name}, {s.Group}, {s.Platform}", () => [Cell.Named(new StatusSign { Health = s.Health }, s.Name), Cell.Tip(Cell.Text(s.Group), s.Platform)]))]);
+            places.Show([.. Possible.Select(s => new SheetRow(s.Name, $"{s.Health} {s.Group} {s.Platform}", $"{s.Name}, {s.Group}, {s.Platform}", () => [Cell.Named(new StatusSign { Health = s.Health }, s.Name), Cell.Tip(Cell.Text(s.Group), s.Platform), Ways(s.Name)]))]);
             places.Picked = null;
         }
         foreach (var (tab, session) in sessions) Label(tab, session);
         ShowSide();
+    }
+
+    /// <summary>Both ways to a shell: in a tab here, or in a window of its own.</summary>
+    private StackPanel Ways(string server)
+    {
+        var open = Pane.Act("Open", null, () => main.OpenTerminal(server));
+        var floating = Pane.Act(TerminalWindow.Called, TerminalWindow.Glyph, () => main.OpenFloating(server));
+        AutomationProperties.SetName(open, $"Open a shell on {server}");
+        AutomationProperties.SetName(floating, $"{TerminalWindow.Called} on {server}");
+        ToolTipService.SetToolTip(floating, TerminalWindow.About);
+        return new() { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Children = { open, floating } };
     }
 
     /// <summary>Whoever types has to know where: the name and the group.</summary>
@@ -235,6 +256,7 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
         var panel = new TerminalPanel { TakesFocus = true };
         var tab = new TabViewItem { Content = panel, IconSource = null };
         sessions[tab] = (server, panel);
+        panel.Floats += main.OpenFloating;
         panel.Changed += () => { if (sessions.TryGetValue(tab, out var session)) Label(tab, session); };
         var started = false;
         panel.Loaded += (_, _) => { if (!started) { started = true; panel.Open(server, main.Model.Client); } };
@@ -247,14 +269,14 @@ public sealed partial class TerminalPage : UserControl, IPlace, IDrawn
     private void Close(TabViewItem tab)
     {
         if (!sessions.Remove(tab, out var session)) return;
-        session.Panel.Shut();
+        _ = session.Panel.Shut();
         Of(tab).TabItems.Remove(tab);
         Show();
         main.ShowTerminals();
     }
 
     /// <summary>Ends all shells, before the app ends.</summary>
-    public void Shut() { foreach (var (_, panel) in sessions.Values) panel.Shut(); }
+    public Task Shut() => Task.WhenAll([.. sessions.Values.Select(s => s.Panel.Shut())]);
 
     /// <summary>For the test and the pictures: the shell on a server.</summary>
     internal TerminalPanel? Panel(string server) => sessions.Values.FirstOrDefault(s => s.Server == server).Panel;

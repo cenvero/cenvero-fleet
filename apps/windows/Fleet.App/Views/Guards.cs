@@ -46,7 +46,7 @@ public sealed partial class GuardBars : StackPanel, IDrawn
     {
         var keep = Pane.Act("Keep it", null, () => Settle(change, keeps: true), "AccentButton");
         List<FrameworkElement> acts = [keep, Pane.Act("Take back now", null, () => Settle(change, keeps: false))];
-        if (main!.Model.HasTerminal(change.Server)) acts.Add(Pane.Act("Open a second shell", null, () => main.OpenTerminal(change.Server), "BareButton"));
+        if (main!.Model.HasTerminal(change.Server)) acts.Add(Pane.Act(TerminalWindow.Called, TerminalWindow.Glyph, () => main.OpenFloating(change.Server), "BareButton"));
         var bar = Bars.Banner($"{change.Server}: {(string.IsNullOrEmpty(change.Title) ? "a change" : change.Title)}", "", acts);
         AutomationProperties.SetLiveSetting(bar, AutomationLiveSetting.Assertive);
         bars.Add((change, bar, keep));

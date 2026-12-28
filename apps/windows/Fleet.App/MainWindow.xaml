@@ -19,6 +19,7 @@
             <KeyboardAccelerator Key="N" Invoked="AddKey" Modifiers="Control" />
             <KeyboardAccelerator Key="N" Invoked="GroupKey" Modifiers="Control,Shift" />
             <KeyboardAccelerator Key="J" Invoked="JobsKey" Modifiers="Control" />
+            <KeyboardAccelerator Key="T" Invoked="FloatKey" Modifiers="Control,Shift" />
             <KeyboardAccelerator Key="Number1" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number2" Invoked="PageKey" Modifiers="Control" />
             <KeyboardAccelerator Key="Number3" Invoked="PageKey" Modifiers="Control" />
@@ -72,12 +73,12 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <Grid ColumnSpacing="10">
+                            <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <c:StatusSign x:Name="PlaceSign" Margin="0,2,0,0" Visibility="Collapsed" />
+                                <c:StatusSign x:Name="PlaceSign" Margin="0,2,10,0" Visibility="Collapsed" />
                                 <BreadcrumbBar x:Name="Crumbs" Grid.Column="1" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1" ItemClicked="CrumbClicked">
                                     <BreadcrumbBar.Resources>
                                         <x:Double x:Key="BreadcrumbBarItemThemeFontSize">20</x:Double>

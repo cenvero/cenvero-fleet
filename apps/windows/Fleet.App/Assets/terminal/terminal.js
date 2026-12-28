@@ -71,6 +71,12 @@ term.attachCustomKeyEventHandler((event) => {
     copy();
     return false;
   }
+  // The keys of the app do not come through the page by themselves.
+  if (event.ctrlKey && event.shiftKey && !event.altKey && key === "t") {
+    event.preventDefault();
+    app.postMessage({ type: "float" });
+    return false;
+  }
   return true;
 });
 document.addEventListener("contextmenu", (event) => {
