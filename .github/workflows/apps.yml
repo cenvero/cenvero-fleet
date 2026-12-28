@@ -40,7 +40,7 @@ jobs:
       matrix:
         machine: [macos-26, macos-26-intel]
     runs-on: ${{ matrix.machine }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: apps/mac
@@ -70,8 +70,8 @@ jobs:
           path: ${{ runner.temp }}/demo/fleet-demo.zip
           retention-days: 14
       - name: Pictures of every screen
-        # The Intel machine has no graphics chip and draws slowly.
-        run: scripts/watched.sh 420 env FLEET_SNAPSHOTS="${RUNNER_TEMP}/screens" "${RUNNER_TEMP}/app/Fleet.app/Contents/MacOS/Fleet"
+        # The Intel machine has no graphics chip and draws slowly: it needs seven minutes.
+        run: scripts/watched.sh 600 env FLEET_SNAPSHOTS="${RUNNER_TEMP}/screens" "${RUNNER_TEMP}/app/Fleet.app/Contents/MacOS/Fleet"
       - name: Against a real fleet
         if: ${{ !cancelled() }}
         run: scripts/live-test.sh "${RUNNER_TEMP}/app/Fleet.app" "${RUNNER_TEMP}/screens"
