@@ -57,7 +57,7 @@ public sealed partial class KeysView : FeaturePart
         said.Margin = new Thickness(0, 4, 0, 0);
         var all = new StackPanel
         {
-            Margin = new Thickness(32, 22, 32, 20), MaxWidth = 560, HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(24, 22, 24, 20), MaxWidth = 560, HorizontalAlignment = HorizontalAlignment.Left,
             Children = { new TextBlock { Text = key is null ? "Fleet could not read its keys" : key.PostQuantum ? "Your key is safe" : "Your key could be safer", Style = Paint.Style("Sentence"), FontSize = 22, LineHeight = 28 }, said },
         };
         AutomationProperties.SetHeadingLevel(all.Children[0], Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
@@ -167,7 +167,7 @@ public sealed partial class LogView : FeaturePart
     private readonly Button prove, earlier;
     private readonly StatusSign busy = new() { State = JobState.Running, Visibility = Visibility.Collapsed };
     private readonly ContentControl verdict = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
-    private readonly Note problem = new(ink: "InkRed") { Margin = new Thickness(32, 10, 32, 10) };
+    private readonly Note problem = new(ink: "InkRed") { Margin = new Thickness(24, 10, 24, 10) };
     private readonly List<Feature.LogEntry> entries = [];
     private string kind = "", next = "";
     private int asking;
@@ -176,12 +176,11 @@ public sealed partial class LogView : FeaturePart
     public LogView() : base("Entries", new(new("time", "Time", 150, sorts: false), new("who", "Who", 120, 0.4, leaves: 1, sorts: false), new("what", "What", 170, 1, sorts: false), new("server", "Server", 100, right: true, leaves: 2, sorts: false)), "log")
     {
         words = Fields.Text("", _ => Read(isMore: false, isTyping: true), "Search the log", "Search who, what or where");
-        words.Width = 250;
+        words.Width = 230;
         var filter = Fields.List([.. Kinds.Select(k => new OfferChoice { Id = k.Id, Title = k.Title })], "", id => { kind = id; Read(isMore: false); }, "Kind");
         prove = Pane.Act("Check the log", null, Prove);
         ToolTipService.SetToolTip(prove, "Whether somebody has changed or removed entries");
-        prove.HorizontalAlignment = HorizontalAlignment.Right;
-        var bar = new Grid { Height = 60, Padding = new Thickness(32, 0, 24, 0), Children = { new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { words, filter, busy } }, prove } };
+        var bar = Bars.Line(new FlowPanel { Gap = 8, VerticalAlignment = VerticalAlignment.Center, Children = { words, filter, busy } }, prove);
         earlier = Pane.Act("Earlier entries", null, () => Read(isMore: true), "BareButton");
         (earlier.Margin, earlier.HorizontalAlignment, earlier.Visibility) = (new Thickness(9, 6, 0, 10), HorizontalAlignment.Left, Visibility.Collapsed);
         // The bar and the verdict stay where they are, whatever is scrolled.

@@ -93,9 +93,9 @@ public sealed partial class RunView : UserControl, IDrawn
             top.Children.Add(Bars.Banner($"{char.ToUpperInvariant(who[0])}{who[1..]} wants to {(run.Check ? "try" : "run")} it on {Wording.Where(run.Servers, main.Model.Servers)}{with}", "If the playbook changes before that, the yes no longer counts",
                 Pane.Act("Reject", null, () => books.Decide(false)), Pane.Act("Approve", null, () => books.Decide(true), "AccentButton")));
         }
-        top.Children.Add(new TextBlock { Text = story, Style = Paint.Style("Section"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Margin = new Thickness(32, 13, 32, 8) });
+        top.Children.Add(new TextBlock { Text = story, Style = Paint.Style("Section"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Margin = new Thickness(24, 13, 24, 8) });
         if (run.Servers.Count == 1 || marks.Count == 0) return;
-        var legend = new FlowPanel { Gap = 16, Margin = new Thickness(32, 0, 32, 8) };
+        var legend = new FlowPanel { Gap = 16, Margin = new Thickness(24, 0, 24, 8) };
         foreach (var mark in marks) legend.Children.Add(Named(mark, mark.Words(run.Check), 13));
         top.Children.Add(legend);
     }
@@ -173,7 +173,7 @@ public sealed partial class RunView : UserControl, IDrawn
         // A run that goes on does not take the list away from somebody who is choosing in it.
         if (now == shownBelow || others is { IsLoaded: true, IsDropDownOpen: true }) return;
         (shownBelow, others) = (now, null);
-        var all = new StackPanel { Spacing = 8, Padding = new Thickness(32, 13, 32, 16) };
+        var all = new StackPanel { Spacing = 8, Padding = new Thickness(24, 13, 24, 16) };
         var title = new TextBlock { Text = $"{task.Title}, {Wording.Where([on], main.Model.Servers)}", Style = Paint.Style("Section"), VerticalAlignment = VerticalAlignment.Center };
         if (there.Count > 1)
         {

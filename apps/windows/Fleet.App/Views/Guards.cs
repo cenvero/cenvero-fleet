@@ -4,7 +4,6 @@
 using Fleet.App.Controls;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Automation.Peers;
-using Microsoft.UI.Xaml.Documents;
 
 namespace Fleet.App.Views;
 
@@ -12,7 +11,7 @@ namespace Fleet.App.Views;
 public sealed partial class GuardBars : StackPanel, IDrawn
 {
     private readonly DispatcherQueueTimer clock;
-    private readonly List<(Feature.Guard Change, TextBlock Words, Button Keep)> bars = [];
+    private readonly List<(Feature.Guard Change, InfoBar Bar, Button Keep)> bars = [];
     private MainWindow? main;
     private string shown = "";
 
@@ -43,37 +42,25 @@ public sealed partial class GuardBars : StackPanel, IDrawn
 
     public void Redraw() { shown = "-"; if (main is not null) Show(main); }
 
-    private Border Bar(Feature.Guard change)
+    private InfoBar Bar(Feature.Guard change)
     {
-        var words = new TextBlock { Style = Paint.Style("Plain"), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetLiveSetting(words, AutomationLiveSetting.Assertive);
-        words.Inlines.Add(new Run { Text = $"{change.Server}: {(string.IsNullOrEmpty(change.Title) ? "a change" : change.Title)}", FontWeight = Microsoft.UI.Text.FontWeights.Medium });
-        words.Inlines.Add(new Run { Foreground = Paint.Brush("InkText2") });
         var keep = Pane.Act("Keep it", null, () => Settle(change, keeps: true), "AccentButton");
-        var acts = new StackPanel
-        {
-            Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center,
-            Children = { Pane.Act("Take back now", null, () => Settle(change, keeps: false), "BareButton"), keep },
-        };
-        if (main!.Model.HasTerminal(change.Server)) acts.Children.Insert(0, Pane.Act("Open a second shell", null, () => main.OpenTerminal(change.Server)));
-        Grid.SetColumn(words, 1);
-        Grid.SetColumn(acts, 2);
-        bars.Add((change, words, keep));
-        return new Border
-        {
-            MinHeight = 44, Padding = new Thickness(32, 7, 24, 8), Background = Paint.Brush("AmberWash"), BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1),
-            Child = new Grid { ColumnSpacing = 9, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { new StatusSign { Health = Health.Attention }, words, acts } },
-        };
+        List<FrameworkElement> acts = [keep, Pane.Act("Take back now", null, () => Settle(change, keeps: false))];
+        if (main!.Model.HasTerminal(change.Server)) acts.Add(Pane.Act("Open a second shell", null, () => main.OpenTerminal(change.Server), "BareButton"));
+        var bar = Bars.Banner($"{change.Server}: {(string.IsNullOrEmpty(change.Title) ? "a change" : change.Title)}", "", acts);
+        AutomationProperties.SetLiveSetting(bar, AutomationLiveSetting.Assertive);
+        bars.Add((change, bar, keep));
+        return bar;
     }
 
     /// <summary>How long there still is to look whether everything works.</summary>
     private void Count()
     {
         if (main is null) return;
-        foreach (var (change, words, keep) in bars)
+        foreach (var (change, bar, keep) in bars)
         {
             var left = change.Until is { } end ? Math.Max(0, (int)Math.Round((end - main.Model.Now).TotalSeconds)) : 0;
-            ((Run)words.Inlines[1]).Text = left > 0 ? $"  goes back by itself in {left / 60}:{left % 60:00}. Check that you can still sign in, then keep it" : "  is being taken back";
+            bar.Message = left > 0 ? $"Goes back by itself in {left / 60}:{left % 60:00}. Check that you can still sign in, then keep it" : "Is being taken back";
             keep.IsEnabled = left > 0;
         }
     }

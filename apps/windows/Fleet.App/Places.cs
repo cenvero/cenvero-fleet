@@ -24,13 +24,14 @@ internal static class Places
     public static readonly IReadOnlyList<Room> Rooms =
     [
         Home, Servers,
-        new("connect", "Connect", "\uE703", "Terminal, files, tunnels", "Work on your servers as if you sat in front of them", 3,
+        new("connect", "Connect", "\uE703", "Terminal, files, two servers", "Work on your servers as if you sat in front of them", 3,
         [
             new("terminal", "Terminal", "\uE756", "Type commands on a server yourself", Also: "shell ssh"),
             new("files", "Files", "\uE8B7", "Copy files to and from a server, and change them", Also: "sftp upload download edit"),
+            new("pair", "Two servers", "\uF57C", "Side by side, always with the same page of both", Also: "beside compare split both double"),
             new("tunnels", "Tunnels", "\uE71B", "Reach a database or a page that only the server can reach", "tunnels", "port forward ssh"),
             new("run", "Run a command", "\uE943", "One command on many servers, and equal answers together", Also: "exec several all"),
-            new("compare", "Compare", "\uF57C", "See in what two servers differ", Also: "diff version package"),
+            new("compare", "Compare", "\uE8AB", "See in what two servers differ", Also: "diff version package"),
         ]),
         new("automate", "Automate", "\uE945", "Playbooks, schedules, scripts", "Do it once, and let Fleet repeat it", 4,
         [

@@ -233,7 +233,7 @@ public sealed partial class OverviewPage : UserControl, IPlace, IDrawn
         if (thing.Steps.Count > 2) acts.Children.Add(Menu(thing, 2));
         words.Children.Add(acts);
         Grid.SetColumn(words, 1);
-        return Box(thing, new(26, 24, 26, 26), 16, new Grid { ColumnSpacing = 18, ColumnDefinitions = { new() { Width = GridLength.Auto }, new() }, Children = { new Viewbox { Width = 17, Height = 17, VerticalAlignment = VerticalAlignment.Top, Margin = new(0, 7, 0, 0), Child = new StatusSign { Health = thing.Sign } }, words } });
+        return Box(thing, new(22, 20, 22, 22), 8, new Grid { ColumnSpacing = 18, ColumnDefinitions = { new() { Width = GridLength.Auto }, new() }, Children = { new Viewbox { Width = 17, Height = 17, VerticalAlignment = VerticalAlignment.Top, Margin = new(0, 7, 0, 0), Child = new StatusSign { Health = thing.Sign } }, words } });
     }
 
     private Border Small(Thing thing)
@@ -245,12 +245,12 @@ public sealed partial class OverviewPage : UserControl, IPlace, IDrawn
         if (thing.Steps.Count > 1) acts.Children.Add(Menu(thing, 1));
         Grid.SetColumn(words, 1);
         Grid.SetColumn(acts, 2);
-        return Box(thing, new(26, 14, 18, 15), 12, new Grid { ColumnSpacing = 18, ColumnDefinitions = { new() { Width = GridLength.Auto }, new(), new() { Width = GridLength.Auto } }, Children = { new StatusSign { Health = thing.Sign }, words, acts } });
+        return Box(thing, new(22, 12, 14, 13), 8, new Grid { ColumnSpacing = 18, ColumnDefinitions = { new() { Width = GridLength.Auto }, new(), new() { Width = GridLength.Auto } }, Children = { new StatusSign { Health = thing.Sign }, words, acts } });
     }
 
     private static Border Box(Thing thing, Thickness padding, double corner, Grid inside)
     {
-        var box = new Border { Padding = padding, CornerRadius = new(corner), Background = Paint.Brush("Field"), BorderBrush = Paint.Brush("TileRing"), BorderThickness = new(1), Child = inside };
+        var box = new Border { Padding = padding, CornerRadius = new(corner), Background = Paint.Brush("Field"), BorderBrush = Paint.Brush("TileEdge"), BorderThickness = new(1), Child = inside };
         AutomationProperties.SetName(box, thing.Detail.Length > 0 ? $"{thing.Title}. {thing.Detail}" : thing.Title);
         return box;
     }

@@ -38,13 +38,7 @@ internal static class Snapshots
                 ("1c-overview-lost", true, () => Do(() => Pick("home", "backup-01"))),
                 ("1d-servers", true, () => Do(() => window.Go("servers"))),
                 ("1d0-server-picked", true, () => Do(() => Pick("servers", "db-01"))),
-                ("1d2-next", true, async () =>
-                {
-                    // The ground of the picked row on its way to the next one.
-                    model.Mark(["queue-01"]);
-                    await Task.Delay(1);
-                    await Shoot(window.Handle, Path.Combine(folder, $"1d1-gliding{again}.png"));
-                }),
+                ("1d1-two-picked", true, () => Do(() => Pick("servers", "web-01", "web-02"))),
                 ("1e-servers-filter", true, () => Do(() => { model.Mark([]); (window.Page as ServersPage)?.Filter("web"); })),
                 ("1f-servers-sorted", true, () => Do(() => { (window.Page as ServersPage)?.Filter(""); (window.Page as ServersPage)?.Servers.Head.Sort("disk"); })),
                 ("1g-servers-several", true, () => Do(() => { (window.Page as ServersPage)?.Servers.Head.Sort("name"); model.Mark(["web-01", "web-02", "web-03"]); })),
@@ -75,7 +69,14 @@ internal static class Snapshots
                     await Task.Delay(130);
                     await Shoot(window.Handle, Path.Combine(folder, $"1j-between{again}.png"));
                 }),
-                ("2-server", true, () => Server(window, "db-01")),
+                ("1t-two-servers", true, () => Do(() => window.OpenBoth("web-01", "web-02"))),
+                ("1t2-two-services", true, () => Do(() => (window.Page as PairPage)?.Turn(Part.Services))),
+                ("1t3-two-files", true, () => Do(() => (window.Page as PairPage)?.Turn(Part.Files))),
+                ("1t4-two-logs", true, () => Do(() => (window.Page as PairPage)?.Turn(Part.Logs))),
+                ("1t5-two-servers-light", false, () => Do(() => { (window.Page as PairPage)?.Turn(Part.Summary); window.OpenBoth("db-01", "web-01"); })),
+                ("1t6-two-networks-light", false, () => Do(() => (window.Page as PairPage)?.Turn(Part.Network))),
+                ("1t7-two-folders", true, () => Do(() => window.OpenFolders("web-01", "web-02"))),
+                ("2-server", true, async () => { View(window).Toggle(); await Server(window, "db-01"); }),
                 ("2a-server-more", true, () => Do(() => (window.Page as ServerPage)?.TellMore(true))),
                 ("2b-files", true, () => { (window.Page as ServerPage)?.TellMore(false); return Server(window, "db-01", Part.Files); }),
                 ("2b2-read-a-file", true, () => Do(() => _ = window.Present(ReaderDialog.Pretend("db-01", Sample, SampleText, null)))),
@@ -108,7 +109,7 @@ internal static class Snapshots
                 ("4f6-files-properties", true, async () => { await Closed(window); await Files(window, "web-01", "/srv/shop", "index.html"); View(window).Panels.Active.ShowProperties(); }),
                 ("4f7-files-on-their-way", true, async () => { await Closed(window); await Files(window, "db-01", "/var/log/postgresql", "postgresql-2026-12-25.log", "postgresql-2026-12-24.log"); _ = model.Moving.Bring("db-01", View(window).Panels.Active.Chosen, "backup-02", "/srv", false); }),
                 ("4f8-files-windows", true, () => Files(window, "stage-win", @"C:\inetpub\logs\LogFiles")),
-                ("4h-files-light", false, async () => { View(window).TogglePreview(); await Files(window, "web-01", "/srv/shop", "robots.txt"); }),
+                ("4h-files-light", false, async () => { foreach (var job in model.Moving.Jobs.ToList()) job.Stop(); View(window).TogglePreview(); await Files(window, "web-01", "/srv/shop", "robots.txt"); }),
                 ("4h2-files-icons-light", false, async () => { View(window).TogglePreview(); View(window).Look("icons"); await Files(window, "", DemoFiles.Home + @"\Documents"); }),
                 ("4h3-files-taken-light", false, async () => { View(window).Look("details"); await Files(window, "web-01", "/srv/shop"); _ = model.Moving.Bring("", [.. (await DemoList(DemoFiles.Home + @"\Desktop\site"))], "web-01", "/srv/shop", false); }),
                 ("4h4-files-both-light", false, async () => { await Closed(window); await Files(window, "web-01", "/srv/shop"); View(window).Beside("", DemoFiles.Home + @"\Desktop\site"); }),
@@ -235,7 +236,7 @@ internal static class Snapshots
                 ("14c-none", true, () => Do(() => model.Pretend([]))),
                 ("20-small", true, () => Do(() => { model.Pretend(Demo.Servers); window.Go("home"); Stand(window, 1000, 700); })),
                 ("20a-small-picked", true, () => Do(() => model.Mark(["db-01"]))),
-                ("20b-smallest", true, () => Do(() => Stand(window, 820, 560))),
+                ("20b-smallest", true, () => Do(() => Stand(window, 560, 490))),
                 ("21-small-server", true, () => { Stand(window, 1000, 700); return Server(window, "db-01"); }),
                 ("21a-small-server-more", true, () => Do(() => (window.Page as ServerPage)?.TellMore(true))),
                 ("21b-small-server-more-light", false, () => Do(() => { })),
@@ -246,7 +247,7 @@ internal static class Snapshots
             if (again is not null)
             {
                 Stand(window, 1240, 690);
-                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1a-overview-else" or "1b-overview-picked" or "1d0-server-picked" or "1l-group" or "1s-connect" or "1s4-everything" or "1s6-only-signs" or "1k-there" or "1m-new-group" or "1n-change-group" or "1p-tags" or "2b3-change-a-file" or "4a1-health" or "4a2-watched" or "4a3-backups" or "2a-server-more" or "4a-update-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "4e-files" or "4e2-files-preview" or "4e3-files-rename" or "4f3-files-icons" or "4f4-files-list" or "4h4-files-both-light" or "4d-answers" or "5-books" or "5d-asking" or "5e-run" or "5g-step" or "12b-approvals" or "13-settings" or "30-tunnels" or "31-schedules" or "32-access" or "33c-rules" or "34-guard" or "35-network" or "35d-changed" or "37-scripts" or "37d-template-plan" or "38-notifications" or "38b-new-place" or "38c-warnings" or "38d-backup" or "38g-fleet" or "39-firewall" or "39b-code" or "39d-agents" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
+                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1a-overview-else" or "1b-overview-picked" or "1d0-server-picked" or "1l-group" or "1s-connect" or "1t-two-servers" or "1t3-two-files" or "1s4-everything" or "1s6-only-signs" or "1k-there" or "1m-new-group" or "1n-change-group" or "1p-tags" or "2b3-change-a-file" or "4a1-health" or "4a2-watched" or "4a3-backups" or "2a-server-more" or "4a-update-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "4e-files" or "4e2-files-preview" or "4e3-files-rename" or "4f3-files-icons" or "4f4-files-list" or "4h4-files-both-light" or "4d-answers" or "5-books" or "5d-asking" or "5e-run" or "5g-step" or "12b-approvals" or "13-settings" or "30-tunnels" or "31-schedules" or "32-access" or "33c-rules" or "34-guard" or "35-network" or "35d-changed" or "37-scripts" or "37d-template-plan" or "38-notifications" or "38b-new-place" or "38c-warnings" or "38d-backup" or "38g-fleet" or "39-firewall" or "39b-code" or "39d-agents" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
             }
             var silent = new SortedSet<string>();
             await Quick(window, silent);
@@ -277,6 +278,7 @@ internal static class Snapshots
             window.open?.Hide();
             await Task.Delay(600);
             await Alive(window, silent);
+            if (!Controls.Paint.HighContrast) await Sizes(window, silent, again is null ? folder : null);
             if (!Controls.Paint.HighContrast) await Evening(window, silent);
             Console.WriteLine($"note {RowsInSight.Seen} lines of lists were looked at in the pictures");
             Console.WriteLine(silent.Count == 0 ? "ok   a screen reader has a name for everything one can reach" : $"BAD  not as it should be: {string.Join("; ", silent)}");
@@ -379,7 +381,7 @@ internal static class Snapshots
         void Check(bool right, string what) { if (!right) { wrong.Add(what); Console.WriteLine($"BAD  {what}"); } }
         Scene = "with nothing picked";
         (window.Page as OverviewPage)?.TellElse(false);
-        foreach (var place in new[] { "home", "servers", "activity", "updates", "tunnels", "playbooks", "schedules", "jobs", "scripts", "templates", "access", "secrets", "rules", "keys", "log", "health", "watched", "backups", "notices", "helpers" })
+        foreach (var place in new[] { "home", "servers", "activity", "updates", "tunnels", "playbooks", "schedules", "jobs", "scripts", "templates", "access", "secrets", "rules", "keys", "log", "health", "watched", "backups", "notices", "helpers", "run", "compare" })
         {
             window.Go(place);
             // What somebody has begun to fill in is still there when they come back; the pictures have left such forms.
@@ -402,18 +404,17 @@ internal static class Snapshots
         await Task.Delay(300);
         string[] seven = ["home", "servers", "connect", "automate", "maintain", "protect", "activity"];
         Check(window.Entries.SequenceEqual(seven) && window.ChosenEntry == "home", $"on the first page the side bar has {string.Join(' ', window.Entries)}, and {window.ChosenEntry} is marked");
-        async Task Press(string name)
+        async Task Press(string id)
         {
-            // The one in the side bar comes first; the page that is shown has the others.
-            if (Shown<Button>(window.Content, b => b.IsEnabled && b.ActualHeight > 0 && AutomationProperties.GetName(b).Split(',')[0] == name) is { } button) ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
-            else Check(false, $"there is no button {name}");
+            if (window.Entry(id) is { IsLoaded: true, ActualHeight: > 0 } entry && new NavigationViewItemAutomationPeer(entry).GetPattern(PatternInterface.Invoke) is Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider press) press.Invoke();
+            else Check(false, $"there is no entry {id} to press");
             await Task.Delay(120);
         }
         foreach (var room in Places.Rooms)
         {
             window.Go("home");
             await Task.Delay(60);
-            await Press(room.Title);
+            await Press(room.Id);
             Check(window.ChosenEntry == room.Id, $"one click does not lead to {room.Title}, but to {window.ChosenEntry}");
             Check(window.Entries.Where(e => seven.Contains(e)).SequenceEqual(seven), $"at {room.Title} a place is gone: {string.Join(' ', window.Entries)}");
             var below = window.Entries.Except(seven).ToList();
@@ -425,7 +426,7 @@ internal static class Snapshots
                 window.Go(room.Id);
                 await Task.Delay(80);
                 Check((window.Page as RoomPage)?.Pages.Contains(page.Id) == true, $"{room.Title} has no tile for {page.Title}");
-                await Press(page.Title);
+                await Press(page.Id);
                 Check(window.ChosenEntry == page.Id, $"two clicks do not lead to {page.Title}, but to {window.ChosenEntry}");
                 window.Go(room.Id);
                 await Task.Delay(80);
@@ -654,6 +655,234 @@ internal static class Snapshots
         }
         Turn(false);
         window.Go("home");
+    }
+
+    /// <summary>
+    /// The window in every size, small and large, also after somebody has pulled at its corner again
+    /// and again: no page takes more than there is, every line ends where its list ends, and nothing
+    /// of the page before is left. Then the pictures of it.
+    /// </summary>
+    private static async Task Sizes(MainWindow window, SortedSet<string> wrong, string? folder)
+    {
+        void Check(bool right, string what) { if (!right) { wrong.Add(what); Console.WriteLine($"BAD  {what}"); } }
+        Scene = "with every size of the window";
+        var model = window.Model;
+        window.Preferences.Theme = "dark";
+        window.ApplyTheme();
+        window.CloseSide();
+        async Task At(string page)
+        {
+            switch (page)
+            {
+                case "server": window.Open("web-01"); break;
+                case "pair": window.OpenBoth("web-01", "web-02"); break;
+                case "pair:files": window.OpenBoth("web-01", "web-02", Part.Files); break;
+                case "pair:services": window.OpenBoth("web-01", "web-02", Part.Services); break;
+                case "folders": window.OpenFolders("web-01", "web-02"); break;
+                default: window.Go(page); break;
+            }
+            await Task.Delay(160);
+        }
+        string[] pages = ["home", .. Places.Rooms.Select(r => r.Id).Skip(1), .. Places.All.Select(p => p.Id), "everything", "group:Production", "server", "pair:files", "pair:services", "folders", "settings", "settings:notifications", "settings:fleet"];
+        var (looked, lines) = (0, 0);
+        var scale = window.Content.XamlRoot.RasterizationScale;
+        foreach (var (width, height) in new[] { (560, 490), (760, 560), (1000, 700), (1600, 1000) })
+        {
+            // On a display with large letters there is less room than this.
+            if (scale > 1 && width > 1240) continue;
+            Stand(window, width, height);
+            await Task.Delay(300);
+            foreach (var page in pages)
+            {
+                await At(page);
+                var size = window.AppWindow.Size;
+                Check(Math.Abs(size.Width / scale - width) < 3 && Math.Abs(size.Height / scale - height) < 3, $"{page} makes a window of {width}x{height} {size.Width / scale:0}x{size.Height / scale:0} large");
+                foreach (var what in Beyond(window)) Check(false, $"{page} at {width}: {what}");
+                var (count, bad) = Ends(window);
+                foreach (var what in bad) Check(false, $"{page} at {width}: {what}");
+                Check(window.Seen.SequenceEqual([window.Page]), $"at {page} other pages are seen, too: {string.Join(' ', window.Seen)}");
+                looked++;
+                lines += count;
+            }
+            var mode = Shown<NavigationView>(window.Content, _ => true)?.DisplayMode;
+            Check(mode == (width < 640 ? NavigationViewDisplayMode.Minimal : width < 860 ? NavigationViewDisplayMode.Compact : NavigationViewDisplayMode.Expanded), $"at {width} the side bar is {mode}");
+        }
+        Console.WriteLine($"note {looked} pages were looked at in all sizes, with {lines} lines");
+        if (scale > 1) { Stand(window, 1240, 690); return; }
+
+        // Small and large again and again, as somebody does who pulls at a corner.
+        Scene = "with a window that is pulled at";
+        foreach (var page in new[] { "servers", "folders", "pair:files", "pair:services", "activity" })
+        {
+            await At(page);
+            foreach (var width in new[] { 700, 1300, 620, 1500, 900, 1250, 700 })
+            {
+                Stand(window, width, 600);
+                for (var i = 0; i < 20; i++) { await Task.Delay(50); if (Ends(window).Bad.Count == 0 && Beyond(window).Count == 0) break; }
+                foreach (var what in Ends(window).Bad.Concat(Beyond(window))) Check(false, $"{page} pulled to {width}: {what}");
+            }
+        }
+        // Its place becomes narrower and the window does not.
+        Stand(window, 1300, 800);
+        await At("servers");
+        for (var i = 0; i < 3; i++)
+            foreach (var marked in new string[][] { ["web-01"], [] })
+            {
+                model.Mark(marked);
+                await Task.Delay(400);
+                foreach (var what in Ends(window).Bad) Check(false, $"with {(marked.Length > 0 ? "details" : "none")}: {what}");
+            }
+        window.Go("files");
+        await Task.Delay(300);
+        if (View(window).Panels.Second is not null) View(window).Toggle();
+        for (var i = 0; i < 4; i++)
+        {
+            View(window).Toggle();
+            await Task.Delay(400);
+            foreach (var what in Ends(window).Bad) Check(false, $"files with {(View(window).Panels.Second is null ? "one folder" : "two")}: {what}");
+        }
+        // Details lie over the list where both have no room, and beside it where they have.
+        foreach (var (width, isOver) in new[] { (700, true), (1300, false) })
+        {
+            Stand(window, width, 700);
+            window.Go("servers");
+            model.Mark(["web-01"]);
+            await Task.Delay(500);
+            Check(window.ShowsSide && window.IsSideOver == isOver, $"at {width} the details are {(window.IsSideOver ? "over" : "beside")} the list");
+            model.Mark([]);
+        }
+
+        // Two at once.
+        Scene = "with two servers";
+        await At("pair");
+        Check(window.ChosenEntry == "pair" && (window.Page as PairPage)?.Now == ("web-01", "web-02"), $"two servers are {(window.Page as PairPage)?.Now}, at {window.ChosenEntry}");
+        foreach (var part in Enum.GetValues<Part>())
+        {
+            (window.Page as PairPage)?.Turn(part);
+            await Task.Delay(200);
+            Check(window.Page is PairPage { Halves: var (one, two) } && one.Page.Now == part && two.Page.Now == part && one.Page.ActualWidth > 200 && two.Page.ActualWidth > 200, $"both do not show {part}");
+        }
+        (window.Page as PairPage)?.Turn(Part.Files);
+        await Task.Delay(400);
+        Check(All<FilesPanel>(window.Page).Select(p => p.Server).SequenceEqual(["web-01", "web-02"]) && All<FilesPanel>(window.Page).All(p => p is { IsRead: true, Count: > 0 }), $"two servers show the files of {string.Join(' ', All<FilesPanel>(window.Page).Select(p => $"{p.Server} {p.Count}"))}");
+        if (window.Page is PairPage { Halves: var (first, _) })
+        {
+            // Another one, by the menu in the head of its half.
+            ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)FrameworkElementAutomationPeer.CreatePeerForElement(first.Chooser).GetPattern(PatternInterface.Invoke)).Invoke();
+            await Task.Delay(400);
+            var other = VisualTreeHelper.GetOpenPopupsForXamlRoot(window.Content.XamlRoot).Select(p => Shown<MenuFlyoutItem>(p.Child, i => i.Text == "queue-01")).FirstOrDefault(i => i is not null);
+            if (other is not null && FrameworkElementAutomationPeer.CreatePeerForElement(other) is { } peer)
+            {
+                if (peer.GetPattern(PatternInterface.Invoke) is Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider press) press.Invoke();
+                else if (peer.GetPattern(PatternInterface.Toggle) is Microsoft.UI.Xaml.Automation.Provider.IToggleProvider tick) tick.Toggle();
+            }
+            Hidden(window);
+            await Task.Delay(400);
+            Check((window.Page as PairPage)?.Now == ("queue-01", "web-02") && (window.Page as PairPage)?.Shown == Part.Files, $"the menu shows {(window.Page as PairPage)?.Now}, {(window.Page as PairPage)?.Shown}");
+        }
+        window.Go("home");
+        window.Go("pair");
+        await Task.Delay(200);
+        Check((window.Page as PairPage)?.Now == ("queue-01", "web-02"), $"the pair is forgotten: {(window.Page as PairPage)?.Now}");
+        window.OpenFolders("db-01", "web-03");
+        await Task.Delay(500);
+        Check(View(window).Panels is { First: { Server: "db-01", Count: > 0 }, Second: { Server: "web-03", Count: > 0 } } two2 && two2.First.ActualWidth > 200 && two2.Second.ActualWidth > 200, $"two folders are {View(window).Panels.First.Server} and {View(window).Panels.Second?.Server}");
+        View(window).Toggle();
+        window.Open("web-01");
+        await Task.Delay(300);
+        Check(Shown<Tile>(window.Page, t => AutomationProperties.GetName(t).StartsWith("Side by side, with ", StringComparison.Ordinal)) is not null, "a server has no way to another one beside it");
+        window.Go("servers");
+        model.Mark(["web-01", "web-02"]);
+        await Task.Delay(300);
+        Check(Shown<Button>((window.Page as IPlace)?.Details, b => AutomationProperties.GetName(b) == "Show both side by side") is not null, "two that are picked cannot be shown side by side");
+        model.Mark([]);
+
+        if (folder is null) return;
+        Scene = "at the pictures of all sizes";
+        foreach (var light in new[] { false, true })
+        {
+            window.Preferences.Theme = light ? "light" : "dark";
+            window.ApplyTheme();
+            foreach (var (width, height) in new[] { (640, 520), (900, 640), (1440, 900) })
+            {
+                Stand(window, width, height);
+                await Task.Delay(300);
+                foreach (var page in new[] { "home", "servers", "connect", "server", "pair", "pair:files", "folders", "run", "compare", "updates", "activity", "playbooks", "access", "settings" })
+                {
+                    await At(page);
+                    if (page == "servers") model.Mark(["db-01"]);
+                    await Task.Delay(500);
+                    await Shoot(window.Handle, Path.Combine(folder, $"w{width}-{page.Replace(':', '-')}{(light ? "-light" : "")}.png"), $"{page} at {width}", wrong, Icons(window), (picture, frame) => RowsInSight.Judge(window, picture, frame, $"{page} at {width}", wrong));
+                    model.Mark([]);
+                }
+            }
+        }
+        if (window.Page is FilesPage && View(window).Panels.Second is not null) View(window).Toggle();
+        window.Preferences.Theme = "dark";
+        window.ApplyTheme();
+        Stand(window, 1440, 940);
+        window.Go("home");
+        await Task.Delay(300);
+    }
+
+    private static List<T> All<T>(DependencyObject? item) where T : DependencyObject
+    {
+        if (item is null or UIElement { Visibility: Visibility.Collapsed }) return [];
+        List<T> all = item is T it ? [it] : [];
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) all.AddRange(All<T>(VisualTreeHelper.GetChild(item, i)));
+        return all;
+    }
+
+    /// <summary>What stands over the edge of the page: words, buttons and fields that nobody could see whole.</summary>
+    private static List<string> Beyond(MainWindow window)
+    {
+        List<string> all = [];
+        window.Content.UpdateLayout();
+        void Walk(DependencyObject item, double least, double most)
+        {
+            if (item is UIElement { Visibility: Visibility.Collapsed } or UIElement { Opacity: 0 } || all.Count > 3) return;
+            // What can be moved sideways may be wider than its place, and a list ends in a check of its own.
+            if (item is ScrollViewer { HorizontalScrollMode: not ScrollMode.Disabled, ScrollableWidth: > 0 } or WebView2) return;
+            if (item is FrameworkElement { ActualWidth: > 0, ActualHeight: > 0 } part)
+            {
+                var place = part.TransformToVisual(window.Content).TransformBounds(new(0, 0, part.ActualWidth, part.ActualHeight));
+                // A column that is left out stands far away.
+                if (place.Right < 0) return;
+                if (part is ButtonBase or TextBox or ComboBox or ToggleSwitch or TextBlock or SelectorItem && (place.Left < least - 1.5 || place.Right > most + 1.5))
+                {
+                    all.Add($"{part.GetType().Name} “{(part is TextBlock words ? words.Text : FrameworkElementAutomationPeer.CreatePeerForElement(part)?.GetName())}” from {place.Left:0} to {place.Right:0} of {least:0} to {most:0}");
+                    return;
+                }
+            }
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Walk(VisualTreeHelper.GetChild(item, i), least, most);
+        }
+        foreach (var part in new[] { window.Page, window.Head })
+            if (part is { ActualWidth: > 0, Visibility: Visibility.Visible })
+            {
+                var place = part.TransformToVisual(window.Content).TransformBounds(new(0, 0, part.ActualWidth, part.ActualHeight));
+                Walk(part, Math.Max(0, place.Left), Math.Min(place.Right, window.Content.ActualSize.X));
+            }
+        return all;
+    }
+
+    /// <summary>The lines of every list that is seen, and those that do not end where their list ends.</summary>
+    private static (int Count, List<string> Bad) Ends(MainWindow window)
+    {
+        window.Content.UpdateLayout();
+        List<string> bad = [];
+        var count = 0;
+        foreach (var list in All<ListView>(window.Page).Where(l => l.ActualWidth > 0))
+        {
+            // Their own measure is that of the system's file manager: a little room at the sides.
+            foreach (var cells in All<Panel>(list).Where(p => p is Controls.Cells or FileCells && p is { ActualWidth: > 0, ActualHeight: > 0 }))
+            {
+                count++;
+                var room = cells is FileCells ? 20 : 2;
+                if (Math.Abs(cells.ActualWidth - list.ActualWidth) > room) { bad.Add($"a line of “{AutomationProperties.GetName(list)}” is {cells.ActualWidth:0} wide and its list {list.ActualWidth:0}"); break; }
+                if (cells is Controls.Cells { Shown: var (end, some) } && (some == 0 || Math.Abs(end - cells.ActualWidth) > 12)) { bad.Add($"{some} columns of “{AutomationProperties.GetName(list)}” end at {end:0} of {cells.ActualWidth:0}"); break; }
+            }
+        }
+        return (count, bad);
     }
 
     /// <summary>The way through the first pages with real keys, without a mouse.</summary>

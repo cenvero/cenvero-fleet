@@ -168,7 +168,7 @@ internal static partial class LiveTest
         window.Go("home");
         await client.StartGuard(new(name, "A file for the test", "touch /tmp/fleet-guarded", "rm /tmp/fleet-guarded", 2));
         await Until("a change waits to be kept", () => features.Waiting.Count == 1, All);
-        await Until("the bar on top asks about it", () => Texts(window.Content).Any(t => t.Contains("goes back by itself in 1:", StringComparison.Ordinal)), () => string.Join(", ", Texts(window.Content).Take(12)));
+        await Until("the bar on top asks about it", () => Texts(window.Content).Any(t => t.Contains("Goes back by itself in 1:", StringComparison.Ordinal)), () => string.Join(", ", Texts(window.Content).Take(12)));
         await Look(window, "10-guard");
         await Press(window, "Keep it");
         await Until("it can be kept", () => features.Guards is [{ State: "kept" }, ..], All);
@@ -177,7 +177,7 @@ internal static partial class LiveTest
         await Press(window, "Take back now");
         await Until("it can be taken back", () => features.Guards is [{ State: "undone" }, ..], All);
         await Task.Delay(300);
-        Check("the bar is gone", !Texts(window.Content).Any(t => t.Contains("goes back by itself", StringComparison.Ordinal)));
+        Check("the bar is gone", !Texts(window.Content).Any(t => t.Contains("Goes back by itself in", StringComparison.Ordinal)));
     }
 
     /// <summary>Who may do what: an access can do what its ticks say, and nothing else.</summary>

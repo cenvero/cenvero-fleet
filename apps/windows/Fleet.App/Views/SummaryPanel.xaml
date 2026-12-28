@@ -8,20 +8,20 @@
     xmlns:c="using:Fleet.App.Controls">
     <ScrollViewer Style="{StaticResource PageScroller}">
         <StackPanel>
-            <StackPanel MaxWidth="760" Margin="32,32,32,20" HorizontalAlignment="Left">
-                <TextBlock x:Name="How" FontSize="30" LineHeight="38" Style="{StaticResource PageTitle}" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level2" />
+            <StackPanel MaxWidth="760" Margin="24,24,24,18" HorizontalAlignment="Left">
+                <TextBlock x:Name="How" FontSize="28" LineHeight="36" Style="{StaticResource PageTitle}" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level2" />
                 <TextBlock x:Name="Detail" Margin="0,4,0,0" Style="{StaticResource Reading}" />
                 <TextBlock x:Name="Helps" Margin="0,2,0,0" Style="{StaticResource Reading}" />
                 <ContentControl x:Name="Steps" IsTabStop="False" />
             </StackPanel>
             <StackPanel x:Name="Failed" Visibility="Collapsed">
-                <c:SectionTitle x:Name="Title" Margin="32,16,32,12" Link="All services" />
+                <c:SectionTitle x:Name="Title" Margin="24,16,24,12" Link="All services" />
                 <Border Height="1" Background="{ThemeResource Line}" />
                 <StackPanel x:Name="Services" />
             </StackPanel>
             <!-- Everything one can do here -->
-            <c:EvenPanel x:Name="Tiles" Margin="32,26,32,0" Gap="12" Least="188" Most="5" RowGap="12" />
-            <TextBlock Margin="32,32,32,6" FontSize="18" Style="{StaticResource PartTitle}" Text="The last 24 hours" AutomationProperties.HeadingLevel="Level2" />
+            <c:EvenPanel x:Name="Tiles" Margin="24,26,24,0" Gap="12" Least="188" Most="5" RowGap="12" />
+            <TextBlock Margin="24,30,24,6" Style="{StaticResource PartTitle}" Text="The last 24 hours" AutomationProperties.HeadingLevel="Level2" />
             <Grid x:Name="Charts">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -43,8 +43,8 @@
                     <c:Chart x:Name="Disk" Title="Disk" />
                 </Border>
             </Grid>
-            <TextBlock x:Name="None" Margin="32,16,32,0" Style="{StaticResource Reading}" Visibility="Collapsed" />
-            <StackPanel Margin="22,18,32,24" Orientation="Horizontal" Spacing="4">
+            <TextBlock x:Name="None" Margin="24,16,24,0" Style="{StaticResource Reading}" Visibility="Collapsed" />
+            <StackPanel Margin="22,18,24,24" Orientation="Horizontal" Spacing="4">
                 <Button x:Name="All" Click="ShowServices" Style="{StaticResource BareButton}" Visibility="Collapsed" />
                 <Button x:Name="More" Click="ShowMore" Content="More about this server" Style="{StaticResource BareButton}" />
             </StackPanel>

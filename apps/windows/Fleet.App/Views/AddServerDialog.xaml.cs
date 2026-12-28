@@ -17,7 +17,6 @@ public sealed partial class AddServerDialog : ContentDialog
     public AddServerDialog()
     {
         InitializeComponent();
-        Controls.Motion.Follow(Way);
         var ssh = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
         KeyFile.Text = new[] { "id_ed25519", "id_ecdsa", "id_rsa" }.Select(n => Path.Combine(ssh, n)).FirstOrDefault(File.Exists) ?? Path.Combine(ssh, "id_ed25519");
         if (main.Model.IsDemo) KeyFile.Text = @"C:\Users\ada\.ssh\id_ed25519";

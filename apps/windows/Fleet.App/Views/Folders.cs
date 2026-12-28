@@ -32,7 +32,7 @@ internal sealed record FolderSpot(string Server, string Path)
 public sealed partial class SyncsView : FeaturePart
 {
     public SyncsView() : base("Folders kept the same", new(
-        new("name", "Name", 130, 0.5, sorts: false), new("way", "From and to", 220, 1, leaves: 1, sorts: false), new("state", "State", 180, right: true, sorts: false)), "syncs") =>
+        new("name", "Name", 130, 0.5, sorts: false), new("way", "From and to", 220, 1, leaves: 1, sorts: false), new("state", "State", 170, right: true, sorts: false)), "syncs") =>
         Sheet.Empty = Bars.Beginning("No folders yet", "Fleet can keep a folder on this PC and one on a server the same. Whatever changes on one side is copied to the other at once", Pane.Act("Keep a folder the same", null, Make));
 
     protected override string? Purpose => "Folders on this PC and on servers that Fleet keeps the same. What changes on one side is copied to the other at once";

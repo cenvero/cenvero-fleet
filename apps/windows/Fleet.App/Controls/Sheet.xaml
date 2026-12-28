@@ -12,7 +12,7 @@
             <c:SheetCells Row="{x:Bind}" />
         </DataTemplate>
         <DataTemplate x:Key="SheetHead" x:DataType="c:SheetGroup">
-            <c:SectionTitle Height="{x:Bind High}" Margin="32,0,24,0" More="{x:Bind Words}" Title="{x:Bind Title}" />
+            <c:SectionTitle Height="{x:Bind High}" Margin="24,0,24,0" More="{x:Bind Words}" Title="{x:Bind Title}" />
         </DataTemplate>
         <!-- The name of a section between the lines -->
         <Style x:Key="SheetSection" TargetType="ListViewHeaderItem">

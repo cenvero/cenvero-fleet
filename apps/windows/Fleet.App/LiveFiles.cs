@@ -58,13 +58,22 @@ internal static partial class LiveTest
         string Folders() => $"{string.Join(' ', Directory.GetFileSystemEntries(here).Select(Path.GetFileName))} | {string.Join(' ', Directory.GetFileSystemEntries(there).Select(Path.GetFileName))} | {left.Folder}: {string.Join(' ', left.Names)} | {view.Panels.Second?.Folder}: {string.Join(' ', view.Panels.Second?.Names ?? [])} | {model.Notice?.Text} | {window.open}";
         window.Preferences.FilesView = "details";
         await left.To(name, here);
+        // Somebody asks twice, once for the folder and once only for the server: it is the folder.
+        var sub = left.To(name, Here("sub"));
+        left.Go(name, null);
+        await sub;
+        await Task.Delay(500);
+        Check("a folder that is asked for twice at once is the one that opens", Path.GetFileName(left.Folder) == "sub", left.Folder);
+        await left.To(name, here);
         left.SortBy(new(FileColumn.Name, false));
         Check("folders come first and numbers count as numbers", left.Names is ["sub", "b2.txt", "b10.txt", "one.txt", ..], Folders());
-        ListViewItem? Line(FilesPanel panel, string file) => Seek<ListViewItem>(panel, i => i.Content is FileRow row && row.Name == file);
+        // Not any line that has the name: a list keeps those it does not need any more, where nobody sees them.
+        ListViewItem? Line(FilesPanel panel, string file) => panel.Row(file);
         async Task Pick(FilesPanel panel, string file)
         {
             await Until($"{file} is there", () => Line(panel, file) is not null, Folders, 10);
-            if (Line(panel, file) is { } line) await Click(window, line);
+            // Right on its name, where a person clicks.
+            if (Line(panel, file) is { } line) await Click(window, Seek<TextBlock>(line, t => t.Tag as string == "name") ?? (FrameworkElement)line);
             await Until($"a click chooses {file}", () => panel.Chosen is [var one] && one.Name == file, Folders, 5);
         }
 

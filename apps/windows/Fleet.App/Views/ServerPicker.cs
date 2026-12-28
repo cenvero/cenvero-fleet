@@ -10,7 +10,7 @@ namespace Fleet.App.Views;
 public sealed partial class ServerPicker : UserControl
 {
     private readonly MainWindow main = MainWindow.Current;
-    private readonly DropDownButton button = new() { Padding = new Thickness(11, 3, 9, 5), MinHeight = 28, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.Medium };
+    private readonly DropDownButton button = new();
     private readonly TextBlock names = new() { Style = Paint.Style("Reading"), Margin = new Thickness(0, 7, 0, 0) };
     private StackPanel boxes = new();
     private FlowPanel groups = new();
@@ -60,7 +60,7 @@ public sealed partial class ServerPicker : UserControl
     private void Fill()
     {
         groups.Children.Clear();
-        if (main.Model.Groups.Count > 1) foreach (var group in main.Model.Groups) groups.Children.Add(Pane.Act(group, null, () => Choose(main.Model.In(group).Select(s => s.Name)), "ChipButton"));
+        if (main.Model.Groups.Count > 1) foreach (var group in main.Model.Groups) groups.Children.Add(Pane.Act(group, null, () => Choose(main.Model.In(group).Select(s => s.Name)), "SoftButton"));
         boxes.Children.Clear();
         foreach (var server in main.Model.Servers)
         {

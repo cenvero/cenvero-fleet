@@ -54,9 +54,11 @@ public sealed partial class FilesPanel : UserControl
         Head.Fits = Fit;
         Room.AddHandler(PointerPressedEvent, new PointerEventHandler(Press), handledEventsToo: true);
         Room.AddHandler(PointerMovedEvent, new PointerEventHandler(Move), handledEventsToo: true);
+        Room.AddHandler(PointerEnteredEvent, new PointerEventHandler(Hover), handledEventsToo: true);
         Room.AddHandler(PointerReleasedEvent, new PointerEventHandler(Release), handledEventsToo: true);
         Room.AddHandler(PointerWheelChangedEvent, new PointerEventHandler((_, _) => { if (naming is not null) Rename(NameBox.Text, isLeft: true); }), handledEventsToo: true);
-        Room.PointerCaptureLost += (_, _) => Unframe();
+        // What is in here may have had the pointer before, and tells that it has it no more.
+        Room.PointerCaptureLost += (_, args) => { if (ReferenceEquals(args.OriginalSource, Room)) Unframe(); };
         pull.Tick += (_, _) => Pull();
         GotFocus += (_, _) => Entered?.Invoke();
 
@@ -73,7 +75,16 @@ public sealed partial class FilesPanel : UserControl
         Grid nav = new() { ColumnSpacing = 6, ColumnDefinitions = { new() { Width = GridLength.Auto }, new(), new() { Width = GridLength.Auto } } };
         FrameworkElement[] parts = [new StackPanel { Orientation = Orientation.Horizontal, Children = { backButton, aheadButton, upButton, againButton } }, address, search];
         foreach (var (at, part) in parts.Index()) { Grid.SetColumn(part, at); nav.Children.Add(part); }
-        nav.SizeChanged += (_, args) => search.Width = args.NewSize.Width < 560 ? 130 : 210;
+        nav.SizeChanged += (_, args) =>
+        {
+            var width = args.NewSize.Width;
+            search.Width = width < 560 ? 130 : 210;
+            // Where there is next to no room the address goes first, and Ctrl+F brings the search.
+            isNarrow = width < 420;
+            againButton.Visibility = aheadButton.Visibility = isNarrow ? Visibility.Collapsed : Visibility.Visible;
+            if (!isNarrow || search.Text.Length == 0) search.Visibility = isNarrow ? Visibility.Collapsed : Visibility.Visible;
+        };
+        search.LostFocus += (_, _) => { if (isNarrow && search.Text.Length == 0) search.Visibility = Visibility.Collapsed; };
         Nav = nav;
 
         Loaded += (_, _) =>
@@ -113,6 +124,8 @@ public sealed partial class FilesPanel : UserControl
     public event Action? Entered;
     public event Action? Closed;
     public string Server => now.Server;
+    /// <summary>The place it shows, or the one it is on its way to.</summary>
+    internal string Heads => (going ?? now).Server;
     /// <summary>The folder that is shown; empty for all places of this PC.</summary>
     internal string Folder => now.Path;
     /// <summary>Whether it is shown already.</summary>
@@ -128,6 +141,7 @@ public sealed partial class FilesPanel : UserControl
     public int Count => rows.Count;
     /// <summary>In the order in which they are shown, for the test.</summary>
     internal List<string> Names => [.. rows.Select(r => r.Name)];
+    internal ListViewItem? Row(string name) { Now.UpdateLayout(); return rows.FirstOrDefault(r => r.Name == name) is { } row ? Now.ContainerFromItem(row) as ListViewItem : null; }
     internal List<FileEntry> Chosen => [.. Now.SelectedItems.OfType<FileRow>().Select(r => r.Entry)];
     public FilesPanel? Beside { get; set { field = value; ShowTitle(); } }
     internal FileOrder Order => new(Preferences.FilesBy, Preferences.FilesDown);
@@ -143,12 +157,36 @@ public sealed partial class FilesPanel : UserControl
 
     private void ShowTitle()
     {
-        Title.Visibility = Beside is null ? Visibility.Collapsed : Visibility.Visible;
-        (TitleIcon.Source, TitleText.Text) = (PlaceIcon, now.Path.Length > 0 ? $"{Called}, {now.Path}" : Called);
+        Title.Visibility = Beside is null && !NeedsPlaces ? Visibility.Collapsed : Visibility.Visible;
+        CloseButton.Visibility = Beside is null ? Visibility.Collapsed : Visibility.Visible;
+        (TitleIcon.Source, PlaceText.Text, TitleText.Text) = (PlaceIcon, Called, now.Path);
+        AutomationProperties.SetName(PlaceButton, IsFixed ? Called : $"{Called}, show another place here");
+        ToolTipService.SetToolTip(PlaceButton, IsFixed ? null : "Show another place here");
+        ToolTipService.SetToolTip(TitleText, now.Path);
+    }
+
+    /// <summary>The places at the side have no room, so they are in a menu above the files.</summary>
+    internal bool NeedsPlaces { get; set { if (field == value) return; field = value; ShowTitle(); } }
+    /// <summary>On the page of a server these are its files, and those of no other.</summary>
+    internal bool IsFixed { get; init; }
+
+    /// <summary>This PC and all servers, to show another one here.</summary>
+    private void ShowPlaces(object sender, RoutedEventArgs args)
+    {
+        if (IsFixed) return;
+        var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        foreach (var name in main.Model.Servers.Where(s => s.Health != Health.Offline).Select(s => s.Name).Prepend(""))
+        {
+            var item = new RadioMenuFlyoutItem { Text = name.Length > 0 ? name : "This PC", GroupName = "place", IsChecked = name == Server };
+            item.Click += (_, _) => { Entered?.Invoke(); if (name != Server) Go(name, null); };
+            menu.Items.Add(item);
+            if (name.Length == 0) menu.Items.Add(new MenuFlyoutSeparator());
+        }
+        menu.ShowAt(PlaceButton);
     }
 
     /// <summary>Whether it is the one the bars are about.</summary>
-    public bool IsActive { set => TitleText.FontWeight = value ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal; }
+    public bool IsActive { set => PlaceText.FontWeight = value ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal; }
     private void CloseThis(object sender, RoutedEventArgs args) => Closed?.Invoke();
 
     // Going places
@@ -163,8 +201,18 @@ public sealed partial class FilesPanel : UserControl
 
     /// <summary>To a folder of any place. Without a path to where the place begins, which on this PC is all of it.</summary>
     public async void Go(string server, string? path) => await To(server, path);
-    internal Task<bool> To(string server, string? path) => started ? Load(new(server, path ?? ""), How.New, isStart: path is null && server.Length > 0) : Task.FromResult(Wait(server, path));
-    private bool Wait(string server, string? path) { (now, wanted) = (new(server, ""), path); return false; }
+    internal Task<bool> To(string server, string? path)
+    {
+        // Who asks again for a place that is on its way must not end at its beginning instead of the folder that was asked for.
+        if (path is null && !isAgain && going is { } way && way.Server == server && loading is { IsCompleted: false }) return loading;
+        return Way(server, path);
+    }
+    private Stop? going;
+    /// <summary>It is only read again, and nobody is on the way to anywhere.</summary>
+    private bool isAgain;
+    private Task<bool>? loading;
+    private Task<bool> Way(string server, string? path) => started ? Load(new(server, path ?? ""), How.New, isStart: path is null && server.Length > 0) : Task.FromResult(Wait(server, path));
+    private bool Wait(string server, string? path) { if (path is not null || now.Server != server) (now, wanted) = (new(server, ""), path); return false; }
     /// <summary>To a folder of the place that is shown.</summary>
     internal void Open(string folder) { if (started) Go(now.Server, folder); else wanted = folder; }
 
@@ -196,9 +244,15 @@ public sealed partial class FilesPanel : UserControl
     }
 
     /// <summary>Shows a folder, and says whether it is shown now.</summary>
-    private async Task<bool> Load(Stop target, How how, bool isStart = false)
+    private Task<bool> Load(Stop target, How how, bool isStart = false)
     {
-        if (Files is not { } files) return false;
+        if (Files is not { } files) return Task.FromResult(false);
+        (going, isAgain) = (target, how is How.Again);
+        return loading = Load(files, target, how, isStart);
+    }
+
+    private async Task<bool> Load(IFiles files, Stop target, How how, bool isStart)
+    {
         var mine = ++asked;
         busy.IsActive = true;
         try
@@ -241,7 +295,7 @@ public sealed partial class FilesPanel : UserControl
             if (!isRead) now = target;
             Show(problem.Message);
         }
-        finally { if (mine == asked) busy.IsActive = false; }
+        finally { if (mine == asked) (busy.IsActive, going) = (false, null); }
         return false;
     }
 
@@ -363,7 +417,13 @@ public sealed partial class FilesPanel : UserControl
     }
 
     public void EditAddress() => address.Edit();
-    public void Find() => search.Focus(FocusState.Programmatic);
+    private bool isNarrow;
+    public void Find()
+    {
+        search.Visibility = Visibility.Visible;
+        search.UpdateLayout();
+        search.Focus(FocusState.Programmatic);
+    }
 
     // Typing a name
 
@@ -526,6 +586,8 @@ public sealed partial class FilesPanel : UserControl
             await files.Rename(Server, row.Entry.Path, name);
             await Refresh();
             Choose([name]);
+            // The field had the keys. Without this they go to whatever comes next in the window.
+            if (!isLeft) Land();
         }
         catch (FleetError wrong) when (wrong.Code == "exists") { main.Model.Notice = new($"There is already something with the name “{name}” in this folder", IsProblem: true); }
         catch (Exception wrong) { main.Model.Report(wrong); await Refresh(); }
@@ -671,13 +733,28 @@ public sealed partial class FilesPanel : UserControl
 
     // Dragging
 
-    private void DragRow(UIElement sender, DragStartingEventArgs args)
+    private void DragRows(object sender, DragItemsStartingEventArgs args)
     {
-        if (framing || IsTop || (sender as FrameworkElement)?.DataContext is not FileRow row) { args.Cancel = true; return; }
-        if (!Now.SelectedItems.Contains(row)) Now.SelectedItem = row;
-        FileClip.Drag(args.Data, new(Server, Chosen, false));
-        args.AllowedOperations = DataPackageOperation.Copy | DataPackageOperation.Move;
+        List<FileEntry> files = [.. args.Items.OfType<FileRow>().Select(r => r.Entry)];
+        if (framing || IsTop || files.Count == 0) { args.Cancel = true; return; }
+        FileClip.Drag(args.Data, new(Server, files, false));
+        args.Data.RequestedOperation = DataPackageOperation.Copy | DataPackageOperation.Move;
         pressed = false;
+    }
+
+    /// <summary>The sign and the name of a file, by which it is taken. Beside them the mouse draws a frame, as in the system's file manager.</summary>
+    private bool IsOnName(object source)
+    {
+        for (var item = source as DependencyObject; item is not null && !ReferenceEquals(item, Room); item = VisualTreeHelper.GetParent(item)) if (item is FrameworkElement { Tag: "drag" }) return true;
+        return false;
+    }
+
+    /// <summary>The list takes files along only where they can be taken; it has to know that before somebody presses.</summary>
+    private void Hover(object sender, PointerRoutedEventArgs args)
+    {
+        if (pressed || args.Pointer.IsInContact) return;
+        var takes = !IsTop && IsOnName(args.OriginalSource);
+        if (Now.CanDragItems != takes) Now.CanDragItems = takes;
     }
 
     /// <summary>The folder below the pointer, or the one that is shown.</summary>
@@ -734,7 +811,7 @@ public sealed partial class FilesPanel : UserControl
             return;
         }
         if (args.Pointer.PointerDeviceType == PointerDeviceType.Touch || !point.Properties.IsLeftButtonPressed) return;
-        for (var item = args.OriginalSource as DependencyObject; item is not null && !ReferenceEquals(item, Room); item = VisualTreeHelper.GetParent(item)) if (item is UIElement { CanDrag: true } or Microsoft.UI.Xaml.Controls.Primitives.ScrollBar or TextBox or Button or TeachingTip) return;
+        for (var item = args.OriginalSource as DependencyObject; item is not null && !ReferenceEquals(item, Room); item = VisualTreeHelper.GetParent(item)) if (item is FrameworkElement { Tag: "drag" } or Microsoft.UI.Xaml.Controls.Primitives.ScrollBar or TextBox or Button or TeachingTip) return;
         if (Scroller is not { } scroller) return;
         (pressed, adds) = (true, Pressed(VirtualKey.Control) || Pressed(VirtualKey.Shift));
         (last, from) = (point.Position, new(point.Position.X + scroller.HorizontalOffset, point.Position.Y + scroller.VerticalOffset));
@@ -744,6 +821,7 @@ public sealed partial class FilesPanel : UserControl
 
     private void Move(object sender, PointerRoutedEventArgs args)
     {
+        Hover(sender, args);
         if (!pressed) return;
         last = args.GetCurrentPoint(Room).Position;
         if (Scroller is not { } scroller) return;

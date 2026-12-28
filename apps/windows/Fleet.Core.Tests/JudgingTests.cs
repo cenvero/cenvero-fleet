@@ -191,7 +191,9 @@ public sealed class JudgingTests
         Assert.True(many.IsFolded);
         Assert.All(many.Groups, g => Assert.Empty(g.Servers));
         Assert.Equal(912 / 2.0, many.Groups[1].X, 3);
-        Assert.Null(TreeShape.Of(Groups(7, 3, 2), 540));
+        // A small window has only the groups, and a very narrow one nothing.
+        Assert.Equal((true, 3), (TreeShape.Of(Groups(7, 3, 2), 540)?.IsFolded, TreeShape.Of(Groups(7, 3, 2), 540)?.Groups.Count));
+        Assert.Null(TreeShape.Of(Groups(7, 3, 2), 300));
         Assert.Null(TreeShape.Of([], 900));
         Assert.Null(TreeShape.Of(Groups([.. Enumerable.Repeat(30, 20)]), 900));
         Assert.False(TreeShape.Of(Groups(7, 3, 2), 660)?.HasNames ?? false);

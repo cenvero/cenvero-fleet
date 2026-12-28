@@ -71,7 +71,7 @@ public sealed partial class FilesPage : UserControl, IPlace
             return;
         }
         // Whoever wants to see a server's files does not want the folders that are kept the same.
-        if (what is string { Length: > 0 } wanted) { Same(false); if (view.Panels.Active.Server != wanted) view.Panels.Active.Go(wanted, null); else view.Come(); }
+        if (what is string { Length: > 0 } wanted) { Same(false); if (view.Panels.Active.Heads != wanted) view.Panels.Active.Go(wanted, null); else view.Come(); }
         else if (isSame) syncs?.Come(null, isNew: false);
         else view.Come();
     }
@@ -84,6 +84,15 @@ public sealed partial class FilesPage : UserControl, IPlace
     }
 
     public void Leave() { if (isSame) syncs?.Leave(); }
+
+    /// <summary>The files of two servers beside each other. A folder that is open already stays where it is.</summary>
+    internal void Beside(string first, string second)
+    {
+        if (view is null) return;
+        Same(false);
+        if (view.Panels.First.Heads != first) view.Panels.First.Go(first, null);
+        if (view.Panels.Second?.Heads != second) view.Beside(second, null);
+    }
 
     /// <summary>For the pictures and the test: a place on one of the sides.</summary>
     internal void Put(string server, bool isLeft) { if (isLeft) view!.Panels.First.Go(server, null); else view!.Beside(server, null); }

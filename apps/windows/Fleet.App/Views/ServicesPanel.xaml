@@ -13,13 +13,13 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <Grid Padding="32,0" ColumnSpacing="12">
+        <Grid Padding="24,0,24,0" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <TextBox x:Name="Search" Width="240" VerticalAlignment="Center" PlaceholderText="Filter services" TextChanged="Find" AutomationProperties.Name="Filter services" />
+            <TextBox x:Name="Search" Width="200" VerticalAlignment="Center" PlaceholderText="Filter services" TextChanged="Find" AutomationProperties.Name="Filter services" />
             <ProgressRing x:Name="Busy" Grid.Column="1" Width="14" Height="14" MinWidth="14" MinHeight="14" IsActive="False" />
             <TextBlock x:Name="Summary" Grid.Column="2" VerticalAlignment="Center" HorizontalTextAlignment="Right" Style="{StaticResource Quiet}" />
         </Grid>
@@ -30,7 +30,7 @@
             </ListView.ItemContainerTransitions>
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="v:ServiceRow">
-                    <c:Cells Height="37" Columns="{x:Bind Columns}" AutomationProperties.Name="{x:Bind Sentence}">
+                    <c:Cells Height="44" Columns="{x:Bind Columns}" AutomationProperties.Name="{x:Bind Sentence}">
                         <Grid ColumnSpacing="9">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />

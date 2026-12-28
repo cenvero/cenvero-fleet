@@ -14,7 +14,7 @@ namespace Fleet.App.Controls;
 /// </summary>
 internal static class Motion
 {
-    public const int Row = 140, Tab = 160, Page = 160, Side = 220;
+    public const int Row = 140, Page = 160, Side = 220;
 
     private static Compositor? made;
     private static Compositor Compositor => made ??= CompositionTarget.GetCompositorForCurrentThread();
@@ -83,67 +83,6 @@ internal static class Motion
         visual.StartAnimation("Translation", way);
         batch.End();
         batch.Completed += (_, _) => gone();
-    }
-
-    /// <summary>
-    /// A mark that belongs to one of several things, such as the line below a tab: the one at the
-    /// new place comes from where the old one was, and takes its width along.
-    /// </summary>
-    public static void Glide(FrameworkElement? before, FrameworkElement? now, int time)
-    {
-        if (!Paint.Moves || before is null || now is null || ReferenceEquals(before, now) || !before.IsLoaded || !now.IsLoaded || now.ActualWidth < 1 || before.ActualWidth < 1 || Of(now) is not { } visual) return;
-        var at = before.TransformToVisual(now).TransformPoint(default);
-        Move(visual, new Vector3((float)at.X, (float)at.Y, 0), time);
-        var stretch = (float)(before.ActualWidth / now.ActualWidth);
-        if (Math.Abs(stretch - 1) < 0.01) return;
-        var size = Compositor.CreateVector3KeyFrameAnimation();
-        size.InsertKeyFrame(0, new Vector3(stretch, 1, 1));
-        size.InsertKeyFrame(1, Vector3.One, Ease);
-        size.Duration = TimeSpan.FromMilliseconds(time);
-        visual.StartAnimation("Scale", size);
-    }
-
-    /// <summary>The part of a template with this name.</summary>
-    public static FrameworkElement? Part(DependencyObject? item, string name)
-    {
-        if (item is null) return null;
-        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++)
-        {
-            var child = VisualTreeHelper.GetChild(item, i);
-            if (child is FrameworkElement found && found.Name == name) return found;
-            if (Part(child, name) is { } below) return below;
-        }
-        return null;
-    }
-
-    /// <summary>The line below the chosen tab, or the ground of the chosen one of a few, glides to the next.</summary>
-    public static void Follow(SelectorBar bar)
-    {
-        FrameworkElement? last = null;
-        bar.Loaded += (_, _) => last = Part(bar.SelectedItem, "PART_SelectionVisual");
-        bar.SelectionChanged += (_, _) =>
-        {
-            var now = Part(bar.SelectedItem, "PART_SelectionVisual");
-            Glide(last, now, Tab);
-            last = now;
-        };
-    }
-
-    /// <summary>The ground of the picked row glides to the next one, as long as one is picked at a time.</summary>
-    public static void Follow(ListViewBase list)
-    {
-        object? last = null;
-        long left = 0;
-        list.SelectionChanged += (_, _) =>
-        {
-            // Another pick can come as none and then the new one. Only when it stays at none the way begins anew.
-            if (list.SelectedItems.Count == 0) { left = Environment.TickCount64; return; }
-            if (left > 0 && Environment.TickCount64 - left > 100) last = null;
-            left = 0;
-            var now = list.SelectedItems.Count == 1 ? list.SelectedItems[0] : null;
-            if (last is not null && now is not null && !ReferenceEquals(last, now) && list.ContainerFromItem(last) is ListViewItem from && list.ContainerFromItem(now) is ListViewItem to) Glide(Part(from, "Ground"), Part(to, "Ground"), Row);
-            last = now;
-        };
     }
 }
 

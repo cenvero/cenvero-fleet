@@ -10,7 +10,7 @@
         <StackPanel Margin="20" HorizontalAlignment="Center" VerticalAlignment="Center">
             <c:Sprout x:Name="Tree" Margin="0,0,0,28" />
             <TextBlock x:Name="TitleText" HorizontalAlignment="Center" HorizontalTextAlignment="Center" Style="{StaticResource Sentence}" FontSize="26" LineHeight="33" AutomationProperties.HeadingLevel="Level1" AutomationProperties.LiveSetting="Polite" />
-            <TextBlock x:Name="BodyText" MaxWidth="440" Margin="0,8,0,0" HorizontalAlignment="Center" HorizontalTextAlignment="Center" Style="{StaticResource Lead}" FontSize="15" LineHeight="22" IsTextSelectionEnabled="True" />
+            <TextBlock x:Name="BodyText" MaxWidth="440" Margin="0,8,0,0" HorizontalAlignment="Center" HorizontalTextAlignment="Center" Style="{StaticResource Reading}" FontSize="15" LineHeight="22" IsTextSelectionEnabled="True" />
             <Grid Height="150" Margin="0,22,0,0">
                 <StackPanel Spacing="14">
                     <ContentControl x:Name="CommandPlace" HorizontalAlignment="Center" IsTabStop="False" />

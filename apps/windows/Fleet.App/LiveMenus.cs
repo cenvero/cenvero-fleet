@@ -40,7 +40,7 @@ internal static partial class LiveTest
         await Until("a new group can be made from there", () => window.open is GroupDialog { IsLoaded: true }, All);
         await Gone(window);
 
-        await RightClick(window, () => Seek<Button>(window, b => b.Tag as string == $"group:{to}"), "a group", "Change the group…");
+        await RightClick(window, () => Seek<NavigationViewItem>(window, i => i.Tag as string == $"group:{to}"), "a group", "Change the group…");
         await Look(window, "30b-menu-of-a-group");
         await Choose(window, "Change the group…");
         await Until("a group can be changed from there", () => window.open is GroupDialog { IsLoaded: true }, All);

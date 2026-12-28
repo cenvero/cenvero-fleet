@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 Cenvero / Shubhdeep Singh -->
+<UserControl
+    x:Class="Fleet.App.Views.SearchBox"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:c="using:Fleet.App.Controls"
+    xmlns:local="using:Fleet.App"
+    VerticalAlignment="Center">
+    <AutoSuggestBox
+        x:Name="Words"
+        GotFocus="Entered"
+        MaxSuggestionListHeight="520"
+        PlaceholderText="What do you want to do?"
+        QueryIcon="Find"
+        QuerySubmitted="Chosen"
+        TextChanged="Typed"
+        UpdateTextOnSelect="False"
+        AutomationProperties.Name="Search: what do you want to do?"
+        ToolTipService.ToolTip="Find a server or something to do (Ctrl+K)">
+        <AutoSuggestBox.ItemTemplate>
+            <DataTemplate x:DataType="local:Finding">
+                <Grid AutomationProperties.Name="{x:Bind Spoken}" ColumnSpacing="11">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid Width="16" VerticalAlignment="Center">
+                        <FontIcon FontSize="14" Foreground="{ThemeResource InkText3}" Glyph="{x:Bind Glyph}" Visibility="{x:Bind HasGlyph}" />
+                        <c:StatusSign HorizontalAlignment="Center" Health="{x:Bind Health}" Visibility="{x:Bind HasSign}" />
+                    </Grid>
+                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource Plain}">
+                        <Run Text="{x:Bind Title}" /><Run Foreground="{ThemeResource InkText2}" Text="{x:Bind Beside}" />
+                    </TextBlock>
+                    <TextBlock Grid.Column="2" VerticalAlignment="Center" Style="{StaticResource Quiet}" FontSize="12" Text="{x:Bind Keys}" />
+                </Grid>
+            </DataTemplate>
+        </AutoSuggestBox.ItemTemplate>
+    </AutoSuggestBox>
+</UserControl>

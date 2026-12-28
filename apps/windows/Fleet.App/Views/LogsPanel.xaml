@@ -12,8 +12,8 @@
                 <RowDefinition Height="48" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
-            <Grid Padding="32,0">
-                <ComboBox x:Name="Units" MinWidth="240" VerticalAlignment="Center" SelectionChanged="Choose" AutomationProperties.Name="Service" />
+            <Grid Padding="24,0">
+                <ComboBox x:Name="Units" MinWidth="180" VerticalAlignment="Center" SelectionChanged="Choose" AutomationProperties.Name="Service" />
                 <StackPanel x:Name="Live" HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
                     <c:StatusSign Health="Ok" />
                     <TextBlock Style="{StaticResource Reading}" Text="Live" />
@@ -28,7 +28,7 @@
                 <ListView.ItemContainerStyle>
                     <Style TargetType="ListViewItem" BasedOn="{StaticResource OpenRow}">
                         <Setter Property="MinHeight" Value="20" />
-                        <Setter Property="Padding" Value="32,0,32,0" />
+                        <Setter Property="Padding" Value="24,0,24,0" />
                         <Setter Property="BorderThickness" Value="0" />
                         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                     </Style>

@@ -27,7 +27,7 @@ public sealed partial class SheetRow(string id, string print, string spoken, Fun
     public int Reach { get; private set; } = 1;
     public int Over { init => Reach = value; }
     internal Columns? Columns { get; set; }
-    internal double High { get; set; } = 54;
+    internal double High { get; set; } = 44;
 
     internal void Become(SheetRow now)
     {
@@ -98,7 +98,6 @@ public sealed partial class Sheet : UserControl
         InitializeComponent();
         Source.Source = groups;
         keys = new(List, above);
-        Motion.Follow(List);
         Spoken.Follow(List);
         head.Sorted += () => Sorted?.Invoke();
         Above = null;
@@ -107,7 +106,7 @@ public sealed partial class Sheet : UserControl
     public string Called { set => AutomationProperties.SetName(List, value); }
     public Columns Columns { get => columns; set { columns = value; head.Columns = value; } }
     public TableHead Head => head;
-    public double RowHeight { get; set; } = 54;
+    public double RowHeight { get; set; } = 44;
     public event Action? Sorted;
     /// <summary>Another line was picked, by whatever means.</summary>
     public event Action? Picks;
@@ -270,31 +269,23 @@ internal static class Cell
 internal static class Bars
 {
     /// <summary>The name of what follows and how much of it there is; at the end what can be done.</summary>
-    public static Grid Head(string title, string more = "", params IReadOnlyList<FrameworkElement> acts)
-    {
-        var bar = new Grid { Height = 60, Padding = new Thickness(32, 0, 24, 0), ColumnSpacing = 12, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } } };
-        bar.Children.Add(new SectionTitle { Title = title, More = more, VerticalAlignment = VerticalAlignment.Center });
-        if (acts.Count == 0) return bar;
-        var all = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var act in acts) all.Children.Add(act);
-        Grid.SetColumn(all, 1);
-        bar.Children.Add(all);
-        return bar;
-    }
+    public static Border Head(string title, string more = "", params IReadOnlyList<FrameworkElement> acts) =>
+        Line(new SectionTitle { Title = title, More = more, VerticalAlignment = VerticalAlignment.Center }, acts);
 
     /// <summary>Above a list: what the page is for, in a sentence, and what can be made here.</summary>
     public static Border Intro(string text, params IReadOnlyList<FrameworkElement> acts)
     {
-        var words = new TextBlock { Text = text, Style = Paint.Style("Reading"), VerticalAlignment = VerticalAlignment.Center, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis };
+        var words = new TextBlock { Text = text, Style = Paint.Style("Reading"), VerticalAlignment = VerticalAlignment.Center, MaxLines = 3, TextTrimming = TextTrimming.CharacterEllipsis };
         ToolTipService.SetToolTip(words, text);
-        var all = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        return Line(words, acts);
+    }
+
+    /// <summary>A bar: what it is about, and at its end what can be done, on a line of its own where both have no room.</summary>
+    public static Border Line(FrameworkElement begin, params IReadOnlyList<FrameworkElement> acts)
+    {
+        var all = new FlowPanel { Gap = 8, VerticalAlignment = VerticalAlignment.Center };
         foreach (var act in acts) all.Children.Add(act);
-        Grid.SetColumn(all, 1);
-        return new Border
-        {
-            MinHeight = 66, Padding = new Thickness(32, 8, 24, 8), BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1),
-            Child = new Grid { ColumnSpacing = 16, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { words, all } },
-        };
+        return new Border { MinHeight = 56, Padding = new Thickness(24, 10, 24, 10), Child = new EndsPanel(begin, all) { VerticalAlignment = VerticalAlignment.Center } };
     }
 
     /// <summary>
@@ -316,14 +307,16 @@ internal static class Bars
         args.Handled = true;
     }
 
-    /// <summary>A button with a word that opens a menu.</summary>
-    public static Button Menu(string word, string about, Func<MenuFlyout> menu)
+    /// <summary>Words to choose from that may be more than there is room for: then they can be moved.</summary>
+    public static ScrollViewer Strip(SelectorBar bar) => new()
     {
-        var button = new Button
-        {
-            Style = Paint.Style("SoftButton"), VerticalAlignment = VerticalAlignment.Center,
-            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, Children = { new TextBlock { Text = word }, new FontIcon { Glyph = "\uE70D", FontSize = 9, Margin = new Thickness(0, 2, 0, 0) } } },
-        };
+        Content = bar, VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, IsTabStop = false,
+    };
+
+    /// <summary>A button with a word that opens a menu.</summary>
+    public static DropDownButton Menu(string word, string about, Func<MenuFlyout> menu)
+    {
+        var button = new DropDownButton { Content = word, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(button, word);
         ToolTipService.SetToolTip(button, about);
         button.Click += (_, _) => menu().ShowAt(button);
@@ -333,7 +326,7 @@ internal static class Bars
     /// <summary>What something is for, and the one thing with which it begins.</summary>
     public static StackPanel Beginning(string title, string text, FrameworkElement? act = null)
     {
-        var all = new StackPanel { Margin = new Thickness(32, 16, 32, 0), MaxWidth = 460, HorizontalAlignment = HorizontalAlignment.Left, Spacing = 2, Children = { new TextBlock { Text = title, Style = Paint.Style("Section") }, new TextBlock { Text = text, Style = Paint.Style("Reading") } } };
+        var all = new StackPanel { Margin = new Thickness(24, 16, 24, 0), MaxWidth = 460, HorizontalAlignment = HorizontalAlignment.Left, Spacing = 2, Children = { new TextBlock { Text = title, Style = Paint.Style("Section") }, new TextBlock { Text = text, Style = Paint.Style("Reading") } } };
         if (act is null) return all;
         act.Margin = new Thickness(0, 12, 0, 0);
         act.HorizontalAlignment = HorizontalAlignment.Left;
@@ -342,16 +335,11 @@ internal static class Bars
     }
 
     /// <summary>Something that waits for a person, over the whole width.</summary>
-    public static Border Banner(string title, string more, params IReadOnlyList<FrameworkElement> acts)
+    public static InfoBar Banner(string title, string more, params IReadOnlyList<FrameworkElement> acts)
     {
-        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { new TextBlock { Text = title, Style = Paint.Style("RowName"), TextWrapping = TextWrapping.Wrap } } };
-        if (more.Length > 0) words.Children.Add(new TextBlock { Text = more, Style = Paint.Style("Reading") });
-        var all = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        var all = new FlowPanel { Gap = 8, Margin = new Thickness(0, 0, 0, 14) };
         foreach (var act in acts) all.Children.Add(act);
-        Grid.SetColumn(words, 1);
-        Grid.SetColumn(all, 2);
-        var line = new Grid { ColumnSpacing = 9, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { new StatusSign { Health = Health.Attention }, words, all } };
-        var banner = new Border { MinHeight = 44, Padding = new Thickness(32, 7, 24, 8), Background = Paint.Brush("AmberWash"), BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1), Child = line };
+        var banner = new InfoBar { Title = title, Message = more, Severity = InfoBarSeverity.Warning, IsClosable = false, IsOpen = true, CornerRadius = default, Content = acts.Count > 0 ? all : null };
         AutomationProperties.SetName(banner, $"{title}. {more}");
         return banner;
     }

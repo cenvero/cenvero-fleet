@@ -9,7 +9,7 @@
     <UserControl.Resources>
         <DataTemplate x:Key="Details" x:DataType="v:FileRow">
             <v:FileCells Columns="{x:Bind Columns}" AutomationProperties.Name="{x:Bind Spoken, Mode=OneWay}" Opacity="{x:Bind Dim, Mode=OneWay}">
-                <Grid Background="Transparent" CanDrag="True" ColumnSpacing="7" DragStarting="DragRow" HorizontalAlignment="Left" Padding="6,0,4,0">
+                <Grid Background="Transparent" Tag="drag" ColumnSpacing="7" HorizontalAlignment="Left" Padding="6,0,4,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -24,7 +24,7 @@
         </DataTemplate>
         <DataTemplate x:Key="List" x:DataType="v:FileRow">
             <Grid AutomationProperties.Name="{x:Bind Spoken, Mode=OneWay}" Opacity="{x:Bind Dim, Mode=OneWay}">
-                <Grid Background="Transparent" CanDrag="True" ColumnSpacing="7" DragStarting="DragRow" HorizontalAlignment="Left" Padding="6,0,4,0">
+                <Grid Background="Transparent" Tag="drag" ColumnSpacing="7" HorizontalAlignment="Left" Padding="6,0,4,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -36,7 +36,7 @@
         </DataTemplate>
         <DataTemplate x:Key="Icons" x:DataType="v:FileRow">
             <Grid AutomationProperties.Name="{x:Bind Spoken, Mode=OneWay}" Opacity="{x:Bind Dim, Mode=OneWay}">
-                <StackPanel Margin="2,6,2,4" Background="Transparent" CanDrag="True" DragStarting="DragRow" HorizontalAlignment="Center" Spacing="6">
+                <StackPanel Margin="2,6,2,4" Background="Transparent" Tag="drag" HorizontalAlignment="Center" Spacing="6">
                     <Image Width="72" Height="72" Source="{x:Bind Large, Mode=OneWay}" />
                     <TextBlock MaxLines="2" HorizontalTextAlignment="Center" Style="{StaticResource FileText}" Tag="name" Text="{x:Bind Name, Mode=OneWay}" TextWrapping="Wrap" ToolTipService.ToolTip="{x:Bind More, Mode=OneWay}" VerticalAlignment="Top" />
                 </StackPanel>
@@ -49,27 +49,32 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <!-- Only with a second folder beside it: which one this is, and what it does without -->
-        <Grid x:Name="Title" Height="32" Padding="12,0,4,0" ColumnSpacing="8" Visibility="Collapsed">
+        <!-- With a second folder beside it, and where the places at the side have no room: which one this is, a menu for another one, and what it does without -->
+        <Grid x:Name="Title" Height="36" Padding="8,0,4,0" ColumnSpacing="8" Visibility="Collapsed">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Image x:Name="TitleIcon" Width="16" Height="16" />
-            <TextBlock x:Name="TitleText" Grid.Column="1" Style="{StaticResource FileText}" />
+            <DropDownButton x:Name="PlaceButton" MinHeight="0" Height="28" Padding="8,0" VerticalAlignment="Center" Background="Transparent" BorderThickness="0" Click="ShowPlaces" FontSize="12">
+                <StackPanel Orientation="Horizontal" Spacing="7">
+                    <Image x:Name="TitleIcon" Width="16" Height="16" />
+                    <TextBlock x:Name="PlaceText" MaxWidth="150" Style="{StaticResource FileText}" />
+                </StackPanel>
+            </DropDownButton>
+            <TextBlock x:Name="TitleText" Grid.Column="1" Opacity="0.76" Style="{StaticResource FileText}" />
             <Button x:Name="CloseButton" Grid.Column="2" Width="28" MinWidth="0" Height="26" Padding="0" Click="CloseThis" Style="{StaticResource FileButton}" AutomationProperties.Name="Close this folder" ToolTipService.ToolTip="Close this folder">
                 <FontIcon FontSize="9" Glyph="&#xE711;" />
             </Button>
         </Grid>
         <v:FileHead x:Name="Head" Grid.Row="1" BorderBrush="{ThemeResource Line}" />
         <Grid Grid.Row="2" x:Name="Room" Background="Transparent" ContextRequested="ShowContext" DoubleTapped="OpenTapped" CharacterReceived="Typed">
-            <ListView x:Name="InDetails" Padding="0,4,0,24" ItemTemplate="{StaticResource Details}" ItemContainerStyle="{StaticResource FileItem}" SelectionChanged="Selected" SelectionMode="Extended" AutomationProperties.Name="Files">
+            <ListView x:Name="InDetails" Padding="0,4,0,24" ItemTemplate="{StaticResource Details}" ItemContainerStyle="{StaticResource FileItem}" DragItemsStarting="DragRows" SelectionChanged="Selected" SelectionMode="Extended" AutomationProperties.Name="Files">
                 <ListView.ItemContainerTransitions>
                     <TransitionCollection />
                 </ListView.ItemContainerTransitions>
             </ListView>
-            <ListView x:Name="InSmall" Padding="0,4,0,8" ItemTemplate="{StaticResource List}" SelectionChanged="Selected" SelectionMode="Extended" Visibility="Collapsed" AutomationProperties.Name="Files" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollMode="Enabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollMode="Disabled">
+            <ListView x:Name="InSmall" Padding="0,4,0,8" ItemTemplate="{StaticResource List}" DragItemsStarting="DragRows" SelectionChanged="Selected" SelectionMode="Extended" Visibility="Collapsed" AutomationProperties.Name="Files" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollMode="Enabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollMode="Disabled">
                 <ListView.ItemContainerStyle>
                     <Style TargetType="ListViewItem" BasedOn="{StaticResource FileItem}">
                         <Setter Property="Height" Value="30" />
@@ -85,7 +90,7 @@
                     </ItemsPanelTemplate>
                 </ListView.ItemsPanel>
             </ListView>
-            <ListView x:Name="InIcons" Padding="4,4,4,24" ItemTemplate="{StaticResource Icons}" SelectionChanged="Selected" SelectionMode="Extended" Visibility="Collapsed" AutomationProperties.Name="Files">
+            <ListView x:Name="InIcons" Padding="4,4,4,24" ItemTemplate="{StaticResource Icons}" DragItemsStarting="DragRows" SelectionChanged="Selected" SelectionMode="Extended" Visibility="Collapsed" AutomationProperties.Name="Files">
                 <ListView.ItemContainerStyle>
                     <Style TargetType="ListViewItem" BasedOn="{StaticResource FileItem}">
                         <Setter Property="Margin" Value="2" />

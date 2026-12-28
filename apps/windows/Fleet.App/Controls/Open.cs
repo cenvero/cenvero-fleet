@@ -32,23 +32,3 @@ public sealed partial class SectionTitle : Grid
     public string More { get => more.Text; set => more.Text = value; }
     public string Link { get => link.Content as string ?? ""; set { link.Content = value; link.Visibility = value.Length > 0 ? Visibility.Visible : Visibility.Collapsed; } }
 }
-
-/// <summary>Dialogs have the buttons of the rest of the app. Windows gives them a style of its own that cannot be replaced.</summary>
-public static class Dialogs
-{
-    public static async Task<ContentDialogResult> Show(ContentDialog dialog)
-    {
-        dialog.Opened += (_, _) =>
-        {
-            foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(dialog.XamlRoot)) if (popup.Child is { } child) Round(child);
-            Round(dialog);
-        };
-        return await dialog.ShowAsync();
-    }
-
-    private static void Round(DependencyObject item)
-    {
-        if (item is Button { Name: "PrimaryButton" or "SecondaryButton" or "CloseButton" } button) (button.MinHeight, button.CornerRadius, button.FontWeight, button.FontSize) = (32, new CornerRadius(8), Microsoft.UI.Text.FontWeights.Medium, 14);
-        else for (var i = 0; i < VisualTreeHelper.GetChildrenCount(item); i++) Round(VisualTreeHelper.GetChild(item, i));
-    }
-}

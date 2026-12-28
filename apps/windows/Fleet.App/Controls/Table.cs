@@ -29,7 +29,8 @@ public sealed class Column(string id, string title, double least, double part = 
 /// <summary>The columns of a table, for its head and all its rows, so that everything stands exactly below each other.</summary>
 public sealed class Columns(params Column[] all)
 {
-    public const double Edge = 32, Between = 22;
+    /// <summary>The room at the sides and between the columns, which is less where there is little.</summary>
+    public static (double Edge, double Between) Air(double width) => width < 460 ? (14, 12) : (24, 20);
     private readonly Dictionary<double, double[]> known = [];
 
     public IReadOnlyList<Column> All { get; } = all;
@@ -48,12 +49,15 @@ public sealed class Columns(params Column[] all)
     {
         if (known.TryGetValue(width, out var place)) return place;
         List<Column> shown = [.. All.Where(c => c.IsWanted)];
-        double Least() => shown.Sum(c => c.Least) + Between * (shown.Count - 1) + 2 * Edge;
+        var (edge, between) = Air(width);
+        double Least() => shown.Sum(c => c.Least) + between * (shown.Count - 1) + 2 * edge;
         while (Least() > width && shown.Where(c => c.Leaves > 0).MaxBy(c => c.Leaves) is { } first) shown.Remove(first);
         var left = Math.Max(0, width - Least());
+        // What stays gets narrower together, so that no line is ever wider than its place.
+        var share = Least() <= width ? 1 : Math.Max(0, width - between * (shown.Count - 1) - 2 * edge) / shown.Sum(c => c.Least);
         var parts = shown.Sum(c => c.Part);
         if (known.Count > 40) known.Clear();
-        return known[width] = [.. All.Select(c => shown.Contains(c) ? Math.Floor(c.Least + (parts > 0 ? left * c.Part / parts : 0)) : 0)];
+        return known[width] = [.. All.Select(c => shown.Contains(c) ? Math.Floor(c.Least * share + (parts > 0 ? left * c.Part / parts : 0)) : 0)];
     }
 }
 
@@ -68,6 +72,16 @@ public partial class Cells : Panel
 
     public Columns? Columns { get; set { field = value; InvalidateMeasure(); } }
 
+    /// <summary>For the test: where the last column ends, with the room at the side, and how many there are.</summary>
+    internal (double End, int Count) Shown
+    {
+        get
+        {
+            var spots = Spots(ActualWidth);
+            return (spots.Where(s => s.Width > 0).Select(s => s.X + s.Width).DefaultIfEmpty().Max() + Columns.Air(ActualWidth).Edge, spots.Count(s => s.Width > 0));
+        }
+    }
+
     /// <summary>Over how many columns the second one goes. A server that does not answer has no readings, and the words take their room.</summary>
     public int Reach { get; set { if (field == value) return; field = value; InvalidateMeasure(); } } = 1;
 
@@ -76,11 +90,12 @@ public partial class Cells : Panel
     {
         var place = Columns!.Place(width);
         var spots = new (double X, double Width)[place.Length];
-        var x = Columns.Edge;
+        var (edge, between) = Columns.Air(width);
+        var x = edge;
         for (var i = 0; i < place.Length; i++)
         {
             spots[i] = (x, place[i]);
-            if (place[i] > 0) x += place[i] + Columns.Between;
+            if (place[i] > 0) x += place[i] + between;
         }
         if (Reach <= 1 || place.Length <= Reach) return spots;
         var covered = Enumerable.Range(1, Reach).Where(i => spots[i].Width > 0).ToList();

@@ -14,13 +14,11 @@ using VirtualKeyModifiers = Windows.System.VirtualKeyModifiers;
 
 namespace Fleet.App;
 
-public enum FindingKind { Head, Server, OnServer, Else }
+public enum FindingKind { Server, OnServer, Else }
 
-/// <summary>Something the search can find, or the name of a section among them.</summary>
+/// <summary>Something the search can find, as it stands in the list of the search.</summary>
 public sealed partial class Finding(FindingKind kind, string glyph, string title, string about, Action action, string keys = "", string server = "", Health? health = null)
 {
-    public Finding(string head) : this(FindingKind.Head, "", head, "", () => { }) { }
-
     public FindingKind Kind { get; } = kind;
     public string Glyph { get; } = glyph;
     public string Title { get; } = title;
@@ -33,8 +31,6 @@ public sealed partial class Finding(FindingKind kind, string glyph, string title
     /// <summary>Other words that people look for it with.</summary>
     public string Also { get; init; } = "";
     public string Spoken => $"{Title}{(Beside.Length > 0 ? ", " + Beside.Trim() : "")}";
-    public Visibility IsHead => Kind == FindingKind.Head ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility IsThing => Kind == FindingKind.Head ? Visibility.Collapsed : Visibility.Visible;
     public Visibility HasSign => health is null ? Visibility.Collapsed : Visibility.Visible;
     public Visibility HasGlyph => health is null ? Visibility.Visible : Visibility.Collapsed;
     public void Do() => action();
@@ -71,7 +67,7 @@ public sealed partial class MainWindow : Window
         ShowProgress();
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Fleet.ico"));
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
-        if (AppWindow.Presenter is OverlappedPresenter presenter) (presenter.PreferredMinimumWidth, presenter.PreferredMinimumHeight) = ((int)(820 * Scale), (int)(560 * Scale));
+        if (AppWindow.Presenter is OverlappedPresenter presenter) (presenter.PreferredMinimumWidth, presenter.PreferredMinimumHeight) = ((int)(560 * Scale), (int)(490 * Scale));
         Place();
 
         hush = DispatcherQueue.CreateTimer();
@@ -248,7 +244,6 @@ public sealed partial class MainWindow : Window
     private void Redraw()
     {
         Controls.Paint.Theme = Preferences.ElementTheme == ElementTheme.Default ? Root.ActualTheme : Preferences.ElementTheme;
-        Accent();
         Controls.Paint.Forget();
         drawing++;
         // What is open belongs to the window, too.
@@ -313,8 +308,8 @@ public sealed partial class MainWindow : Window
         var ready = Model.Setup.Kind == SetupKind.Ready;
         if (!ready) Welcome.Show(Model.Setup);
         Welcome.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
-        Room.Visibility = Tools.Visibility = Crumbs.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
-        Bar.IsPaneToggleButtonVisible = ready;
+        Room.Visibility = Search.Visibility = AddButton.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        Bar.IsPaneToggleButtonVisible = Bar.IsBackButtonVisible = ready;
     }
 
     /// <summary>A lost connection has a line above the page, and a word in the bar at the lower edge.</summary>
@@ -326,10 +321,8 @@ public sealed partial class MainWindow : Window
         var at = Model.ReadingsAt?.ToLocalTime().ToString("T", System.Globalization.CultureInfo.CurrentCulture);
         ToolTipService.SetToolTip(StatusBar, at is null ? null : $"Readings from {at}");
         ShowStatus();
-        BannerText.Text = $"The connection to Fleet was lost. {(at is null ? "" : $"What you see is from {at}. ")}Trying again";
-        if (Banner.Visibility == Visibility.Visible != Model.Online) return;
-        Banner.Visibility = Model.Online ? Visibility.Collapsed : Visibility.Visible;
-        if (!Model.Online) Controls.Motion.Enter(Banner, 0, -12, Controls.Motion.Side);
+        Banner.Message = $"{(at is null ? "" : $"What you see is from {at}. ")}Trying again";
+        Banner.IsOpen = !Model.Online;
     }
 
     /// <summary>The bar at the lower edge is there only while it has something to say.</summary>
@@ -418,7 +411,7 @@ public sealed partial class MainWindow : Window
     private async Task<ContentDialogResult> Show(ContentDialog dialog)
     {
         open = dialog;
-        try { return await Controls.Dialogs.Show(dialog); }
+        try { return await dialog.ShowAsync(); }
         finally { open = null; }
     }
 
@@ -501,6 +494,7 @@ public sealed partial class MainWindow : Window
             "approvals" => (typeof(ApprovalsPage), null),
             "terminal" => (typeof(TerminalPage), null),
             "files" => (typeof(FilesPage), null),
+            "pair" => (typeof(PairPage), null),
             "tunnels" => (typeof(TunnelsPage), null),
             "run" => (typeof(RunPage), null),
             "compare" => (typeof(ComparePage), Model.Marked.Count > 1 ? Model.Marked.ToList() : null),
@@ -568,6 +562,30 @@ public sealed partial class MainWindow : Window
         if (shown == "server:" + server && Page is ServerPage page) { if (folder is null) page.Choose(part); else page.OpenFolder(folder); return; }
         To("server:" + server, typeof(ServerPage), new ServerPlace(server, part, folder));
     }
+
+    /// <summary>To two servers side by side.</summary>
+    public void OpenBoth(string first, string second, Part part = Part.Summary)
+    {
+        var two = new PairPlace(first, second, part);
+        if (Page is PairPage page) { page.Leave(); page.Come(two, isNew: true); } else To("pair", typeof(PairPage), two);
+    }
+
+    /// <summary>A shell on each of two servers, side by side. One that is open already is used again.</summary>
+    public void OpenTerminals(string first, string second)
+    {
+        var two = new TerminalPair(first, second);
+        if (Page is TerminalPage page) page.Come(two, isNew: true); else To("terminal", typeof(TerminalPage), two);
+    }
+
+    /// <summary>The files of two servers, side by side.</summary>
+    public void OpenFolders(string first, string second)
+    {
+        Go("files:" + first);
+        if (Page is FilesPage page) page.Beside(first, second);
+    }
+
+    /// <summary>The server that belongs beside this one.</summary>
+    internal string? Partner(string name) => Pairs.Partner(Model.Servers, name, Preferences.Pair);
 
     /// <summary>To a playbook of either kind.</summary>
     public void OpenBook(PlaybookModel books, string path)
@@ -642,6 +660,7 @@ public sealed partial class MainWindow : Window
                 _ when type == typeof(ApprovalsPage) => new ApprovalsPage(),
                 _ when type == typeof(TerminalPage) => new TerminalPage(),
                 _ when type == typeof(FilesPage) => new FilesPage(),
+                _ when type == typeof(PairPage) => new PairPage(),
                 _ when type == typeof(TunnelsPage) => new TunnelsPage(),
                 _ when type == typeof(RunPage) => new RunPage(),
                 _ when type == typeof(ComparePage) => new ComparePage(),
@@ -751,7 +770,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Everything around the page belongs to where one is now.</summary>
     private void Arrive(bool isBack, bool isSame = false)
     {
-        (BackButton.IsEnabled, ForwardButton.IsEnabled) = (behind.Count > 0, ahead.Count > 0);
+        Bar.IsBackButtonEnabled = behind.Count > 0;
         var isServer = shown.StartsWith("server:", StringComparison.Ordinal);
         // A server that was opened from a group belongs to it.
         var home = behind.FirstOrDefault(b => !b.Place.StartsWith("server:", StringComparison.Ordinal))?.Place is { } from && from.StartsWith("group:", StringComparison.Ordinal) ? from : "servers";
@@ -765,9 +784,11 @@ public sealed partial class MainWindow : Window
             var now when isServer => (home == "servers" ? "Servers" : home[6..], home, now[7..]),
             var now => ("", now, Places.Of(now)?.Title ?? (now is "servers" or "activity" ? Places.RoomOf(now)!.Title : "")),
         };
-        (ParentText.Text, PlaceText.Text) = (parent, title);
-        ParentButton.Visibility = Slash.Visibility = parent.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        AutomationProperties.SetName(ParentButton, $"To {parent}");
+        string[] crumbs = parent.Length > 0 ? [parent, title] : [title];
+        if (Crumbs.ItemsSource is not string[] known || !known.SequenceEqual(crumbs)) Crumbs.ItemsSource = crumbs;
+        // Files and terminals fill the page as programs of their own do, and say themselves where one is.
+        Heading.Visibility = title.Length == 0 || Page is FilesPage or TerminalPage ? Visibility.Collapsed : Visibility.Visible;
+        AutomationProperties.SetName(Pages, title);
         ShowSign();
         entry = place;
         Rail.Mark(entry);
@@ -803,22 +824,24 @@ public sealed partial class MainWindow : Window
 
     /// <summary>For the test: what stands in the side bar now, what is marked in it, and whether something stands beside the page.</summary>
     internal IEnumerable<string> Entries => Rail.Entries;
-    internal void OpenPane(bool on) { isNarrow = !on; Fit(); }
-    internal string? ChosenEntry => Rail.Chosen;
+    internal void OpenPane(bool on) => Rail.IsPaneOpen = on;
+    internal string? ChosenEntry => Rail.Marked;
+    internal NavigationViewItem? Entry(string id) => Rail.Entry(id);
     internal bool ShowsSide => showsSide;
+    internal bool IsSideOver => Grid.GetColumnSpan(Side) == 2;
+    /// <summary>For the test: the pages that can be seen, and what stands above them.</summary>
+    internal IEnumerable<UIElement?> Seen => Pages.Children.Where(p => p.Visibility == Visibility.Visible);
+    internal FrameworkElement Head => Heading;
 
-    /// <summary>Whether somebody wants only the signs of the side bar; null leaves it to the room there is.</summary>
-    private bool? isNarrow;
-    private const double RoomForPlaces = 860, SideWidth = 264;
-    private void TogglePane(TitleBar sender, object args) { isNarrow = !Rail.IsNarrow; Fit(); }
-    private void BackClicked(object sender, RoutedEventArgs args) => Back();
-    private void ForwardClicked(object sender, RoutedEventArgs args) => Forward();
-    private void ParentClicked(object sender, RoutedEventArgs args) => Go(ParentText.Text == "Playbooks" ? "playbooks" : behind.FirstOrDefault(s => s.Page == typeof(ServersPage))?.Place ?? "servers");
+    private void TogglePane(TitleBar sender, object args) => Rail.IsPaneOpen = !Rail.IsPaneOpen;
+    private void BackClicked(TitleBar sender, object args) => Back();
+    /// <summary>The name before that of the page leads to where the page belongs.</summary>
+    private void CrumbClicked(BreadcrumbBar sender, BreadcrumbBarItemClickedEventArgs args) { if (args.Index == 0 && Crumbs.ItemsSource is string[] { Length: > 1 }) Go(entry); }
     private void ShowController(object sender, RoutedEventArgs args) => Go("settings");
 
     // Room
 
-    private const double RoomForSide = 1240, RoomForSearch = 1060;
+    private const double RoomForSide = 760, SideWidth = 330;
 
     private void Fit(object sender, SizeChangedEventArgs args) => Fit();
 
@@ -828,11 +851,12 @@ public sealed partial class MainWindow : Window
         var zoom = Math.Clamp(Preferences.Zoom, 0.85, 1.4);
         Stage.RenderTransform = new Microsoft.UI.Xaml.Media.ScaleTransform { ScaleX = zoom, ScaleY = zoom };
         (Stage.Width, Stage.Height) = (Math.Max(0, Room.ActualWidth / zoom), Math.Max(0, Room.ActualHeight / zoom));
-        Rail.IsNarrow = isNarrow ?? Stage.Width < RoomForPlaces;
-        if (!Rail.IsNarrow) Rail.Width = SideWidth;
-        FitSide(moves: false);
-        FitBar();
+        // The search takes what the buttons around it leave.
+        Search.Width = Math.Clamp(Room.ActualWidth - 390, 140, 440);
     }
+
+    /// <summary>The page has more or less room now, by the window or by the side bar.</summary>
+    private void FitGround(object sender, SizeChangedEventArgs args) => FitSide(moves: false);
 
     /// <summary>A step larger or smaller, or as it was.</summary>
     internal void Zoom(int by)
@@ -860,15 +884,16 @@ public sealed partial class MainWindow : Window
     {
         var page = Page as IPlace;
         var shows = page is { HasDetails: true } && (page.Needs || page.IsMaking || Preferences.Details);
-        var over = shows && !page!.Needs && Stage.Width < RoomForSide;
+        var over = shows && !page!.Needs && Ground.ActualWidth < RoomForSide;
         SideClose.Visibility = page is { Needs: false } ? Visibility.Visible : Visibility.Collapsed;
         if (shows)
         {
             Grid.SetColumn(Side, over ? 0 : 1);
             Grid.SetColumnSpan(Side, over ? 2 : 1);
+            Side.Width = over ? Math.Min(SideWidth, Math.Max(0, Ground.ActualWidth - 24)) : SideWidth;
             Side.HorizontalAlignment = over ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
             // It may lie over what is on the page, but not over the way to the other tabs.
-            Side.Margin = new(0, over && page is ServerPage ? ServerPage.Tabs : 0, 0, 0);
+            Side.Margin = new(0, over && page is ServerPage tabs ? tabs.Tabs : 0, 0, 0);
             Side.Translation = new(0, 0, over ? 32 : 0);
             Side.Shadow = over ? (Microsoft.UI.Xaml.Media.Shadow)Application.Current.Resources["SoftShadow"] : null;
         }
@@ -916,18 +941,6 @@ public sealed partial class MainWindow : Window
         CloseSide();
     }
 
-    /// <summary>The name of the page stands where the page begins; in a narrow window the search is only its sign.</summary>
-    private void FitBar()
-    {
-        var wide = !Rail.IsNarrow;
-        BrandText.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
-        Brand.Width = wide ? Math.Max(120, SideWidth * Preferences.Zoom - 48) : 28;
-        var roomy = Room.ActualWidth >= RoomForSearch;
-        SearchButton.Width = roomy ? 270 : 34;
-        SearchText.Visibility = SearchKeyText.Visibility = roomy ? Visibility.Visible : Visibility.Collapsed;
-        PlaceText.MaxWidth = Math.Max(120, Room.ActualWidth - (wide ? SideWidth : 76) - (roomy ? 750 : 460));
-    }
-
     private DateTimeOffset left = DateTimeOffset.Now;
 
     /// <summary>What happens while the window is left is news when somebody comes back, but not after a glance at something else.</summary>
@@ -936,26 +949,6 @@ public sealed partial class MainWindow : Window
         if (Model.IsDemo) return;
         if (!isActive) { left = DateTimeOffset.Now; Preferences.Looked = left; }
         else if (DateTimeOffset.Now - left > TimeSpan.FromMinutes(1)) Model.Looked = left;
-    }
-
-    /// <summary>
-    /// Color is for problems, so the frame of the focus and marked text are grey as well. Only who has
-    /// chosen a color for Windows gets it there, and nowhere else. The blue of Windows is no choice.
-    /// </summary>
-    private static void Accent()
-    {
-        if (Controls.Paint.HighContrast) return;
-        var settings = new global::Windows.UI.ViewManagement.UISettings();
-        var chosen = settings.GetColorValue(global::Windows.UI.ViewManagement.UIColorType.Accent);
-        var isOwn = chosen is not { R: 0x00, G: 0x78, B: 0xD4 };
-        foreach (var theme in new[] { ElementTheme.Dark, ElementTheme.Light })
-        {
-            var isDark = theme == ElementTheme.Dark;
-            Give("Focus", isOwn ? settings.GetColorValue(isDark ? global::Windows.UI.ViewManagement.UIColorType.AccentLight2 : global::Windows.UI.ViewManagement.UIColorType.AccentDark1) : Grey(isDark ? 0xB9B9BF : 0x5C5C61));
-            Give("Marker", isOwn ? chosen : Grey(isDark ? 0x5A5A60 : 0x6B6B70));
-            void Give(string name, global::Windows.UI.Color color) { if (Controls.Paint.Find(name, theme) is Microsoft.UI.Xaml.Media.SolidColorBrush brush) brush.Color = color; }
-        }
-        static global::Windows.UI.Color Grey(int rgb) => global::Windows.UI.Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
     }
 
     private void SearchKey(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) { args.Handled = true; Find(""); }
@@ -980,7 +973,6 @@ public sealed partial class MainWindow : Window
         if (Model.Setup.Kind == SetupKind.Ready && !busyDialog) Search.Open(text);
     }
 
-    private void OpenSearch(object sender, RoutedEventArgs args) => Find("");
     /// <summary>What can be made, as far as this Fleet knows it when somebody looks.</summary>
     private MenuFlyout Additions()
     {
@@ -1015,14 +1007,15 @@ public sealed partial class MainWindow : Window
         foreach (var server in Model.Servers)
         {
             var name = server.Name;
-            Finding On(string glyph, string title, string about, Action action) => new(FindingKind.OnServer, glyph, title, about, action, server: name);
+            Finding On(string glyph, string title, string about, Action action) => new(FindingKind.OnServer, glyph, title, about.Length > 0 ? $"on {name}, {about}" : $"on {name}", action, server: name);
             var health = server.Health == Health.Ok && Model.Insight(name) is not null ? Health.Attention : server.Health;
             yield return new(FindingKind.Server, "", name, string.Join(", ", new[] { server.Doing, server.Group }.Where(t => t.Length > 0)), () => Open(name), health: health);
             if (health == Health.Offline) { yield return On("\uE72C", "Reconnect", "", () => Model.Reconnect(name)); continue; }
             if (Model.HasTerminal(name)) yield return On("\uE756", "Open a shell", "", () => OpenTerminal(name));
             yield return On("\uE8B7", "Browse files", "", () => Go("files:" + name));
             if (Model.HasTunnels(name)) yield return On("\uE71B", "Open a tunnel", "", () => Go("tunnel:" + name));
-            if (Model.Has("guards") && !server.IsWindows) yield return new(FindingKind.OnServer, "\uE72E", "Try something risky", "goes back by itself", () => _ = Present(new GuardDialog(name)), server: name) { Also = "guard undo dead man" };
+            if (Model.Has("guards") && !server.IsWindows) yield return new(FindingKind.OnServer, "\uE72E", "Try something risky", $"on {name}, goes back by itself", () => _ = Present(new GuardDialog(name)), server: name) { Also = "guard undo dead man" };
+            if (Partner(name) is { } partner) yield return On("\uF57C", "Side by side", $"with {partner}", () => OpenBoth(name, partner));
             yield return On("\uE8A5", "Read logs", "", () => Open(name, Part.Logs));
             var updates = UpdateRow.Of(server, Model.Jobs.Runs).Count;
             if (Model.Jobs.Can("install-updates", name) && updates > 0) yield return On("\uE896", updates == 1 ? "Install one update" : $"Install {updates} updates", "asks first", () => Model.Jobs.Ask("install-updates", [name]));

@@ -25,6 +25,7 @@ public sealed partial class FilesView : UserControl, IDrawn
     private readonly List<(Button Button, TextBlock? Words, Func<bool> Can)> acts = [];
     private readonly Dictionary<string, Button> views = [];
     private Button secondButton = null!, previewButton = null!;
+    private bool isTight;
 
     /// <summary>A server's own files have no list of places: they are about this server.</summary>
     public FilesView(string server, CancellationToken left, string? folder, bool hasTree)
@@ -32,7 +33,7 @@ public sealed partial class FilesView : UserControl, IDrawn
         this.left = left;
         InitializeComponent();
         columns = new(Preferences.FilesColumns);
-        first = active = Make(server, folder);
+        first = active = Make(server, folder, isFixed: !hasTree);
         Sides.Children.Add(first);
         if (hasTree)
         {
@@ -67,9 +68,9 @@ public sealed partial class FilesView : UserControl, IDrawn
     internal bool IsRead => first.IsRead;
     public void Open(string folder) => first.Open(folder);
 
-    private FilesPanel Make(string server, string? folder)
+    private FilesPanel Make(string server, string? folder, bool isFixed = false)
     {
-        var panel = new FilesPanel(server, left, folder, columns);
+        var panel = new FilesPanel(server, left, folder, columns) { IsFixed = isFixed };
         panel.Told += () => { if (panel == active) ShowState(); };
         panel.Entered += () => Activate(panel);
         panel.Closed += () => Close(panel);
@@ -121,8 +122,9 @@ public sealed partial class FilesView : UserControl, IDrawn
     internal void Toggle()
     {
         if (second is not null) { Close(second); return; }
-        // Beside a server this PC is of most use, and the other way round a server.
-        Beside(first.Server.Length > 0 ? "" : main.Model.Servers.FirstOrDefault(s => s.Health != Health.Offline)?.Name ?? "", null);
+        // Beside a server the one that belongs to it, as long as it answers, and beside this PC a server.
+        var other = first.Server.Length > 0 ? main.Partner(first.Server) : main.Model.Servers.FirstOrDefault(s => s.Health != Health.Offline)?.Name;
+        Beside(other is not null && main.Model.Server(other)?.Health != Health.Offline ? other : "", null);
     }
 
     /// <summary>Something else in place of the files, such as the folders that are kept the same.</summary>
@@ -175,7 +177,7 @@ public sealed partial class FilesView : UserControl, IDrawn
         Opens(Act(Acts, "\uE8A9", "View", "How the files are shown", null, () => instead is null, isMenu: true), Shapes);
         Line(Acts);
         Opens(Act(Acts, "\uE712", "More", "Pack, download, compare and more", null, () => instead is null, isShort: true), Others);
-        secondButton = Act(Looks, "\uE89F", "Second folder", "Another folder beside this one", Toggle, () => instead is null);
+        secondButton = Act(Looks, "\uF57C", "Second folder", "Another folder beside this one", Toggle, () => instead is null);
         previewButton = Act(Looks, "\uE8A1", "Preview", "What is in a file, beside the list (Alt+P)", TogglePreview, () => instead is null);
         foreach (var (id, glyph, words) in new[] { ("details", "\uE8FD", "Details"), ("icons", "\uE8A9", "Large icons") })
         {
@@ -252,6 +254,11 @@ public sealed partial class FilesView : UserControl, IDrawn
         var chosen = active.Chosen;
         var here = !active.IsTop;
         add("Select all", "\uE8B3", () => active.All(), true, "Ctrl+A", active.Count > 0);
+        // What has no room in the bar.
+        add("Cut", "\uE8C6", () => active.Cut(), isTight, "Ctrl+X", here && chosen.Count > 0);
+        add("Rename", "\uE8AC", () => active.Rename(), isTight, "F2", here && chosen.Count == 1);
+        add(Preferences.FilesDown ? "Sort ascending" : "Sort descending", "\uE8CB", () => Sort(active.Order with { IsDown = !Preferences.FilesDown }), isTight, "", true);
+        add(Preferences.FilesView == "icons" ? "Details" : "Large icons", "\uE8A9", () => Look(Preferences.FilesView == "icons" ? "details" : "icons"), isTight, "", true);
         line();
         add("Download", "\uE896", () => active.Download(), active.Server.Length > 0, "", chosen.Count > 0);
         add("Upload…", "\uE898", () => active.Upload(), true, "", here);
@@ -313,9 +320,17 @@ public sealed partial class FilesView : UserControl, IDrawn
     {
         var width = ActualWidth;
         if (width == 0) return;
-        foreach (var (_, words, _) in acts) if (words is not null) words.Visibility = width >= 960 || words.Text is "New" or "Sort" or "View" && width >= 600 ? Visibility.Visible : Visibility.Collapsed;
+        isTight = width < 500;
+        foreach (var (button, words, _) in acts)
+        {
+            // The way to a second folder keeps its words the longest: as a sign alone nobody has found it.
+            if (words is not null) words.Visibility = width >= 960 || words.Text is "New" or "Sort" or "View" or "Second folder" && width >= 600 ? Visibility.Visible : Visibility.Collapsed;
+            if (AutomationProperties.GetName(button) is "Cut" or "Rename" or "Sort" or "View") button.Visibility = isTight ? Visibility.Collapsed : Visibility.Visible;
+        }
+        foreach (var mark in Acts.Children.OfType<Border>()) mark.Visibility = isTight ? Visibility.Collapsed : Visibility.Visible;
         if (tree is not null) (TreeColumn.Width, TreePlace.Visibility) = width >= 660 ? (new GridLength(width >= 1000 ? 206 : 176), Visibility.Visible) : (new GridLength(0), Visibility.Collapsed);
-        PreviewPlace.Width = width >= 1000 ? 300 : 230;
+        first.NeedsPlaces = tree is not null && width < 660;
+        PreviewPlace.Width = width >= 1000 ? 300 : Math.Min(230, width * 0.45);
     }
 
     // Keys
