@@ -25,20 +25,20 @@
             <SolidColorBrush x:Key="Line" Color="#15FFFFFF" />
             <!-- Text -->
             <SolidColorBrush x:Key="InkText" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="InkText2" Color="#CECECE" />
-            <SolidColorBrush x:Key="InkText3" Color="#9D9D9D" />
+            <SolidColorBrush x:Key="InkText2" Color="#D2D2D2" />
+            <SolidColorBrush x:Key="InkText3" Color="#B8B8B8" />
             <SolidColorBrush x:Key="InkAccent" Color="#FFFFFF" />
             <SolidColorBrush x:Key="OnAccent" Color="#1C1C1D" />
-            <SolidColorBrush x:Key="InkRed" Color="#F27067" />
+            <SolidColorBrush x:Key="InkRed" Color="#FFA39B" />
             <SolidColorBrush x:Key="InkGreen" Color="#CECECE" />
             <!-- Signs of the kinds of steps -->
             <SolidColorBrush x:Key="SignFill" Color="#0AFFFFFF" />
             <SolidColorBrush x:Key="InkSign" Color="#CECECE" />
             <SolidColorBrush x:Key="StepLine" Color="#24FFFFFF" />
             <!-- Lights -->
-            <SolidColorBrush x:Key="LightGreen" Color="#9D9D9D" />
-            <SolidColorBrush x:Key="LightRed" Color="#F27067" />
-            <SolidColorBrush x:Key="LightOff" Color="#9D9D9D" />
+            <SolidColorBrush x:Key="LightGreen" Color="#B8B8B8" />
+            <SolidColorBrush x:Key="LightRed" Color="#FFA39B" />
+            <SolidColorBrush x:Key="LightOff" Color="#B8B8B8" />
             <!-- What needs somebody -->
             <SolidColorBrush x:Key="NeedLine" Color="#F27067" />
             <!-- Cells of the time line, from idle to flat out -->
@@ -52,7 +52,7 @@
             <!-- Only for the signals of the tree and the screen of this computer -->
             <SolidColorBrush x:Key="Term" Color="#121213" />
             <SolidColorBrush x:Key="Signal" Color="#FF9A5C" />
-            <SolidColorBrush x:Key="InkAmber" Color="#E0A33F" />
+            <SolidColorBrush x:Key="InkAmber" Color="#E8B156" />
             <SolidColorBrush x:Key="Line2" Color="#24FFFFFF" />
             <SolidColorBrush x:Key="Track" Color="#26FFFFFF" />
             <SolidColorBrush x:Key="Raise" Color="#2C2C2C" />
@@ -61,8 +61,8 @@
             <SolidColorBrush x:Key="SignGround" Color="#15FFFFFF" />
             <!-- Files, as the system shows them -->
             <SolidColorBrush x:Key="FileOver" Color="#0FFFFFFF" />
-            <SolidColorBrush x:Key="FileChosen" Color="#24FFFFFF" />
-            <SolidColorBrush x:Key="FileChosenOver" Color="#2EFFFFFF" />
+            <SolidColorBrush x:Key="FileChosen" Color="#1DFFFFFF" />
+            <SolidColorBrush x:Key="FileChosenOver" Color="#24FFFFFF" />
             <StaticResource x:Key="FileInk" ResourceKey="InkText" />
             <StaticResource x:Key="FileChosenInk" ResourceKey="InkText" />
         </ResourceDictionary>
@@ -80,20 +80,20 @@
             <SolidColorBrush x:Key="Line" Color="#14000000" />
             <!-- Text -->
             <SolidColorBrush x:Key="InkText" Color="#1A1A1A" />
-            <SolidColorBrush x:Key="InkText2" Color="#5D5D5D" />
-            <SolidColorBrush x:Key="InkText3" Color="#6E6E6E" />
+            <SolidColorBrush x:Key="InkText2" Color="#505050" />
+            <SolidColorBrush x:Key="InkText3" Color="#5A5A5A" />
             <SolidColorBrush x:Key="InkAccent" Color="#1B1B1D" />
             <SolidColorBrush x:Key="OnAccent" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="InkRed" Color="#C0332A" />
+            <SolidColorBrush x:Key="InkRed" Color="#A8261F" />
             <SolidColorBrush x:Key="InkGreen" Color="#5B5B61" />
             <!-- Signs of the kinds of steps -->
             <SolidColorBrush x:Key="SignFill" Color="#06000000" />
             <SolidColorBrush x:Key="InkSign" Color="#5B5B61" />
             <SolidColorBrush x:Key="StepLine" Color="#2B000000" />
             <!-- Lights -->
-            <SolidColorBrush x:Key="LightGreen" Color="#737379" />
-            <SolidColorBrush x:Key="LightRed" Color="#C0332A" />
-            <SolidColorBrush x:Key="LightOff" Color="#737379" />
+            <SolidColorBrush x:Key="LightGreen" Color="#5A5A60" />
+            <SolidColorBrush x:Key="LightRed" Color="#A8261F" />
+            <SolidColorBrush x:Key="LightOff" Color="#5A5A60" />
             <!-- What needs somebody -->
             <SolidColorBrush x:Key="NeedLine" Color="#C0332A" />
             <!-- Cells of the time line, from idle to flat out -->
@@ -107,7 +107,7 @@
             <!-- Only for the signals of the tree and the screen of this computer -->
             <SolidColorBrush x:Key="Term" Color="#FBFBFB" />
             <SolidColorBrush x:Key="Signal" Color="#E06A1F" />
-            <SolidColorBrush x:Key="InkAmber" Color="#8F5A00" />
+            <SolidColorBrush x:Key="InkAmber" Color="#774A00" />
             <SolidColorBrush x:Key="Line2" Color="#2B000000" />
             <SolidColorBrush x:Key="Track" Color="#1F000000" />
             <SolidColorBrush x:Key="Raise" Color="#FFFFFF" />
@@ -116,8 +116,8 @@
             <SolidColorBrush x:Key="SignGround" Color="#0F000000" />
             <!-- Files, as the system shows them -->
             <SolidColorBrush x:Key="FileOver" Color="#0A000000" />
-            <SolidColorBrush x:Key="FileChosen" Color="#1A000000" />
-            <SolidColorBrush x:Key="FileChosenOver" Color="#22000000" />
+            <SolidColorBrush x:Key="FileChosen" Color="#17000000" />
+            <SolidColorBrush x:Key="FileChosenOver" Color="#1D000000" />
             <StaticResource x:Key="FileInk" ResourceKey="InkText" />
             <StaticResource x:Key="FileChosenInk" ResourceKey="InkText" />
         </ResourceDictionary>
