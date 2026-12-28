@@ -93,23 +93,23 @@ struct ServerTable: View {
         let left = max(130, width - name - (width > 520 ? 270 : 0) - (width > 860 ? 130 : 0) - (whole && width > 980 ? 230 : 0) - 40)
         Table(of: Server.self, selection: $model.marked, sortOrder: $order) {
             TableColumn("Name", value: \.name, comparator: .localizedStandard) { server in
-                HStack(spacing: 9) { Sign(server.health); Text(server.name).fontWeight(.medium) }.padding(.vertical, 9).onSelection()
+                HStack(spacing: 9) { Sign(server.health); Text(server.name).fontWeight(.medium) }.padding(.vertical, 9)
             }
             .width(min: 100, ideal: name)
             TableColumn("How it is", value: \.doing) { server in
                 let insight = model.insight(for: server.name)
-                Text(insight?.words ?? server.doing).foregroundStyle(server.health == .offline ? Ink.red : insight == nil ? Ink.text2 : Ink.amber).onSelection()
+                Text(insight?.words ?? server.doing).foregroundStyle(server.health == .offline ? Ink.red : insight == nil ? Ink.text2 : Ink.amber)
             }
             .width(min: 120, ideal: left)
-            if width > 860 { TableColumn("Group", value: \.group) { Text($0.group).foregroundStyle(Ink.text2).onSelection() }.width(min: 80, ideal: 110) }
+            if width > 860 { TableColumn("Group", value: \.group) { Text($0.group).foregroundStyle(Ink.text2) }.width(min: 80, ideal: 110) }
             if width > 520 {
                 TableColumn("CPU", value: \.cpuOrder) { figure($0.cpu, limits.cpu) }.width(min: 52, ideal: 66).alignment(.trailing)
                 TableColumn("Memory", value: \.memoryOrder) { figure($0.memory, limits.memory) }.width(min: 60, ideal: 72).alignment(.trailing)
                 TableColumn("Disk", value: \.diskOrder) { figure($0.disk, limits.disk) }.width(min: 52, ideal: 66).alignment(.trailing)
             }
             if whole, width > 980 {
-                TableColumn("CPU, 24 h") { server in Spark(series: server.cpuHistory.isEmpty ? [] : server.cpuHistory + (server.health == .offline ? [nil] : [])).frame(height: 18).onSelection() }.width(min: 90, ideal: 130)
-                TableColumn("Updates") { server in let n = model.updates(server.name); Text(n > 0 ? "\(n)" : "–").monospacedDigit().foregroundStyle(n > 0 ? Ink.text2 : Ink.text3).onSelection() }.width(min: 58, ideal: 66).alignment(.trailing)
+                TableColumn("CPU, 24 h") { server in Spark(series: server.cpuHistory.isEmpty ? [] : server.cpuHistory + (server.health == .offline ? [nil] : [])).frame(height: 18) }.width(min: 90, ideal: 130)
+                TableColumn("Updates") { server in let n = model.updates(server.name); Text(n > 0 ? "\(n)" : "–").monospacedDigit().foregroundStyle(n > 0 ? Ink.text2 : Ink.text3) }.width(min: 58, ideal: 66).alignment(.trailing)
             }
         } rows: { ForEach(servers.sorted(using: order)) { TableRow($0) } }
         .font(.reading).lineLimit(1).scrollContentBackground(.hidden).alternatingRowBackgrounds(.disabled)
@@ -120,7 +120,7 @@ struct ServerTable: View {
     }
 
     /// A figure, quiet until it is near its limit.
-    private func figure(_ value: Double?, _ limit: Feature.Limits.Limit) -> some View { Text(value?.percent ?? "–").monospacedDigit().foregroundStyle(limit.tint(value) ?? Ink.text2).fontWeight(limit.tint(value) == nil ? .regular : .semibold).onSelection() }
+    private func figure(_ value: Double?, _ limit: Feature.Limits.Limit) -> some View { Text(value?.percent ?? "–").monospacedDigit().foregroundStyle(limit.tint(value) ?? Ink.text2).fontWeight(limit.tint(value) == nil ? .regular : .semibold) }
 }
 
 extension Server {

@@ -75,7 +75,7 @@ struct SettingsView: View {
                 LabeledContent("Version", value: model.updater.current)
                 HStack {
                     if model.updater.working { ProgressView().controlSize(.small) }
-                    Text(model.updater.text).font(.quiet).foregroundStyle(model.updater.problem ? AnyShapeStyle(Ink.red) : AnyShapeStyle(.secondary)).lineLimit(3)
+                    Text(model.updater.text).font(.quiet).foregroundStyle(model.updater.problem ? AnyShapeStyle(Ink.red) : AnyShapeStyle(Ink.text2)).lineLimit(3)
                     Spacer()
                     switch model.updater.phase {
                     case .available: Button("Update the app") { model.updater.update() }.buttonStyle(.strong)
@@ -95,7 +95,7 @@ struct SettingsView: View {
                 }
                 HStack {
                     if checking || model.updating != nil { ProgressView().controlSize(.small) }
-                    Text(model.updating.map(Self.words) ?? problem ?? (updates.map { $0.available ? "" : "Fleet is up to date" } ?? "")).font(.quiet).foregroundStyle(problem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Ink.red)).lineLimit(2)
+                    Text(model.updating.map(Self.words) ?? problem ?? (updates.map { $0.available ? "" : "Fleet is up to date" } ?? "")).font(.quiet).foregroundStyle(problem == nil ? AnyShapeStyle(Ink.text2) : AnyShapeStyle(Ink.red)).lineLimit(2)
                     Spacer()
                     if updates?.available == true && updates?.canApply == true { Button("Update Fleet") { model.updateFleet() }.buttonStyle(.strong).disabled(model.updating != nil) }
                     Button("Check now") { Task { await check(true) } }.disabled(checking || model.updating != nil || model.client == nil)

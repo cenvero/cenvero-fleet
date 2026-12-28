@@ -135,10 +135,10 @@ struct FilesPage: View {
                         Divider()
                         ForEach(model.servers.filter { $0.health != .offline }) { server in Button(server.name) { change(right, server.name) } }
                     } label: { Label(browser.server.isEmpty ? "This Mac" : browser.server, systemImage: browser.server.isEmpty ? "laptopcomputer" : "server.rack").font(.sized(14, .semibold)) }.menuStyle(.button).buttonStyle(.plain).fixedSize().help("Show another place on this side")
-                    Image(systemName: "chevron.right").font(.sized(9, .semibold)).foregroundStyle(.tertiary)
-                    Text(browser.title).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").font(.sized(9, .semibold)).foregroundStyle(Ink.text3)
+                    Text(browser.title).foregroundStyle(Ink.text2)
                     Spacer()
-                    if right { Button { model.files.closeRight() } label: { Image(systemName: "xmark").font(.sized(10, .bold)).frame(width: 24, height: 24).contentShape(Rectangle()) }.buttonStyle(.plain).foregroundStyle(.secondary).help("Close this side") }
+                    if right { Button { model.files.closeRight() } label: { Image(systemName: "xmark").font(.sized(10, .bold)).frame(width: 24, height: 24).contentShape(Rectangle()) }.buttonStyle(.plain).foregroundStyle(Ink.text2).help("Close this side") }
                 }
                 .font(.sized(13)).lineLimit(1).padding(.horizontal, 14).frame(height: 40 * Metrics.zoom).background(model.files.right != nil && model.files.isRight == right ? Ink.picked : Ink.hover)
             }
@@ -178,7 +178,7 @@ private struct Places: View {
         .task { home = model.client == nil ? "/Users/you" : try? await model.client?.places().local.initialRoot }
     }
 
-    private func title(_ text: String) -> some View { Text(text).font(.sized(11, .semibold)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.top, 14).padding(.bottom, 4).accessibilityAddTraits(.isHeader) }
+    private func title(_ text: String) -> some View { Text(text).font(.sized(11, .semibold)).foregroundStyle(Ink.text2).padding(.horizontal, 8).padding(.top, 14).padding(.bottom, 4).accessibilityAddTraits(.isHeader) }
     private func go(_ server: String, _ path: String? = nil) {
         model.files.go(server, path)
         if let browser = model.files.active { Task { await browser.start(model.client) } }
@@ -202,7 +202,7 @@ private struct Places: View {
                     Image(systemName: symbol).font(.sized(13)).foregroundStyle(picked ? Ink.text : Ink.text2).frame(width: 20)
                     Text(title)
                     Spacer(minLength: 0)
-                    if count > 0 { Text("\(count)").foregroundStyle(.secondary).monospacedDigit() }
+                    if count > 0 { Text("\(count)").foregroundStyle(Ink.text2).monospacedDigit() }
                 }
                 .font(.sized(13)).lineLimit(1).padding(.horizontal, 8).frame(height: 28 * Metrics.zoom)
                 .background(dropping ? Color.accentColor.opacity(0.35) : picked ? Ink.picked : over ? Ink.hover : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous)).contentShape(Rectangle())

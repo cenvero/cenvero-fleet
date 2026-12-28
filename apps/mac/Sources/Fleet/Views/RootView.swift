@@ -262,7 +262,7 @@ private struct Sidebar: View {
                 place(.servers, "server.rack", "Servers", servers)
                 if inServers {
                     ForEach(model.grouped, id: \.name) { group in page(.group(group.name), group.name, "\(group.servers.count)").contextMenu { GroupActions(name: group.name) } }
-                    Button { model.newGroup() } label: { HStack(spacing: 6) { Image(systemName: "plus").font(.sized(11, .medium)); Text("New Group") }.font(.sized(13)).foregroundStyle(.secondary).padding(.leading, 32).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(.plain)
+                    Button { model.newGroup() } label: { HStack(spacing: 6) { Image(systemName: "plus").font(.sized(11, .medium)); Text("New Group") }.font(.sized(13)).foregroundStyle(Ink.text2).padding(.leading, 32).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(.plain)
                 }
                 ForEach(Room.allCases, id: \.self) { room in
                     place(.room(room), room.symbol, room.title, room.inside, model.asking(in: room))
@@ -271,23 +271,24 @@ private struct Sidebar: View {
                 place(.activity, "waveform.path.ecg", "Activity", "What happened, and when")
             }
             .listStyle(.sidebar).scrollContentBackground(.hidden).moves(.slide, model.room).moves(.slide, inServers)
-            SettingsLink { Label("Settings", systemImage: "gearshape").font(.sized(13.5)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }
+            SettingsLink { Label("Settings", systemImage: "gearshape").font(.sized(13.5)).foregroundStyle(Ink.text2).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }
                 .buttonStyle(.plain).padding(.horizontal, 24).frame(height: 40 * Metrics.zoom)
         }
+        .background { Ink.side.ignoresSafeArea() }
     }
 
     private func place(_ stop: Stop, _ symbol: String, _ title: String, _ inside: String, _ count: Int = 0) -> some View {
         HStack(spacing: 11) {
             Image(systemName: symbol).font(.sized(15)).frame(width: 21).foregroundStyle(Ink.text2)
-            VStack(alignment: .leading, spacing: 1) { Text(title).font(.sized(14, .medium)); Text(inside).font(.sized(11.5)).foregroundStyle(.secondary) }
+            VStack(alignment: .leading, spacing: 1) { Text(title).font(.sized(14, .medium)); Text(inside).font(.sized(11.5)).foregroundStyle(Ink.text2) }
             Spacer(minLength: 2)
-            if count > 0 { Text("\(count)").font(.sized(11, .semibold)).monospacedDigit().foregroundStyle(.white).padding(.horizontal, 6).frame(minWidth: 18, minHeight: 18).background(Color.orange, in: Capsule()) }
+            if count > 0 { Text("\(count)").font(.sized(11, .semibold)).monospacedDigit().foregroundStyle(Ink.onStrong).padding(.horizontal, 6).frame(minWidth: 18, minHeight: 18).background(Ink.amber, in: Capsule()) }
         }
-        .lineLimit(1).padding(.vertical, 5).onSelection().tag(stop).accessibilityElement(children: .combine)
+        .lineLimit(1).padding(.vertical, 5).tag(stop).accessibilityElement(children: .combine)
     }
     private func page(_ stop: Stop, _ title: String, _ state: String) -> some View {
-        HStack { Text(title).font(.sized(13)); Spacer(minLength: 2); Text(state).font(.sized(12)).monospacedDigit().foregroundStyle(state == "•" ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary)) }
-            .lineLimit(1).padding(.leading, 32).padding(.vertical, 1).onSelection().tag(stop)
+        HStack { Text(title).font(.sized(13)); Spacer(minLength: 2); Text(state).font(.sized(12)).monospacedDigit().foregroundStyle(state == "•" ? AnyShapeStyle(Ink.amber) : AnyShapeStyle(Ink.text2)) }
+            .lineLimit(1).padding(.leading, 32).padding(.vertical, 1).tag(stop)
     }
 
     private var servers: String {

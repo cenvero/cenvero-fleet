@@ -26,20 +26,25 @@ enum Ink {
     static let ground = Color.adaptive(light: 0xFFFFFF, dark: 0x1C1C1D)
     static let raised = Color.adaptive(light: 0xFFFFFF, dark: 0x262628)
     static let text = Color.adaptive(light: 0x1B1B1D, dark: 0xEDEDEF)
-    static let text2 = Color.adaptive(light: 0x5B5B61, dark: 0xA6A6AB)
-    static let text3 = Color.adaptive(light: 0x737379, dark: 0x85858B)
+    // Every one of these can be read (4.5 to 1 or better) on every ground below, also on
+    // what is picked: the picture run measures it (Snapshots.tryColours).
+    static let text2 = Color.adaptive(light: 0x505056, dark: 0xC4C4CA)
+    static let text3 = Color.adaptive(light: 0x5F5F65, dark: 0xB4B4BA)
+    /// The side bar has a ground of its own, so that no picture on the desktop shines through.
+    static let side = Color.adaptive(light: 0xF2F2F4, dark: 0x161617)
     /// Hairlines, and the edge of what can be pressed or typed into.
     static let line = Color.adaptive(light: 0x000000, dark: 0xFFFFFF, veil: (0.085, 0.075))
     static let edge = Color.adaptive(light: 0x000000, dark: 0xFFFFFF, veil: (0.17, 0.14))
     /// Behind what is picked, what the pointer is on, and what one types into.
-    static let picked = Color.adaptive(light: 0x000000, dark: 0xFFFFFF, veil: (0.06, 0.085))
+    static let picked = Color.adaptive(light: 0x000000, dark: 0xFFFFFF, veil: (0.075, 0.10))
     static let hover = Color.adaptive(light: 0x000000, dark: 0xFFFFFF, veil: (0.025, 0.04))
     /// The empty part of a gauge.
     static let track = Color.adaptive(light: 0x000000, dark: 0xFFFFFF, veil: (0.12, 0.13))
-    static let red = Color.adaptive(light: 0xC0332A, dark: 0xF27067)
-    static let amber = Color.adaptive(light: 0x8F5A00, dark: 0xE0A33F)
+    static let red = Color.adaptive(light: 0xB02A22, dark: 0xFF9F97)
+    static let amber = Color.adaptive(light: 0x7D4E00, dark: 0xE5AC4C)
     /// The one button that matters.
     static let strong = Color.adaptive(light: 0x1B1B1D, dark: 0xEDEDEF)
+    /// What stands on it, and on a mark filled with amber or red.
     static let onStrong = Color.adaptive(light: 0xFFFFFF, dark: 0x1C1C1D)
     static let terminal = Color(hex: 0x121213)
     /// From idle to flat out.
@@ -212,6 +217,17 @@ struct Spark: View {
     }
 }
 
+/// The one button that matters: in the shape of the system's, but black on white or
+/// white on black, so that it stands out and can be read in every state.
+private struct Main: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    var large: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.foregroundStyle(Ink.onStrong).padding(.horizontal, large ? 20 : 14).frame(minHeight: (large ? 36 : 28) * Metrics.zoom)
+            .background(Ink.strong.opacity(configuration.isPressed ? 0.75 : 1), in: Capsule()).contentShape(Capsule()).opacity(enabled ? 1 : 0.35)
+    }
+}
+
 /// The buttons: one that matters, ordinary ones, and quiet ones in rows.
 struct Press: PrimitiveButtonStyle {
     enum Kind { case strong, normal, quiet }
@@ -230,8 +246,8 @@ struct Press: PrimitiveButtonStyle {
             // A large one is for the one thing to do on an otherwise empty page.
             let large = size == .large, button = Button(configuration).font(.sized(large ? 15 : 13.5, large ? .semibold : .regular)).lineLimit(1).fixedSize()
             switch kind {
-            case .strong: button.buttonStyle(.borderedProminent).controlSize(large ? .extraLarge : .large)
-            case .normal: button.buttonStyle(.bordered).foregroundStyle(danger ? Ink.red : Ink.text).controlSize(large ? .extraLarge : .large)
+            case .strong: Button(configuration).font(.sized(large ? 15 : 13.5, .semibold)).lineLimit(1).fixedSize().buttonStyle(Main(large: large))
+            case .normal: button.buttonStyle(.bordered).tint(danger ? Ink.red : Ink.text).foregroundStyle(danger ? Ink.red : Ink.text).controlSize(large ? .extraLarge : .large)
             // It has no edge, so it keeps its distance from what stands beside it.
             case .quiet: button.buttonStyle(.borderless).foregroundStyle(danger ? Ink.red : Ink.text2).controlSize(large ? .extraLarge : .large).padding(.horizontal, 7)
             }
@@ -276,7 +292,7 @@ struct Switcher<Value: Hashable>: View {
 
 extension View {
     /// A menu that looks like the buttons beside it.
-    func menuButton() -> some View { menuStyle(.button).buttonStyle(.bordered).menuIndicator(.visible).controlSize(.large).font(.sized(13.5)).foregroundStyle(Ink.text).fixedSize() }
+    func menuButton() -> some View { menuStyle(.button).buttonStyle(.bordered).tint(Ink.text).menuIndicator(.visible).controlSize(.large).font(.sized(13.5)).foregroundStyle(Ink.text).fixedSize() }
 }
 
 /// A field to narrow down a list.

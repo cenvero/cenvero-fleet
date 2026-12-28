@@ -178,14 +178,16 @@ private struct FillingColumn: NSViewRepresentable {
             tries += 1
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.fitSoon() }
         }
-        /// The table in front of this view, not the one of the page beside it.
+        /// The table in front of this view: not that of the page beside it, nor that of the page that waits below.
         private var table: NSTableView? {
-            let here = convert(bounds, to: nil)
-            func find(_ view: NSView) -> NSTableView? {
-                if let table = view as? NSTableView, table.tableColumns.contains(where: { $0.title == title }), let scroll = table.enclosingScrollView, scroll.convert(scroll.bounds, to: nil).insetBy(dx: -4, dy: -4).contains(CGPoint(x: here.midX, y: here.midY)) { return table }
-                return view.subviews.lazy.compactMap(find).first
+            let here = convert(bounds, to: nil), middle = CGPoint(x: here.midX, y: here.midY)
+            func all(_ view: NSView) -> [NSTableView] {
+                if let table = view as? NSTableView { return table.tableColumns.contains { $0.title == title } && table.enclosingScrollView.map { $0.convert($0.bounds, to: nil).insetBy(dx: -4, dy: -4).contains(middle) } == true ? [table] : [] }
+                return view.subviews.flatMap(all)
             }
-            return window?.contentView.flatMap(find)
+            var around = superview
+            while let view = around { if let table = all(view).last { return table }; around = view.superview }
+            return nil
         }
     }
 }
@@ -231,12 +233,19 @@ struct Columns<Content: View>: View {
     }
 }
 
-/// On the strong colour of a selection everything is white, as in every list of the system.
-private struct OnSelection: ViewModifier {
-    @Environment(\.backgroundProminence) private var prominence
-    func body(content: Content) -> some View { content.brightness(prominence == .increased ? 1 : 0) }
+/// What is picked keeps the soft form that the system has for it. As soon as a list has
+/// the keys of the keyboard the system fills the row with a strong colour, and expects
+/// every text in it to turn white; ours have colours of their own, and signs.
+enum SoftSelection {
+    static func everywhere() {
+        let name = #selector(setter: NSTableRowView.isEmphasized)
+        guard let method = class_getInstanceMethod(NSTableRowView.self, name) else { return }
+        typealias Set = @convention(c) (AnyObject, Selector, Bool) -> Void
+        let before = unsafeBitCast(method_getImplementation(method), to: Set.self)
+        let after: @convention(block) (AnyObject, Bool) -> Void = { row, _ in before(row, name, false) }
+        method_setImplementation(method, imp_implementationWithBlock(after))
+    }
 }
-extension View { func onSelection() -> some View { modifier(OnSelection()) } }
 
 /// A list of the system: with its selection, its keys and its behaviour.
 struct Rows<Item: Identifiable, Header: View, Cells: View>: View {
@@ -272,7 +281,7 @@ struct Rows<Item: Identifiable, Header: View, Cells: View>: View {
     }
 
     private func row(_ item: Item) -> some View {
-        HStack(spacing: 0) { cells(item) }.font(.reading).lineLimit(1).frame(maxWidth: .infinity, minHeight: Metrics.row - 8, alignment: .leading).contentShape(Rectangle()).onSelection()
+        HStack(spacing: 0) { cells(item) }.font(.reading).lineLimit(1).frame(maxWidth: .infinity, minHeight: Metrics.row - 8, alignment: .leading).contentShape(Rectangle())
             .listRowInsets(EdgeInsets(top: 0, leading: Metrics.edge - 10, bottom: 0, trailing: Metrics.edge - 10)).tag(item.id)
     }
 }

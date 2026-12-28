@@ -90,9 +90,9 @@ struct FilePane: View {
             }
             .width(min: 130, ideal: max(150, width - (width > 420 ? 190 : 0) - (width > 660 ? 160 : 0) - 130))
             // In little room first the kind is left out, then the date.
-            if width > 420 { TableColumn("Date Modified", value: \.moment) { Text(FileIcons.words($0.modified)).foregroundStyle(.secondary) }.width(min: 90, ideal: width > 520 ? 170 : 130) }
-            TableColumn("Size", value: \.size) { Text($0.isFolder ? "--" : $0.size.size).foregroundStyle(.secondary).monospacedDigit() }.width(min: 60, ideal: 84).alignment(.trailing)
-            if width > 660 { TableColumn("Kind", value: \.kind) { Text($0.kind).foregroundStyle(.secondary) }.width(min: 70, ideal: 140) }
+            if width > 420 { TableColumn("Date Modified", value: \.moment) { Text(FileIcons.words($0.modified)).foregroundStyle(Ink.text2) }.width(min: 90, ideal: width > 520 ? 170 : 130) }
+            TableColumn("Size", value: \.size) { Text($0.isFolder ? "--" : $0.size.size).foregroundStyle(Ink.text2).monospacedDigit() }.width(min: 60, ideal: 84).alignment(.trailing)
+            if width > 660 { TableColumn("Kind", value: \.kind) { Text($0.kind).foregroundStyle(Ink.text2) }.width(min: 70, ideal: 140) }
         } rows: {
             ForEach(browser.shown) { entry in
                 if entry.isFolder { TableRow(entry).itemProvider { model.provider([entry], from: browser.server) }.dropDestination(for: Dropped.self) { items in take(items.flatMap(\.things), into: entry.path) } } else { TableRow(entry).itemProvider { model.provider([entry], from: browser.server) } }
@@ -292,21 +292,21 @@ private struct PathBar: View {
         HStack(spacing: 5) {
             step(browser.server.isEmpty ? "This Mac" : browser.server, Image(systemName: browser.server.isEmpty ? "laptopcomputer" : "server.rack"), browser.top)
             ForEach(browser.parts, id: \.path) { part in
-                Image(systemName: "chevron.right").font(.sized(8, .semibold)).foregroundStyle(.tertiary)
+                Image(systemName: "chevron.right").font(.sized(8, .semibold)).foregroundStyle(Ink.text3)
                 step(part.name, nil, part.path)
             }
             if let one = browser.chosen.first, browser.chosen.count == 1, !one.isFolder {
-                Image(systemName: "chevron.right").font(.sized(8, .semibold)).foregroundStyle(.tertiary)
+                Image(systemName: "chevron.right").font(.sized(8, .semibold)).foregroundStyle(Ink.text3)
                 Image(nsImage: FileIcons.icon(one)).resizable().scaledToFit().frame(width: 14, height: 14); Text(one.name)
             }
             Spacer(minLength: 16)
             if let moving = model.moving.first(where: { $0.to == browser.server || $0.way.hasPrefix(browser.server) }) {
                 Text(moving.title); ProgressView(value: moving.progress).frame(width: 90).controlSize(.small)
-                Button { model.stop(moving) } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary).help("Stop").accessibilityLabel("Stop copying")
+                Button { model.stop(moving) } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(Ink.text2).help("Stop").accessibilityLabel("Stop copying")
             } else if busy || browser.loading { ProgressView().controlSize(.mini) }
             Text(summary).monospacedDigit()
         }
-        .font(.sized(11.5)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).padding(.horizontal, 12).frame(height: 28 * Metrics.zoom).overlay(alignment: .top) { Ink.line.frame(height: 1) }
+        .font(.sized(11.5)).foregroundStyle(Ink.text2).lineLimit(1).truncationMode(.middle).padding(.horizontal, 12).frame(height: 28 * Metrics.zoom).overlay(alignment: .top) { Ink.line.frame(height: 1) }
     }
     private func step(_ name: String, _ image: Image?, _ path: String) -> some View {
         Button { Task { await browser.load(path, model.client) } } label: { HStack(spacing: 4) { if let image { image.font(.sized(11)) } else { Image(nsImage: FileIcons.folder).resizable().scaledToFit().frame(width: 14, height: 14) }; Text(name) } }.buttonStyle(.plain).help(path)
@@ -365,7 +365,7 @@ private struct IconGrid<Commands: View>: View {
             Group {
                 if browser.renaming == entry.name { NameField(model: model, browser: browser, entry: entry) } else {
                     Text(entry.name).lineLimit(2).multilineTextAlignment(.center).truncationMode(.middle).padding(.horizontal, 5).padding(.vertical, 1)
-                        .foregroundStyle(picked ? Color.white : Ink.text).background(picked ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .foregroundStyle(picked ? Ink.onStrong : Ink.text).background(picked ? Ink.strong : .clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
             }
             .font(.sized(12.5))
@@ -444,7 +444,7 @@ private struct ColumnView<Commands: View>: View {
                     Image(nsImage: FileIcons.icon(entry)).resizable().scaledToFit().frame(width: 18, height: 18)
                     if here { NameField(model: model, browser: browser, entry: entry) } else { Text(entry.name).truncationMode(.middle) }
                     Spacer(minLength: 0)
-                    if entry.isFolder { Image(systemName: "chevron.right").font(.sized(9, .semibold)).foregroundStyle(.tertiary) }
+                    if entry.isFolder { Image(systemName: "chevron.right").font(.sized(9, .semibold)).foregroundStyle(Ink.text3) }
                 }
                 .tag(entry.name).listRowSeparator(.hidden).itemProvider { model.provider([entry], from: browser.server) }
             }
@@ -457,8 +457,8 @@ private struct ColumnView<Commands: View>: View {
         ScrollView {
             VStack(spacing: 14) {
                 Image(nsImage: FileIcons.icon(entry)).resizable().scaledToFit().frame(width: 128, height: 128)
-                VStack(spacing: 3) { Text(entry.name).font(.sized(14, .semibold)).multilineTextAlignment(.center); Text("\(entry.kind) – \(entry.size.size)").foregroundStyle(.secondary) }
-                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 6) { GridRow { Text("Modified").foregroundStyle(.secondary); Text(FileIcons.words(entry.modified)) } }
+                VStack(spacing: 3) { Text(entry.name).font(.sized(14, .semibold)).multilineTextAlignment(.center); Text("\(entry.kind) – \(entry.size.size)").foregroundStyle(Ink.text2) }
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 6) { GridRow { Text("Modified").foregroundStyle(Ink.text2); Text(FileIcons.words(entry.modified)) } }
                 Button("Open") { open(entry) }.controlSize(.large)
             }
             .font(.sized(12)).padding(20).frame(maxWidth: .infinity)
@@ -482,7 +482,7 @@ private struct FileInfo: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
                 Image(nsImage: FileIcons.icon(entry)).resizable().scaledToFit().frame(width: 56, height: 56)
-                VStack(alignment: .leading, spacing: 2) { Text(entry.name).font(.sized(15, .semibold)).textSelection(.enabled); Text(entry.kind).foregroundStyle(.secondary) }
+                VStack(alignment: .leading, spacing: 2) { Text(entry.name).font(.sized(15, .semibold)).textSelection(.enabled); Text(entry.kind).foregroundStyle(Ink.text2) }
             }
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 7) {
                 if !entry.isFolder { row("Size", "\(entry.size.size) (\(entry.size.formatted()) bytes)") }
@@ -493,7 +493,7 @@ private struct FileInfo: View {
                 Divider()
                 Text("Who may do what").fontWeight(.semibold)
                 Grid(alignment: .leading, horizontalSpacing: 26, verticalSpacing: 8) {
-                    GridRow { Text(""); Text("Read"); Text("Write"); Text(entry.isFolder ? "Enter" : "Run") }.foregroundStyle(.secondary)
+                    GridRow { Text(""); Text("Read"); Text("Write"); Text(entry.isFolder ? "Enter" : "Run") }.foregroundStyle(Ink.text2)
                     who("Its owner", 6); who("Its group", 3); who("Everybody", 0)
                 }
                 if mode & 0o002 != 0 { Text("Everybody on the server can change it").foregroundStyle(Ink.amber) }
@@ -502,7 +502,7 @@ private struct FileInfo: View {
         }
         .font(.sized(13)).padding(22).frame(width: 440 * Metrics.zoom)
     }
-    private func row(_ name: String, _ value: String) -> some View { GridRow { Text(name).foregroundStyle(.secondary); Text(value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) } }
+    private func row(_ name: String, _ value: String) -> some View { GridRow { Text(name).foregroundStyle(Ink.text2); Text(value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) } }
     private func who(_ name: String, _ shift: Int) -> some View {
         GridRow { Text(name); ForEach([4, 2, 1], id: \.self) { bit in Toggle("", isOn: Binding(get: { mode & (bit << shift) != 0 }, set: { mode = $0 ? mode | (bit << shift) : mode & ~(bit << shift) })).labelsHidden().toggleStyle(.checkbox).accessibilityLabel("\(name) may \(bit == 4 ? "read" : bit == 2 ? "write" : entry.isFolder ? "enter" : "run")") } }
     }

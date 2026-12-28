@@ -28,9 +28,9 @@ struct NoticeSettings: View {
                         Text(target.events.compactMap { id in notices?.events.first { $0.id == id }?.title }.joined(separator: ", "))
                     }
                 }
-                if notices?.targets.isEmpty != false { Text("Nobody yet").foregroundStyle(.secondary) }
+                if notices?.targets.isEmpty != false { Text("Nobody yet").foregroundStyle(Ink.text2) }
                 Button("Add a place") { editing = Edit(target: nil) }.disabled(model.client == nil && !model.isDemo)
-            } header: { Text("Also tell") } footer: { Text("A chat channel or your own program gets a message, also while this app is closed. Notifications on this Mac are under General").foregroundStyle(.secondary) }
+            } header: { Text("Also tell") } footer: { Text("A chat channel or your own program gets a message, also while this app is closed. Notifications on this Mac are under General").foregroundStyle(Ink.text2) }
         }
         .sheet(item: $editing) { NoticeEditor(target: $0.target, events: notices?.events ?? []).environment(model) }
     }
@@ -112,7 +112,7 @@ struct LimitSettings: View {
                     row("Processor", "Short peaks do not count", limits.cpu)
                     row("Memory", "Close to full makes a server slow", limits.memory)
                     row("Disk", "A full disk stops programs", limits.disk)
-                } header: { Text("Fleet warns from") } footer: { Text("The first number turns a server yellow, the second one red").foregroundStyle(.secondary) }
+                } header: { Text("Fleet warns from") } footer: { Text("The first number turns a server yellow, the second one red").foregroundStyle(Ink.text2) }
                 Section {
                     Explained("Say it again", "While the same problem goes on") {
                         Picker("Say it again", selection: limits.repeatHours) {
@@ -173,12 +173,12 @@ struct BackupSettings: View {
                     }
                     Explained("Where", plan?.folder ?? "In Fleet’s own folder") { Button("Choose") { picking = true } }
                     if let error = plan?.error { Text(error).foregroundStyle(Ink.red) }
-                } header: { Text("Backups of Fleet") } footer: { Text("Whoever has such a file can sign in to your servers. Keep it as safe as a key").foregroundStyle(.secondary) }
+                } header: { Text("Backups of Fleet") } footer: { Text("Whoever has such a file can sign in to your servers. Keep it as safe as a key").foregroundStyle(Ink.text2) }
                 Section {
                     ForEach(backups.backups) { file in
                         LabeledContent {
                             HStack(spacing: 6) {
-                                Text(file.bytes.size).foregroundStyle(.secondary)
+                                Text(file.bytes.size).foregroundStyle(Ink.text2)
                                 Menu {
                                     Button("What is in it") { look(file) }
                                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: file.file)]) }
@@ -196,8 +196,8 @@ struct BackupSettings: View {
                         Spacer()
                         Button(backups.making == true || request.busy ? "Making one" : "Back up now") { request.send(model) { client, _ in try await client.makeBackup(); try await model.features.refresh(["backups"]) } }.buttonStyle(.strong).disabled(model.client == nil || backups.making == true || request.busy)
                     }
-                } header: { Text("What there is") } footer: { Text("To restore one, quit this app. Then run \(Text("fleet stop").font(.code(12))) and \(Text("fleet config restore").font(.code(12))) with the file in a terminal").foregroundStyle(.secondary) }
-            } else { Text("This Fleet cannot tell about its backups yet").foregroundStyle(.secondary) }
+                } header: { Text("What there is") } footer: { Text("To restore one, quit this app. Then run \(Text("fleet stop").font(.code(12))) and \(Text("fleet config restore").font(.code(12))) with the file in a terminal").foregroundStyle(Ink.text2) }
+            } else { Text("This Fleet cannot tell about its backups yet").foregroundStyle(Ink.text2) }
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { if case .success(let folder) = $0 { change(folder: folder.path(percentEncoded: false), model.features.backups?.schedule) } }
         .alert("Delete this backup?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { file in
@@ -230,9 +230,9 @@ struct HelperSettings: View {
         Form {
             Section {
                 ForEach(here) { row($0) }
-                if here.isEmpty { Text("None of the programs Fleet knows was found on this Mac").foregroundStyle(.secondary) }
+                if here.isEmpty { Text("None of the programs Fleet knows was found on this Mac").foregroundStyle(Ink.text2) }
                 if request.speaks { WorkStatus(request: request) }
-            } header: { Text("On this Mac") } footer: { Text("They get instructions for Fleet and then use it like you do on the command line, within the same rules. To limit one, give it an access of its own under Security").foregroundStyle(.secondary) }
+            } header: { Text("On this Mac") } footer: { Text("They get instructions for Fleet and then use it like you do on the command line, within the same rules. To limit one, give it an access of its own under Security").foregroundStyle(Ink.text2) }
             if !others.isEmpty { Section("Not found here") { ForEach(others) { row($0) } } }
         }
     }

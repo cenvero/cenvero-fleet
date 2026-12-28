@@ -8,7 +8,7 @@ struct FleetApp: App {
     @NSApplicationDelegateAdaptor(Quitting.self) private var quitting
     @State private var model = AppModel()
     @AppStorage("menuBar") private var menuBar = true
-    init() { quietScrollBars() }
+    init() { quietScrollBars(); SoftSelection.everywhere() }
 
     var body: some Scene {
         Window("Fleet", id: "main") {
@@ -16,6 +16,8 @@ struct FleetApp: App {
                 .sheet(isPresented: Binding(get: { model.guardedServer != nil }, set: { if !$0 { model.guardedServer = nil } })) {
                     if let server = model.guardedServer { NewGuardedChange(server: server).environment(model) }
                 }
+                // Ours, whatever accent somebody has chosen for the Mac: colour means that something needs you.
+                .tint(Ink.text2)
                 .environment(model).id(model.zoom)
                 .frame(minWidth: 560, minHeight: 440)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in model.look(false) }

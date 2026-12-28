@@ -134,6 +134,9 @@ enum Snapshots {
         // everything is drawn in its inactive look.
         NSApp.setActivationPolicy(quiet ? .accessory : .regular)
         allowTallWindows()
+        #if PICTURES
+        if quiet { Pretend.front() }
+        #endif
         try? await Task.sleep(for: .seconds(2))
         if !quiet { NSApp.activate(ignoringOtherApps: true) }
         guard let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { return print("no window") }
@@ -142,7 +145,7 @@ enum Snapshots {
         saveIcon("\(folder)/0-icon.png")
         #endif
         model.features.show(DemoFeatures(), withGuards: false)
-        if !quiet || ProcessInfo.processInfo.environment["FLEET_TRY"] != nil { await tryWindow(model, window); await tryFloating(model, folder); await tryFiles(model, window) }
+        if !quiet || ProcessInfo.processInfo.environment["FLEET_TRY"] != nil { tryColours(); await trySelection(model, window); await tryWindow(model, window); await tryFloating(model, folder); await tryFiles(model, window) }
         let wanted = ProcessInfo.processInfo.environment["FLEET_SCENES"]?.split(separator: ",").map(String.init)
         for scene in scenes {
             if quiet, let wanted, !wanted.contains(scene.name) { scene.prepare(model); continue }
@@ -160,6 +163,7 @@ enum Snapshots {
             }
             window.makeKeyAndOrderFront(nil)
             try? await Task.sleep(for: .milliseconds(700))
+            if quiet { giveKeys(window) }
             await shoot(window, "\(folder)/\(scene.name).png")
         }
         for dark in [true, false] {
@@ -196,6 +200,90 @@ enum Snapshots {
     }
 
     /// The file manager with the made-up files: what one does with keys and clipboard.
+    /// The list in which something is picked gets the keys, as after a click: that is how people see it.
+    @discardableResult
+    private static func giveKeys(_ window: NSWindow, sideBar: Bool = false) -> NSTableView? {
+        func lists(_ view: NSView) -> [NSTableView] { [view as? NSTableView].compactMap(\.self) + view.subviews.flatMap(lists) }
+        let all = (window.contentView.map(lists) ?? []).filter { !$0.selectedRowIndexes.isEmpty && !$0.isHiddenOrHasHiddenAncestor }
+        let left = all.min { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+        let list = sideBar ? left : all.last { $0 !== left } ?? left
+        if let list { window.makeFirstResponder(list) }
+        return list
+    }
+
+    /// How well one colour can be read on another; 4.5 is what a text needs.
+    private static func contrast(_ a: NSColor, _ b: NSColor) -> Double {
+        func light(_ colour: NSColor) -> Double {
+            let c = colour.usingColorSpace(.sRGB) ?? colour
+            func one(_ v: CGFloat) -> Double { v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+            return 0.2126 * one(c.redComponent) + 0.7152 * one(c.greenComponent) + 0.0722 * one(c.blueComponent)
+        }
+        let (x, y) = (light(a), light(b))
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
+    /// Every colour of a text on every ground there is, light and dark.
+    private static func tryColours() {
+        func over(_ veil: NSColor, _ ground: NSColor) -> NSColor {
+            let (v, g) = (veil.usingColorSpace(.sRGB)!, ground.usingColorSpace(.sRGB)!), a = v.alphaComponent
+            return NSColor(srgbRed: v.redComponent * a + g.redComponent * (1 - a), green: v.greenComponent * a + g.greenComponent * (1 - a), blue: v.blueComponent * a + g.blueComponent * (1 - a), alpha: 1)
+        }
+        var weak: [String] = []
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            NSAppearance(named: name)?.performAsCurrentDrawingAppearance {
+                MainActor.assumeIsolated {
+                func fixed(_ colour: Color) -> NSColor { NSColor(colour).usingColorSpace(.sRGB) ?? .magenta }
+                let texts = [("text", Ink.text), ("text2", Ink.text2), ("text3", Ink.text3), ("red", Ink.red), ("amber", Ink.amber)].map { ($0.0, fixed($0.1)) }
+                let plain = [("ground", Ink.ground), ("raised", Ink.raised), ("side", Ink.side)].map { ($0.0, fixed($0.1)) }, row = [("a picked row", NSColor.unemphasizedSelectedContentBackgroundColor.usingColorSpace(.sRGB) ?? .magenta)]
+                let grounds = plain + row + plain.flatMap { [("picked on " + $0.0, over(fixed(Ink.picked), $0.1)), ("hover on " + $0.0, over(fixed(Ink.hover), $0.1))] }
+                for (ground, under) in grounds { for (text, colour) in texts where contrast(colour, under) < 4.5 { weak.append("\(text) on \(ground), \(name == .aqua ? "light" : "dark"): \((contrast(colour, under) * 10).rounded() / 10)") } }
+                for (mark, colour) in [("strong", Ink.strong), ("amber", Ink.amber), ("red", Ink.red)] where contrast(fixed(Ink.onStrong), fixed(colour)) < 4.5 { weak.append("on \(mark): \((contrast(fixed(Ink.onStrong), fixed(colour)) * 10).rounded() / 10)") }
+                }
+            }
+        }
+        report("colours: every text can be read on every ground", weak.isEmpty, weak.joined(separator: "; "))
+    }
+
+    /// What is picked, in the side bar and in lists, with the keys and without, light and dark: measured in a picture.
+    private static func trySelection(_ model: AppModel, _ window: NSWindow) async {
+        var weak: [String] = [], seen = 0
+        func look(_ what: String, sideBar: Bool = false) async {
+            try? await Task.sleep(for: .milliseconds(350))
+            guard let list = giveKeys(window, sideBar: sideBar) else { return weak.append("\(what): nothing is picked") }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let picture = picture(of: window) else { return weak.append("\(what): no picture") }
+            let scale = CGFloat(picture.pixelsWide) / window.frame.width
+            for row in list.selectedRowIndexes where list.visibleRect.intersects(list.rect(ofRow: row)) {
+                let place = list.convert(list.rect(ofRow: row).intersection(list.visibleRect), to: nil).insetBy(dx: 16, dy: 6)
+                // What is most of it is the ground; what is farthest from that has to be a text.
+                var counts: [Int: Int] = [:], colours: [Int: NSColor] = [:]
+                for y in stride(from: (window.frame.height - place.maxY) * scale, to: (window.frame.height - place.minY) * scale, by: 1) {
+                    for x in stride(from: place.minX * scale, to: min(place.maxX, place.minX + 260) * scale, by: 1) {
+                        guard let c = picture.colorAt(x: Int(x), y: Int(y))?.usingColorSpace(.sRGB) else { continue }
+                        let key = Int(c.redComponent * 31) << 10 | Int(c.greenComponent * 31) << 5 | Int(c.blueComponent * 31)
+                        counts[key, default: 0] += 1; colours[key] = c
+                    }
+                }
+                guard let ground = counts.max(by: { $0.value < $1.value }).flatMap({ colours[$0.key] }) else { continue }
+                seen += 1
+                let best = counts.filter { $0.value > 6 }.compactMap { colours[$0.key] }.map { contrast($0, ground) }.max() ?? 0
+                if best < 4.5 { weak.append("\(what), row \(row): \((best * 10).rounded() / 10)") }
+            }
+        }
+        for dark in [false, true] {
+            NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            try? await Task.sleep(for: .milliseconds(700))
+            let light = dark ? "dark" : "light"
+            model.show(.home); await look("side bar, \(light)", sideBar: true)
+            model.show(.servers); model.marked = ["db-01", "web-01"]; await look("servers, \(light)"); await look("side bar at the servers, \(light)", sideBar: true); model.marked = []
+            model.show(.updates); await look("side bar at the updates, \(light)", sideBar: true)
+            model.show(.approvals); await look("approvals, \(light)")
+            model.open("web-01", .changes); await look("changed files, \(light)")
+            model.files.go("web-01"); model.show(.files); try? await Task.sleep(for: .milliseconds(400)); model.files.active?.selection = ["app.js", "img"]; await look("files, \(light)"); model.files.active?.selection = []
+        }
+        report("colours: what is picked can be read, also with the keys in the list (\(seen) rows)", weak.isEmpty && seen >= 10, weak.joined(separator: "; "))
+    }
+
     /// What went wrong in the checks; the run fails with it.
     nonisolated(unsafe) private static var failures = 0
     nonisolated private static func report(_ what: String, _ good: Bool, _ more: String = "") {
@@ -461,6 +549,14 @@ enum Snapshots {
     /// drawn by the app itself, which needs no permission.
     static let quiet = ProcessInfo.processInfo.environment["FLEET_QUIET"] != nil
 
+    /// The window as the window system shows it.
+    private static func picture(of window: NSWindow) -> NSBitmapImageRep? {
+        typealias Take = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"),
+              let image = unsafeBitCast(symbol, to: Take.self)(.null, 8, UInt32(window.windowNumber), 1 | 8)?.takeRetainedValue() else { return nil }
+        return NSBitmapImageRep(cgImage: image)
+    }
+
     static func shoot(_ window: NSWindow, _ file: String) async {
         try? await Task.sleep(for: .milliseconds(900)) // until what changed is drawn
         if quiet {
@@ -512,3 +608,21 @@ enum Snapshots {
 extension NSWindow {
     @objc fileprivate func fleetUnconstrainedFrame(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
 }
+
+#if PICTURES
+import ObjectiveC
+
+/// Only in a build for pictures, never in one for others: the window says that it is
+/// in front although it is out of sight. Otherwise everything is drawn as in the background.
+enum Pretend {
+    static func front() {
+        func yes(_ type: AnyClass, _ names: String...) {
+            for name in names { if let method = class_getInstanceMethod(type, NSSelectorFromString(name)) { let block: @convention(block) (AnyObject) -> Bool = { _ in true }; method_setImplementation(method, imp_implementationWithBlock(block)) } }
+        }
+        yes(NSWindow.self, "isKeyWindow", "isMainWindow", "hasKeyAppearance", "_hasKeyAppearance", "hasMainAppearance", "_hasMainAppearance", "_hasActiveAppearance", "_hasActiveControls")
+        yes(NSApplication.self, "isActive")
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        for window in NSApp.windows { for name in [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification] { NotificationCenter.default.post(name: name, object: window) } }
+    }
+}
+#endif
