@@ -60,6 +60,6 @@
                 <GroupStyle HeaderContainerStyle="{StaticResource GroupRow}" HeaderTemplate="{StaticResource GroupHead}" />
             </ListView.GroupStyle>
         </ListView>
-        <TextBlock x:Name="Nothing" Grid.Row="1" Margin="20,16" VerticalAlignment="Top" Style="{StaticResource Reading}" Visibility="Collapsed" />
+        <TextBlock x:Name="Nothing" Grid.Row="1" Margin="24,16" VerticalAlignment="Top" Style="{StaticResource Reading}" Visibility="Collapsed" />
     </Grid>
 </UserControl>

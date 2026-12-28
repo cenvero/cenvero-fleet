@@ -238,4 +238,37 @@ public sealed class DomainTests
         Assert.Equal(("Windows", "Programs", "data", "Logs"), (Known.Folder(@"C:\Windows"), Known.Folder(@"C:\Program Files (x86)"), Known.Folder("/data"), Known.Folder("/var/log")));
         Assert.Equal((0.5, null), (Wording.Share("Installing 7 of 14"), Wording.Share("Installing updates")));
     }
+
+    private static Server Of(string name, string group, Health health = Health.Ok) => new(name, group, "Debian 13", "", health, 0.1, 0.2, 0.3, "2 days", []);
+
+    [Fact]
+    public void AServerHasOneThatBelongsBesideIt()
+    {
+        List<Server> all = [Of("db-01", "Production"), Of("web-01", "Production", Health.Offline), Of("web-02", "Production"), Of("web-03", "Production"), Of("stage-01", "Staging"), Of("store-01", "Storage", Health.Offline), Of("store-02", "Storage")];
+        // Of its group, and as much like it as there is; one that does not answer comes last.
+        Assert.Equal("web-03", Pairs.Partner(all, "web-02"));
+        Assert.Equal("web-02", Pairs.Partner(all, "web-01"));
+        Assert.Equal("web-02", Pairs.Partner(all, "db-01"));
+        // Without another one in its group that answers it is any that does.
+        Assert.Equal("store-02", Pairs.Partner(all, "stage-01"));
+        Assert.NotEqual("store-01", Pairs.Partner(all, "store-02"));
+        // The one it was beside last, as long as that is there.
+        Assert.Equal("stage-01", Pairs.Partner(all, "db-01", ["db-01", "stage-01"]));
+        Assert.Equal("db-01", Pairs.Partner(all, "stage-01", ["db-01", "stage-01"]));
+        Assert.Equal("web-02", Pairs.Partner(all, "db-01", ["db-01", "gone"]));
+        Assert.Null(Pairs.Partner([all[0]], "db-01"));
+    }
+
+    [Fact]
+    public void TwoServersAreRemembered()
+    {
+        List<Server> all = [Of("db-01", "Production"), Of("web-01", "Production", Health.Offline), Of("web-02", "Production"), Of("web-03", "Production")];
+        Assert.Equal(("web-03", "web-02"), Pairs.Of(all, ["web-03", "web-02"]));
+        // One of them is gone: the other one stays.
+        Assert.Equal(("web-03", "web-02"), Pairs.Of(all, ["gone", "web-03"]));
+        Assert.Equal(("db-01", "web-02"), Pairs.Of(all, null));
+        Assert.Equal(("web-01", "web-02"), Pairs.Of([all[1], all[2]], ["web-01", "web-01"]));
+        Assert.Null(Pairs.Of([all[0]], null));
+        Assert.Null(Pairs.Of([], ["a", "b"]));
+    }
 }

@@ -7,20 +7,21 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="40" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <Border BorderBrush="{ThemeResource Line}" BorderThickness="0,0,0,1">
-            <!-- The bar rounds its corners, which would cut the line below the first word. -->
-            <SelectorBar x:Name="Parts" Margin="4,0,0,-1" VerticalAlignment="Bottom" Padding="0" SelectionChanged="ChoosePart">
-                <SelectorBarItem Margin="16,0,22,0" IsSelected="True" Style="{StaticResource WordItem}" Text="Summary" />
-                <SelectorBarItem Style="{StaticResource WordItem}" Text="Services" />
-                <SelectorBarItem Style="{StaticResource WordItem}" Text="Files" />
-                <SelectorBarItem Style="{StaticResource WordItem}" Text="Logs" />
-                <SelectorBarItem Style="{StaticResource WordItem}" Text="Network" />
-                <SelectorBarItem Style="{StaticResource WordItem}" Text="Health" />
-                <SelectorBarItem Style="{StaticResource WordItem}" Text="Changed files" />
-            </SelectorBar>
+        <Border x:Name="Top" Padding="12,0,12,0" BorderBrush="{ThemeResource Line}" BorderThickness="0,0,0,1">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto" IsTabStop="False" VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+                <SelectorBar x:Name="Parts" SelectionChanged="ChoosePart">
+                    <SelectorBarItem IsSelected="True" Text="Summary" />
+                    <SelectorBarItem Text="Services" />
+                    <SelectorBarItem Text="Files" />
+                    <SelectorBarItem Text="Logs" />
+                    <SelectorBarItem Text="Network" />
+                    <SelectorBarItem Text="Health" />
+                    <SelectorBarItem Text="Changed files" />
+                </SelectorBar>
+            </ScrollViewer>
         </Border>
         <Grid x:Name="Place" Grid.Row="1" />
     </Grid>

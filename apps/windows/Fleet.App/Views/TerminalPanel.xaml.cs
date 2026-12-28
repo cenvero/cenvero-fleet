@@ -55,14 +55,21 @@ public sealed partial class TerminalPanel : UserControl, Controls.IDrawn
         Send(new() { Type = "theme", Text = Controls.Paint.Theme == ElementTheme.Light ? "light" : "dark" });
     }
 
-    /// <summary>Ends the shell and the browser it is shown in, with its processes.</summary>
-    public void Shut()
+    /// <summary>Ends the shell and the browser it is shown in, with its processes. The answer comes when the server knows it, too.</summary>
+    public Task Shut()
     {
-        if (closed) return;
+        if (closed) return working;
         closed = true;
         session?.Cancel();
         Web.Close();
+        return working;
     }
+
+    private Task working = Task.CompletedTask;
+    /// <summary>For the test: the shell on the server.</summary>
+    internal string? Session => id;
+    /// <summary>Somebody wants another shell on this server, in a window of its own.</summary>
+    public event Action<string>? Floats;
 
     /// <summary>Whether typing goes to the terminal once it is there.</summary>
     public bool TakesFocus { get; set; }
@@ -84,7 +91,8 @@ public sealed partial class TerminalPanel : UserControl, Controls.IDrawn
         try
         {
             await Prepare();
-            await Work();
+            if (closed) return;
+            await (working = Work());
         }
         catch (Exception) when (closed) { /* the page was left */ }
         catch (FleetError refused) when (refused.Code == "blocked") { End(Ruled); }
@@ -163,6 +171,7 @@ public sealed partial class TerminalPanel : UserControl, Controls.IDrawn
                 Clipboard.SetContent(copied);
                 break;
             case "paste": Paste(); break;
+            case "float": Floats?.Invoke(server); break;
             case "bell": Native.MessageBeep(0); break;
             case "link":
                 if (Uri.TryCreate(message.Text, UriKind.Absolute, out var link) && link.Scheme is "http" or "https") _ = Windows.System.Launcher.LaunchUriAsync(link);

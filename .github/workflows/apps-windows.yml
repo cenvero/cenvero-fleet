@@ -14,10 +14,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Everything is built once: the app as it is given to people, and fleet for the live test.
+  # All that takes long comes after it, side by side, and each part goes on when another fails.
   windows:
     name: Windows app
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 15
+    outputs:
+      built: ${{ steps.app.outputs.artifact-id }}
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       DOTNET_NOLOGO: "1"
@@ -34,59 +38,137 @@ jobs:
         with:
           path: .nuget
           key: nuget-${{ runner.os }}-${{ hashFiles('apps/windows/Directory.Packages.props') }}
-      # Everything is built once: the app as it is given to people, and fleet for the live test.
       - name: Build
         run: apps/windows/scripts/build.ps1 -Architecture x64 -Output "$env:RUNNER_TEMP\app" -Tools "$env:RUNNER_TEMP\fleet"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: app
+        with:
+          name: windows-app
+          path: |
+            ${{ runner.temp }}/app
+            ${{ runner.temp }}/fleet
+          compression-level: 1
+          retention-days: 1
       - name: Test
         run: |
           go test -v ./internal/appswap
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet test apps/windows/Fleet.Core.Tests -c Release --logger "console;verbosity=normal"
           exit $LASTEXITCODE
-      # Nothing here can run the app for ARM, but it has to build: in a copy, beside the pictures.
-      - name: Pictures of every screen, and the build for ARM
-        if: ${{ !cancelled() }}
+
+  pictures:
+    name: Pictures (${{ matrix.part }})
+    needs: windows
+    # Also when a test of the first job has failed: then one round shows all faults.
+    if: ${{ !cancelled() && needs.windows.outputs.built }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [scenes-1, scenes-2, scenes-3, scenes-4, use, sizes, large-letters, contrast]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-app
+          path: ${{ runner.temp }}/built
+      - name: Pictures
         run: |
-          git clone -q --local . "$env:RUNNER_TEMP\arm"
-          $arm = Start-ThreadJob {
-            & "$env:RUNNER_TEMP\arm\apps\windows\scripts\build.ps1" -Architecture arm64 -Version 1.2.3-beta.4 -Output "$env:RUNNER_TEMP\app-arm64" 2>&1 | ForEach-Object { "$_" }
-            & "$env:RUNNER_TEMP\arm\apps\windows\scripts\package.ps1" -Folder "$env:RUNNER_TEMP\app-arm64" -Version 1.2.3-beta.4 -Architecture arm64 -Output "$env:RUNNER_TEMP\package" 2>&1 | ForEach-Object { "$_" }
-            & "$env:RUNNER_TEMP\arm\apps\windows\scripts\installer.ps1" -Folder "$env:RUNNER_TEMP\app-arm64" -Version 1.2.3-beta.4 -Architecture arm64 -Output "$env:RUNNER_TEMP\installer-arm64" -Fast 2>&1 | ForEach-Object { "$_" }
-            "ok   the build for ARM"
-          }
-          apps/windows/scripts/pictures.ps1 -App "$env:RUNNER_TEMP\app\FleetApp.exe" -Output "$env:RUNNER_TEMP\screens"
-          $status = $LASTEXITCODE
-          $said = Receive-Job $arm -Wait -AutoRemoveJob -ErrorAction Continue
-          $said
-          if ("$($said | Select-Object -Last 1)" -ne "ok   the build for ARM") { Write-Host "BAD  the build for ARM"; exit 1 }
-          exit $status
-      - name: Against a real fleet
-        if: ${{ !cancelled() }}
-        run: |
-          apps/windows/scripts/live-test.ps1 -App "$env:RUNNER_TEMP\app\FleetApp.exe" -Tools "$env:RUNNER_TEMP\fleet" -Output "$env:RUNNER_TEMP\screens"
+          apps/windows/scripts/pictures.ps1 -App "$env:RUNNER_TEMP\built\app\FleetApp.exe" -Output "$env:RUNNER_TEMP\screens" -Part ${{ matrix.part }}
           exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-screens-${{ matrix.part }}
+          path: ${{ runner.temp }}/screens
+          retention-days: 14
+          if-no-files-found: ignore
+
+  live:
+    name: Against a real fleet (${{ matrix.part }})
+    needs: windows
+    if: ${{ !cancelled() && needs.windows.outputs.built }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [servers, files]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-app
+          path: ${{ runner.temp }}/built
+      - name: Against a real fleet
+        run: |
+          # As large as for the pictures.
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Null } catch { Write-Host "the display keeps its size: $_" }
+          apps/windows/scripts/live-test.ps1 -App "$env:RUNNER_TEMP\built\app\FleetApp.exe" -Tools "$env:RUNNER_TEMP\built\fleet" -Output "$env:RUNNER_TEMP\screens" -Part ${{ matrix.part }}
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-screens-live-${{ matrix.part }}
+          path: ${{ runner.temp }}/screens
+          retention-days: 14
+          if-no-files-found: ignore
+
+  installer:
+    name: Update, signature and installer
+    needs: windows
+    if: ${{ !cancelled() && needs.windows.outputs.built }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      NUGET_PACKAGES: ${{ github.workspace }}\.nuget
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .nuget
+          key: nuget-${{ runner.os }}-${{ hashFiles('apps/windows/Directory.Packages.props') }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-app
+          path: ${{ runner.temp }}/built
       - name: An update takes its place
         if: ${{ !cancelled() }}
         run: |
-          $version = [IO.File]::ReadAllText("$env:RUNNER_TEMP\app\version.txt")
-          apps/windows/scripts/package.ps1 -Folder "$env:RUNNER_TEMP\app" -Version $version -Architecture x64 -Output "$env:RUNNER_TEMP\package"
+          $version = [IO.File]::ReadAllText("$env:RUNNER_TEMP\built\app\version.txt")
+          apps/windows/scripts/package.ps1 -Folder "$env:RUNNER_TEMP\built\app" -Version $version -Architecture x64 -Output "$env:RUNNER_TEMP\package"
           apps/windows/scripts/update-test.ps1 -Archive "$env:RUNNER_TEMP\package\fleet-app_${version}_windows_amd64.zip"
           exit $LASTEXITCODE
       - name: The app needs nothing that a new Windows lacks
         if: ${{ !cancelled() }}
         run: |
-          apps/windows/scripts/prerequisites.ps1 -Folder "$env:RUNNER_TEMP\app"
-          $status = $LASTEXITCODE
-          apps/windows/scripts/prerequisites.ps1 -Folder "$env:RUNNER_TEMP\app-arm64"
-          exit [Math]::Max($status, $LASTEXITCODE)
+          apps/windows/scripts/prerequisites.ps1 -Folder "$env:RUNNER_TEMP\built\app"
+          exit $LASTEXITCODE
       - name: Signing, with a certificate made for the test
         if: ${{ !cancelled() }}
         run: |
-          apps/windows/scripts/signing-test.ps1 -Folder "$env:RUNNER_TEMP\app" -Output "$env:RUNNER_TEMP\installer"
+          apps/windows/scripts/signing-test.ps1 -Folder "$env:RUNNER_TEMP\built\app" -Output "$env:RUNNER_TEMP\installer"
           exit $LASTEXITCODE
       - name: The installer
         if: ${{ !cancelled() }}
         run: |
+          # As large as for the pictures.
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Null } catch { Write-Host "the display keeps its size: $_" }
           apps/windows/scripts/installer-test.ps1 -Setup (Get-Item "$env:RUNNER_TEMP\installer\Fleet-*-setup-x64.exe").FullName -Output "$env:RUNNER_TEMP\screens"
           exit $LASTEXITCODE
       - name: WinGet understands the manifest of the app
@@ -104,9 +186,43 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
         with:
-          name: windows-screens
+          name: windows-screens-installer
           path: ${{ runner.temp }}/screens
           retention-days: 14
+          if-no-files-found: ignore
+
+  # Nothing on the other machines can run the app for ARM, but it has to build. It needs nothing of theirs.
+  arm-build:
+    name: The build for ARM
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      NUGET_PACKAGES: ${{ github.workspace }}\.nuget
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .nuget
+          key: nuget-${{ runner.os }}-${{ hashFiles('apps/windows/Directory.Packages.props') }}
+      - name: Build
+        run: |
+          apps/windows/scripts/build.ps1 -Architecture arm64 -Version 1.2.3-beta.4 -Output "$env:RUNNER_TEMP\app-arm64"
+          apps/windows/scripts/package.ps1 -Folder "$env:RUNNER_TEMP\app-arm64" -Version 1.2.3-beta.4 -Architecture arm64 -Output "$env:RUNNER_TEMP\package"
+          apps/windows/scripts/installer.ps1 -Folder "$env:RUNNER_TEMP\app-arm64" -Version 1.2.3-beta.4 -Architecture arm64 -Output "$env:RUNNER_TEMP\installer-arm64" -Fast
+          if (-not (Test-Path "$env:RUNNER_TEMP\installer-arm64\Fleet-*-setup-arm64.exe")) { Write-Host "BAD  the build for ARM"; exit 1 }
+          Write-Host "ok   the build for ARM"
+      - name: The app needs nothing that a new Windows lacks
+        run: |
+          apps/windows/scripts/prerequisites.ps1 -Folder "$env:RUNNER_TEMP\app-arm64"
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
         with:
@@ -118,8 +234,7 @@ jobs:
   # questions of a new Windows cover the desktop, so nobody can press a button.
   arm:
     name: The installer on ARM
-    needs: windows
-    if: ${{ !cancelled() }}
+    needs: arm-build
     runs-on: windows-11-arm
     timeout-minutes: 15
     steps:

@@ -237,7 +237,7 @@ public sealed partial class Chart : Grid, IDrawn
 
     public Chart()
     {
-        Padding = new Thickness(20, 13, 20, 10);
+        Padding = new Thickness(24, 13, 24, 10);
         foreach (var _ in new int[3]) RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, Height = 24, Children = { name, value, more } };
         (name.VerticalAlignment, value.VerticalAlignment) = (VerticalAlignment.Center, VerticalAlignment.Center);

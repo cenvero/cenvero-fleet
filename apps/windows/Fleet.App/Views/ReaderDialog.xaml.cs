@@ -10,7 +10,7 @@ public sealed partial class ReaderDialog : ContentDialog
 {
     private enum Step { Read, Change, Leave, Replace }
 
-    private readonly FleetClient? client;
+    private readonly IFiles? client;
     private readonly string server = "";
     private readonly FileEntry? entry;
     private Step step;
@@ -19,7 +19,7 @@ public sealed partial class ReaderDialog : ContentDialog
     private TextEdit? edit;
     private string read = "";
 
-    public ReaderDialog(FleetClient client, string server, FileEntry entry)
+    public ReaderDialog(IFiles client, string server, FileEntry entry)
     {
         (this.client, this.server, this.entry) = (client, server, entry);
         InitializeComponent();

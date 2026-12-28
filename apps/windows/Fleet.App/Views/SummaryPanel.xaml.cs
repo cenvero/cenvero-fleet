@@ -12,17 +12,22 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
     private readonly string name;
     private readonly Action<string> openLog;
     private readonly Action openServices, openMore;
-    private string shown = "", said = "";
+    private readonly Action<Part> openPart;
+    private readonly Func<Part, (bool IsThere, int Bad)> stands;
+    private readonly Dictionary<string, Tile> tiles = [];
+    private string shown = "", said = "", offered = "";
 
-    public SummaryPanel(string name, Action<string> openLog, Action openServices, Action openMore)
+    public SummaryPanel(string name, Action<string> openLog, Action<Part> openPart, Func<Part, (bool IsThere, int Bad)> stands, Action openMore, bool isHalf = false)
     {
-        (this.name, this.openLog, this.openServices, this.openMore) = (name, openLog, openServices, openMore);
+        (this.name, this.openLog, this.openPart, this.stands, this.openMore, this.isHalf) = (name, openLog, openPart, stands, openMore, isHalf);
+        openServices = () => openPart(Part.Services);
         InitializeComponent();
         Title.Followed += openServices;
         // In a narrow window the charts stand below each other.
         SizeChanged += (_, args) =>
         {
-            var narrow = args.NewSize.Width < 720;
+            var narrow = args.NewSize.Width < 680;
+            Tighten(args.NewSize.Width < 460);
             foreach (var (i, box) in new[] { First, Second, Third }.Index())
             {
                 Grid.SetColumn(box, narrow ? 0 : i);
@@ -30,6 +35,21 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
                 Grid.SetRow(box, narrow ? i : 0);
             }
         };
+    }
+
+    private readonly bool isHalf;
+    private bool isTight;
+
+    /// <summary>Beside another server or in a small window everything is a little smaller, so that two tiles still fit beside each other.</summary>
+    private void Tighten(bool now)
+    {
+        if (now == isTight) return;
+        isTight = now;
+        How.FontSize = now ? 20 : 28;
+        How.LineHeight = now ? 27 : 36;
+        (Tiles.Least, Tiles.Gap, Tiles.RowGap) = now ? (132, 8, 8) : (188, 12, 12);
+        foreach (var tile in tiles.Values) tile.IsTight = now;
+        Tiles.InvalidateMeasure();
     }
 
     private void ShowServices(object sender, RoutedEventArgs args) => openServices();
@@ -57,6 +77,7 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
         Draw(Memory, server?.Memory, limits.Memory, day?.Memory, server?.Memory is null ? "" : Wording.Course(day?.Memory, server.Memory));
 
         ShowWords(server);
+        ShowTiles(server);
         More.Visibility = main.Preferences.ServerMore ? Visibility.Collapsed : Visibility.Visible;
 
         var all = facts?.Services;
@@ -73,6 +94,33 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
         None.Visibility = See(None.Text.Length > 0);
         Services.Children.Clear();
         foreach (var service in failed) Services.Children.Add(Row(service));
+    }
+
+    /// <summary>Everything one can do here, each with what needs a look.</summary>
+    private void ShowTiles(Server? server)
+    {
+        if (server is null) return;
+        var model = main.Model;
+        (Part Part, string Glyph, string Title)[] parts = [(Part.Services, "\uE9F5", "Services"), (Part.Files, "\uE8B7", "Files"), (Part.Logs, "\uE8E4", "Logs"), (Part.Network, "\uE968", "Network"), (Part.Health, "\uE95E", "Health"), (Part.Changes, "\uE7B3", "Changed files")];
+        var partner = isHalf ? null : Pairs.Partner(model.Servers, name, main.Preferences.Pair);
+        var now = $"{model.HasTerminal(name)} {model.HasTunnels(name)} {partner} {string.Join(' ', parts.Select(p => stands(p.Part).IsThere))}";
+        if (now != offered)
+        {
+            offered = now;
+            tiles.Clear();
+            Tiles.Children.Clear();
+            void Add(string id, string glyph, string title, Action go) => Tiles.Children.Add(tiles[id] = new(glyph, title, "", go, isSmall: true) { IsTight = isTight });
+            if (model.HasTerminal(name)) Add("terminal", "\uE756", "Terminal", () => main.OpenTerminal(name));
+            foreach (var (part, glyph, title) in parts) if (stands(part).IsThere) Add($"{part}", glyph, title, () => openPart(part));
+            if (model.HasTunnels(name)) Add("tunnel", "\uE71B", "Tunnel", () => main.Go("tunnel:" + name));
+            if (partner is not null) Add("beside", "\uF57C", "Side by side", () => main.OpenBoth(name, partner));
+            Add("updates", "\uE896", "Updates", () => main.Go("updates"));
+        }
+        foreach (var (part, _, _) in parts)
+            if (tiles.TryGetValue($"{part}", out var tile)) tile.Say(stands(part).Bad is > 0 and var bad ? part switch { Part.Services => $"{bad} failed", Part.Changes => $"{bad} changed", _ => $"{bad} to look at" } : "", true);
+        if (partner is not null) tiles["beside"].Say($"with {partner}", false);
+        var updates = UpdateRow.Of(server, model.Jobs.Runs).Count;
+        tiles["updates"].Say(updates > 0 ? $"{updates} ready" : "", false);
     }
 
     /// <summary>One sentence for how it is. When something is wrong also why, what helps, and the buttons that do.</summary>
@@ -97,7 +145,7 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
         List<(string Title, Action Do)> steps = [.. (insight?.Steps ?? []).Where(s => s.Title != $"Open {name}").Take(2).Select(step => (step.Title, (Action)(() => main.Act(insight!, step))))];
         if (lost && insight is null) steps.Add(("Reconnect", () => main.Model.Reconnect(name)));
         if (steps.Count == 0) { Steps.Content = null; return; }
-        var acts = Pane.Acts([.. steps.Select((s, i) => Pane.Act(s.Title, null, s.Do, i == 0 ? main.PrimaryStyle : "BareButton"))]);
+        var acts = Pane.Acts([.. steps.Select((s, i) => Pane.Act(s.Title, null, s.Do, i == 0 ? main.PrimaryStyle == "AccentButton" ? "MainButton" : "SoftButton" : "BareButton"))]);
         acts.Margin = new Thickness(0, 14, 0, 0);
         Steps.Content = acts;
     }
@@ -105,33 +153,18 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
     /// <summary>"146 of 160 GB", the unit once when it is the same.</summary>
     private static string Of(string part, string all) => part.Split(' ') is [var number, var unit] && all.EndsWith(" " + unit, StringComparison.Ordinal) ? $"{number} of {all}" : $"{part} of {all}";
 
-    private Grid Row(Api.Service service)
+    private static readonly Columns Failing = new(new("name", "", 130, 0.6), new("about", "", 160, 1.4, leaves: 1), new("acts", "", 150, right: true));
+
+    private Cells Row(Api.Service service)
     {
         var jobs = main.Model.Jobs;
         var acts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
         if (jobs.Active.Any(r => r.Task == "service" && r.Params.GetValueOrDefault("unit") == service.Name && r.On(name) is { IsOver: false })) acts.Children.Add(new TextBlock { Text = "Working", Style = Paint.Style("Reading"), VerticalAlignment = VerticalAlignment.Center });
         else if (service.Failed && jobs.Can("service", name)) acts.Children.Add(Named(Pane.Act("Restart", null, () => jobs.Ask("service", [name], ("unit", service.Name), ("action", "restart"))), "Restart", service));
         acts.Children.Add(Named(Pane.Act("Log", null, () => openLog(service.Name), "BareButton"), "Log of", service));
-        var cells = new FrameworkElement[]
-        {
-            new StatusSign { Health = service.Failed ? Health.Offline : service.IsRunning ? Health.Ok : Health.Pending },
-            new TextBlock { Text = service.Title, Style = Paint.Style("RowName"), VerticalAlignment = VerticalAlignment.Center },
-            new TextBlock { Text = service.StateWords, Style = Paint.Style("Plain"), Foreground = Paint.Brush(service.Failed ? "InkRed" : "InkText3"), VerticalAlignment = VerticalAlignment.Center },
-            new TextBlock { Text = service.Description ?? "", Style = Paint.Style("Plain"), Foreground = Paint.Brush("InkText2"), VerticalAlignment = VerticalAlignment.Center },
-            acts,
-        };
-        var row = new Grid
-        {
-            Height = 38, Padding = new Thickness(20, 0, 12, 0), ColumnSpacing = 9, BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1),
-            ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(12) }, new ColumnDefinition { Width = new GridLength(190) }, new ColumnDefinition { Width = new GridLength(110) }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } },
-        };
-        foreach (var (column, cell) in cells.Index())
-        {
-            Grid.SetColumn(cell, column);
-            row.Children.Add(cell);
-        }
-        ToolTipService.SetToolTip(cells[1], service.Name);
-        return row;
+        var called = Cell.Named(new StatusSign { Health = service.Failed ? Health.Offline : service.IsRunning ? Health.Ok : Health.Pending }, service.Title);
+        ToolTipService.SetToolTip(called, service.Name);
+        return new Cells { Columns = Failing, Height = 48, Children = { called, Cell.Text(service.Description ?? service.StateWords), acts } };
     }
 
     private static Button Named(Button button, string verb, Api.Service service)

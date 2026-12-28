@@ -60,7 +60,7 @@ internal sealed partial class EnrollForm : UserControl
             var some = new FlowPanel { Gap = 6, Margin = new Thickness(182, 8, 0, 0) };
             foreach (var one in others.Take(5))
             {
-                var pick = Pane.Act(one, null, () => address.Text = one, "ChipButton");
+                var pick = Pane.Act(one, null, () => address.Text = one, "SoftButton");
                 AutomationProperties.SetName(pick, $"This PC is {one}");
                 some.Children.Add(pick);
             }

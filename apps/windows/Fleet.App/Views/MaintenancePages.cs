@@ -90,7 +90,7 @@ public abstract partial class FleetList : UserControl, IPlace, IDrawn
         return new(server, $"{words} {isBad} {ago}", $"{server}, {words}{(ago.Length > 0 ? $", looked {ago}" : "")}", () => [Cell.Named(sign, server), Cell.Tip(Cell.Text(words, isBad ? "InkAmber" : "InkText2"), tip.Length > 0 ? tip : words), Cell.Text(ago, "InkText3", right: true)]);
     }
 
-    internal static Columns Three(string what) => new(new("server", "Server", 170, 0.2, sorts: false), new("what", what, 260, 1, sorts: false), new("when", "Looked", 120, right: true, leaves: 1, sorts: false));
+    internal static Columns Three(string what) => new(new("server", "Server", 140, 0.2, sorts: false), new("what", what, 200, 1, sorts: false), new("when", "Looked", 120, right: true, leaves: 1, sorts: false));
 }
 
 /// <summary>Every server with the result of its checks; those with something come first.</summary>

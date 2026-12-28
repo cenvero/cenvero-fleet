@@ -157,7 +157,7 @@ public abstract partial class TabsPage : UserControl, IPlace
     private readonly IReadOnlyList<Tab> all;
     private readonly Dictionary<string, UserControl> made = [];
     private readonly Dictionary<string, int> drawn = [];
-    private readonly SelectorBar bar = new() { Padding = new Thickness(0), Margin = new Thickness(4, 0, 0, -1), VerticalAlignment = VerticalAlignment.Bottom };
+    private readonly SelectorBar bar = new();
     private readonly Border top;
     private readonly Grid room = new();
     private string chosen = "";
@@ -167,9 +167,8 @@ public abstract partial class TabsPage : UserControl, IPlace
     {
         all = tabs;
         AutomationProperties.SetName(bar, called);
-        Motion.Follow(bar);
         bar.SelectionChanged += (_, _) => { if (!filling && bar.SelectedItem?.Tag is string id) Choose(id); };
-        top = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Height = 40, Child = bar };
+        top = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(12, 0, 12, 0), Child = Bars.Strip(bar) };
         Grid.SetRow(room, 1);
         Content = new Grid { RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition() }, Children = { top, room } };
         Loaded += (_, _) => Line();
@@ -207,8 +206,7 @@ public abstract partial class TabsPage : UserControl, IPlace
         if (bar.Items.Select(i => i.Tag).SequenceEqual(there.Select(t => (object)t.Id))) return;
         filling = true;
         bar.Items.Clear();
-        // The bar rounds its corners, which would cut the line below the first word.
-        foreach (var (at, tab) in there.Index()) bar.Items.Add(new SelectorBarItem { Tag = tab.Id, Text = tab.Title, Style = Paint.Style("WordItem"), IsSelected = tab.Id == chosen, Margin = new Thickness(at == 0 ? 16 : 0, 0, 22, 0) });
+        foreach (var tab in there) bar.Items.Add(new SelectorBarItem { Tag = tab.Id, Text = tab.Title, IsSelected = tab.Id == chosen });
         filling = false;
         if (there.Count > 0 && !there.Any(t => t.Id == chosen) && IsLoaded) Choose(there[0].Id);
     }
@@ -222,6 +220,7 @@ public abstract partial class TabsPage : UserControl, IPlace
         filling = true;
         bar.SelectedItem = bar.Items.FirstOrDefault(i => (string)i.Tag == chosen);
         filling = false;
+        bar.SelectedItem?.StartBringIntoView();
         if (!made.TryGetValue(chosen, out var now))
         {
             made[chosen] = now = tab.Make();

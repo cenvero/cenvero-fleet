@@ -67,7 +67,12 @@ internal sealed partial class ScriptForm : UserControl
         var all = new StackPanel { Children = { heading } };
         Content = all;
         if (item is null) all.Children.Add(Pane.Field("Name", Fields.Text("", name => { called = name.Trim(); Check(); }, "Name", "clean-up", isCode: true), above: 12));
-        else all.Children.Add(Pane.Code(item.Name, "InkText2"));
+        else
+        {
+            // This form stays while the window turns light or dark, so its colors are those of the theme and not chosen here.
+            var name = new TextBlock { Text = item.Name, Style = Paint.Style("Code"), Opacity = 0.75, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+            all.Children.Add(name);
+        }
         all.Children.Add(Pane.Field("Script", text, above: 12));
         all.Children.Add(Pane.Acts(save, item is null ? Pane.Act("Cancel", null, () => done(null), "BareButton") : Pane.Act("Delete…", null, Delete, "GraveButton")));
         all.Children.Add(status);

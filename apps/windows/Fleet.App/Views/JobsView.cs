@@ -70,7 +70,7 @@ internal sealed partial class JobCard : UserControl
     private readonly Border outside = new() { Padding = new Thickness(18, 10, 12, 10) };
     private readonly StatusSign sign = new();
     private readonly TextBlock title = new() { Style = Paint.Style("RowName"), FontSize = 14 }, more = new() { Style = Paint.Style("Quiet") };
-    private readonly Button stop = new() { Content = "Stop", Style = Paint.Style("ChipButton") };
+    private readonly Button stop = new() { Content = "Stop", Style = Paint.Style("SoftButton") };
     private readonly FontIcon arrow = new() { FontSize = 12 };
     private readonly Button toggle = new() { Style = Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center };
     private readonly ProgressBar bar = new() { Maximum = 1, Margin = new Thickness(21, 9, 8, 2) };

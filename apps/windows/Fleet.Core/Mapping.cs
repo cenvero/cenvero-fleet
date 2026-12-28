@@ -118,7 +118,7 @@ public static class Mapping
     public static Answer ToAnswer(this Api.ExecGroup group) => new(group.Servers, group.Status, group.ExitCode ?? (group.Status == "ok" ? 0 : 1),
         string.Join('\n', new[] { group.Stdout, group.Stderr, group.Error }.Where(t => !string.IsNullOrEmpty(t)).Select(t => t!.ReplaceLineEndings("\n").TrimEnd('\n'))) + (group.Truncated ? "\n(The rest was too long to keep.)" : ""));
 
-    public static FileEntry ToEntry(this Api.FolderEntry entry, DateTimeOffset now) => new(entry.Name, entry.Path, entry.IsDir, entry.Type == "symlink", entry.Size, entry.ModTime is { } time ? Wording.Moment(time, now) : "");
+    public static FileEntry ToEntry(this Api.FolderEntry entry, DateTimeOffset now) => new(entry.Name, entry.Path, entry.IsDir, entry.Type == "symlink", entry.Size, entry.ModTime is { } time ? Wording.Moment(time, now) : "") { At = entry.ModTime, Mode = entry.Mode };
 }
 
 /// <summary>The app's sentences about how things are.</summary>
@@ -313,11 +313,17 @@ public sealed record PathStyle(bool Windows)
 {
     private char Separator => Windows ? '\\' : '/';
 
-    /// <summary>The folders from the top to the path, each with its own path.</summary>
+    /// <summary>The folders from the top to the path, each with its own path. A share of a network is one of them, not two.</summary>
     public List<(string Name, string Path)> Parts(string path)
     {
         List<(string, string)> parts = [];
         var soFar = "";
+        if (Windows && path.StartsWith(@"\\", StringComparison.Ordinal) && path[2..].Split(Separator, 3, StringSplitOptions.RemoveEmptyEntries) is [var pc, var share, .. var rest])
+        {
+            soFar = $@"\\{pc}\{share}";
+            parts.Add((soFar, soFar + Separator));
+            path = rest is [var more] ? more : "";
+        }
         foreach (var part in path.Split(Separator, StringSplitOptions.RemoveEmptyEntries))
         {
             soFar += Windows && soFar.Length == 0 ? part : Separator + part;
@@ -326,9 +332,44 @@ public sealed record PathStyle(bool Windows)
         return parts;
     }
 
+    /// <summary>
+    /// What somebody has typed as a place, seen from a folder; "~" is where the place begins. Null
+    /// when it cannot be one.
+    /// </summary>
+    public string? Typed(string text, string folder, string start)
+    {
+        text = text.Trim().Trim('"').Trim();
+        if (text.Length == 0) return null;
+        if (Windows) text = text.Replace('/', '\\');
+        if (text == "~" || text.StartsWith("~" + Separator, StringComparison.Ordinal)) text = start.TrimEnd(Separator) + text[1..] is { Length: > 0 } home ? home : $"{Separator}";
+        string top;
+        if (!Windows) top = "/";
+        else if (text.StartsWith(@"\\", StringComparison.Ordinal)) return text.TrimEnd(Separator) is { Length: > 2 } share ? share : null;
+        else if (text.Length >= 2 && text[1] == ':') { if (!char.IsAsciiLetter(text[0]) || text.Length > 2 && text[2] != Separator) return null; (top, text) = (char.ToUpperInvariant(text[0]) + @":\", text[2..] + (text.Length == 2 ? @"\" : "")); }
+        else top = folder.Length >= 2 && folder[1] == ':' ? folder[..2] + Separator : "";
+        if (!text.StartsWith(Separator)) text = folder.Length > top.Length ? folder[top.Length..].Trim(Separator) + Separator + text : text;
+        if (top.Length == 0) return null;
+        List<string> parts = [];
+        foreach (var part in text.Split(Separator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part == ".") continue;
+            if (part != "..") parts.Add(part); else if (parts.Count > 0) parts.RemoveAt(parts.Count - 1);
+        }
+        return top + string.Join(Separator, parts);
+    }
+
+    /// <summary>Whether two paths are the same place.</summary>
+    public bool IsSame(string a, string b) => string.Equals(Trimmed(a), Trimmed(b), Windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    /// <summary>Whether something is a folder or in it, at any depth.</summary>
+    public bool IsWithin(string path, string folder) => IsSame(path, folder) || path.StartsWith(Trimmed(folder) + Separator, Windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    private string Trimmed(string path) => path.TrimEnd(Separator);
+    /// <summary>The name of a file or folder.</summary>
+    public string Name(string path) => Trimmed(path) is var plain && plain.LastIndexOf(Separator) is var at && at >= 0 ? plain[(at + 1)..] : plain;
+
     /// <summary>The folder something is in; the top is in itself.</summary>
     public string Parent(string path)
     {
+        if (Windows && path.StartsWith(@"\\", StringComparison.Ordinal) && Parts(path).Count < 2) return path;
         var at = path.TrimEnd(Separator).LastIndexOf(Separator);
         return at < 0 ? path : at == 0 || (Windows && at == 2) ? path[..(at + 1)] : path[..at];
     }

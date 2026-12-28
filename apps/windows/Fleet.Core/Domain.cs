@@ -83,6 +83,15 @@ public sealed record FileEntry(string Name, string Path, bool IsFolder, bool IsL
     private static readonly string[] Archives = [".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz"];
     /// <summary>Something Fleet can unpack.</summary>
     public bool IsArchive => !IsFolder && Archives.Any(end => Name.EndsWith(end, StringComparison.OrdinalIgnoreCase));
+    /// <summary>When it was changed last.</summary>
+    public DateTimeOffset? At { get; init; }
+    /// <summary>What the daemon says about who may do what with it, see FileRights.</summary>
+    public uint Mode { get; init; }
+    /// <summary>Servers that are not Windows ones hide what begins with a dot.</summary>
+    public bool IsHidden => Name.StartsWith('.');
+    private static readonly string[] Pictures = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"];
+    /// <summary>A picture that can be shown beside the list. The daemon gives none above 25 MB.</summary>
+    public bool IsPicture => !IsFolder && Size <= 25 << 20 && Pictures.Any(end => Name.EndsWith(end, StringComparison.OrdinalIgnoreCase));
     /// <summary>What can be changed as text has at most 2 MB.</summary>
     public const long MostText = 2 << 20;
 }
@@ -92,6 +101,9 @@ public static class Numbers
     /// <summary>0.42 as "42%".</summary>
     public static string Percent(this double share) => $"{Math.Round(share * 100, MidpointRounding.AwayFromZero):0}%";
     public static string Percent(this double? share) => share?.Percent() ?? "–";
+
+    /// <summary>A size in a list of files: whole KB, and one that has begun counts.</summary>
+    public static string Kilobytes(long size) => $"{((size + 1023) / 1024).ToString("N0", CultureInfo.CurrentCulture)} KB";
 
     /// <summary>A size as Windows counts it and a person would say it: "330 GB", "12.3 MB".</summary>
     public static string Bytes(long size)

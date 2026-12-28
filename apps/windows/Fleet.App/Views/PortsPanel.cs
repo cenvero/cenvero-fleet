@@ -14,7 +14,7 @@ public sealed partial class PortsPanel : UserControl, IDrawn
     private readonly string server;
     private readonly CancellationToken left;
     private readonly StackPanel list = new();
-    private readonly Sending status = new() { Margin = new Thickness(20, 0, 20, 10) };
+    private readonly Sending status = new() { Margin = new Thickness(24, 0, 24, 10) };
     private Feature.PortsReport? report;
     private List<string> rules = [];
     private string problem = "", shown = "-";
@@ -60,16 +60,16 @@ public sealed partial class PortsPanel : UserControl, IDrawn
         list.Children.Clear();
         list.Children.Add(Wall());
         list.Children.Add(status);
-        if (problem.Length > 0) list.Children.Add(new Note(problem, "InkRed") { Margin = new Thickness(20, 0, 20, 10) });
-        if (report is null) { if (problem.Length == 0) list.Children.Add(new Note("Asking the server") { Margin = new Thickness(20, 0, 20, 10) }); return; }
+        if (problem.Length > 0) list.Children.Add(new Note(problem, "InkRed") { Margin = new Thickness(24, 0, 24, 10) });
+        if (report is null) { if (problem.Length == 0) list.Children.Add(new Note("Asking the server") { Margin = new Thickness(24, 0, 24, 10) }); return; }
         var ports = report.Ports ?? [];
         Part("Reachable from outside", ports.Where(p => p is { Open: true, Local: false }), port => port.Yours ? new TextBlock { Text = "Fleet comes in here", Style = Paint.Style("Reading"), Margin = new Thickness(0, 0, 11, 0), VerticalAlignment = VerticalAlignment.Center } : Act("Close", port, false));
         Part("Listening", ports.Where(p => p is { Open: null, Local: false }), _ => null);
         Part("Only for the server itself", ports.Where(p => p.Open == false || p.Local), port => port.Local || report.Firewall?.Enabled != true ? null : Act("Open", port, true));
-        if (ports.Count == 0 && problem.Length == 0) list.Children.Add(new Note("Fleet sees nothing that listens on this server") { Margin = new Thickness(20, 12, 20, 0) });
+        if (ports.Count == 0 && problem.Length == 0) list.Children.Add(new Note("Fleet sees nothing that listens on this server") { Margin = new Thickness(24, 12, 24, 0) });
         if (rules.Count == 0) return;
         var words = new TextBlock { Text = string.Join('\n', rules), Style = Paint.Style("Code"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
-        list.Children.Add(new Expander { Header = "The rules as the firewall writes them", Content = words, Margin = new Thickness(20, 18, 20, 20), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left });
+        list.Children.Add(new Expander { Header = "The rules as the firewall writes them", Content = words, Margin = new Thickness(24, 18, 24, 20), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left });
     }
 
     /// <summary>Whether anything keeps strangers out, in a sentence.</summary>
@@ -106,11 +106,13 @@ public sealed partial class PortsPanel : UserControl, IDrawn
         if (await main.Confirm("Switch the firewall off?", "Everything that listens can be reached from outside then. It goes on again by itself, unless you keep it off.", "Switch it off")) Change((client, yes) => client.SwitchFirewall(server, false, yes));
     }
 
+    private static readonly Columns Shown = new(new("port", "", 84), new("name", "", 110, 0.5, leaves: 1), new("who", "", 120, 1, leaves: 2), new("acts", "", 150, right: true));
+
     private void Part(string title, IEnumerable<Feature.Port> some, Func<Feature.Port, FrameworkElement?> act)
     {
         List<Feature.Port> ports = [.. some.OrderBy(p => p.Number)];
         if (ports.Count == 0) return;
-        list.Children.Add(new Border { BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1), Child = Bars.Head(title, $"{ports.Count}") });
+        list.Children.Add(Bars.Head(title, $"{ports.Count}"));
         foreach (var port in ports)
         {
             var name = port.What.Length > 0 ? port.What : Known.Port(port.Number) is var usual && usual.StartsWith("Port ", StringComparison.Ordinal) ? "" : usual;
@@ -124,13 +126,8 @@ public sealed partial class PortsPanel : UserControl, IDrawn
                 acts.Children.Add(tunnel);
             }
             if (act(port) is { } own) acts.Children.Add(own);
-            var cells = new FrameworkElement[] { Cell.Text(port.Shown, "InkText", code: true), Cell.Text(name, "InkText"), Cell.Text(who), acts };
-            var row = new Grid
-            {
-                Height = 38, Padding = new Thickness(20, 0, 4, 0), ColumnSpacing = 16, BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 0, 0, 1),
-                ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(96) }, new ColumnDefinition { Width = new GridLength(190) }, new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } },
-            };
-            foreach (var (column, cell) in cells.Index()) { Grid.SetColumn(cell, column); row.Children.Add(cell); }
+            acts.HorizontalAlignment = HorizontalAlignment.Right;
+            var row = new Cells { Columns = Shown, Height = 44, Children = { Cell.Text(port.Shown, "InkText", code: true), Cell.Text(name, "InkText"), Cell.Text(who), acts } };
             list.Children.Add(row);
         }
     }

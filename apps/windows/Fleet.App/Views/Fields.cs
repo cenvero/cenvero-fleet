@@ -30,13 +30,13 @@ internal static class Fields
     }
 
     /// <summary>A few choices stand side by side, more of them in a list that opens.</summary>
-    public static FrameworkElement Choice(IReadOnlyList<OfferChoice> choices, string now, Action<string> set, string name, bool stretch = false)
+    public static FrameworkElement Choice(IReadOnlyList<OfferChoice> choices, string now, Action<string> set, string name)
     {
         if (choices.Count > MostSideBySide || choices.Sum(c => c.Title.Length) > 34)
         {
             return List(choices, now, set, name);
         }
-        return Switch(choices, now, set, name, stretch);
+        return Switch(choices, now, set, name);
     }
 
     /// <summary>A list that opens.</summary>
@@ -55,28 +55,15 @@ internal static class Fields
     }
 
     /// <summary>A few choices side by side.</summary>
-    public static Border Switch(IReadOnlyList<OfferChoice> choices, string now, Action<string> set, string name, bool stretch = false)
+    public static SelectorBar Switch(IReadOnlyList<OfferChoice> choices, string now, Action<string> set, string name)
     {
         // The bar tells late about its first choice, which must not undo a newer one.
         var known = now;
-        var bar = new SelectorBar { Padding = new Thickness(0) };
-        foreach (var choice in choices)
-        {
-            var item = new SelectorBarItem { Text = choice.Title, Tag = choice.Id, Style = Paint.Style("SwitchItem") };
-            if (choice.Id == now) item.IsSelected = true;
-            bar.Items.Add(item);
-        }
+        var bar = new SelectorBar { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var choice in choices) bar.Items.Add(new SelectorBarItem { Text = choice.Title, Tag = choice.Id, IsSelected = choice.Id == now });
         AutomationProperties.SetName(bar, name);
-        Motion.Follow(bar);
         bar.SelectionChanged += (_, _) => { if (bar.SelectedItem is { Tag: string id } && id != known) set(known = id); };
-        var field = new Border { Style = Paint.Style("Switch"), Child = bar };
-        if (stretch)
-        {
-            // All as wide as each other, over the whole width.
-            field.HorizontalAlignment = HorizontalAlignment.Stretch;
-            field.SizeChanged += (_, args) => { foreach (var item in bar.Items) item.Width = Math.Max(0, (args.NewSize.Width - 10) / choices.Count); };
-        }
-        return field;
+        return bar;
     }
 
     public static StackPanel Toggle(bool now, Action<bool> set, string title, string? about)

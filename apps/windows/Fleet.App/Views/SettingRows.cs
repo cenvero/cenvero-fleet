@@ -15,7 +15,7 @@ internal sealed partial class SettingRows : StackPanel, IDrawn
     public SettingRows(bool isFirst = true)
     {
         first = isFirst ? 10 : 28;
-        if (isFirst) Margin = new Thickness(20, 8, 20, 28);
+        if (isFirst) Margin = new Thickness(24, 8, 24, 28);
     }
 
     /// <summary>A page of its own, in the middle and never wider than one can read well.</summary>
@@ -42,13 +42,8 @@ internal sealed partial class SettingRows : StackPanel, IDrawn
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 8, 0, 9), Children = { new TextBlock { Text = title, Style = Paint.Style("RowName") } } };
         if (!string.IsNullOrEmpty(about)) words.Children.Add(new TextBlock { Text = about, Style = Paint.Style("Reading") });
         if (living is not null) words.Children.Add(living);
-        var line = new Grid { ColumnSpacing = 24, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { words } };
-        if (control is not null)
-        {
-            control.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(control, 1);
-            line.Children.Add(control);
-        }
+        if (control is not null) control.VerticalAlignment = VerticalAlignment.Center;
+        UIElement line = control is null ? words : new EndsPanel(words, control) { Gap = 24, Least = 220 };
         var row = new Border { MinHeight = 52, BorderBrush = Paint.Brush("Line"), BorderThickness = new Thickness(0, 1, 0, 0), Child = line };
         Children.Add(row);
         return row;

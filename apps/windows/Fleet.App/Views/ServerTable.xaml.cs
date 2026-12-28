@@ -20,7 +20,7 @@ public sealed partial class ServerLine(Columns columns) : Observable
     /// <summary>Those of the short table or of the whole one.</summary>
     public Columns Columns { get; private set; } = columns;
     public bool IsSimple { get; private set; }
-    public double High => IsSimple ? 45 : 41;
+    public double High => IsSimple ? 56 : 48;
     public Server? Server { get; private set; }
     public string Platform => Server?.Platform ?? "";
     public string Uptime => Server?.Uptime ?? "";
@@ -105,16 +105,15 @@ public sealed partial class ServerTable : UserControl, IDrawn
     {
         InitializeComponent();
         // The same cells in both, so that a line can become one of the other table.
-        simple = new(new("name", "Name", 170, 0.3), new("role", "How it is", 160, 1, sorts: false), new("cpu", "CPU", 62, right: true, help: Glossary.Cpu), new("memory", "Memory", 62, right: true, help: Glossary.Memory), new("disk", "Disk", 62, right: true, help: Glossary.Disk), new("day", "", 0), new("updates", "", 0), new("system", "", 0), new("uptime", "", 0));
+        simple = new(new("name", "Name", 170, 0.3), new("role", "How it is", 160, 1, sorts: false), new("cpu", "CPU", 62, right: true, leaves: 1, help: Glossary.Cpu), new("memory", "Memory", 62, right: true, leaves: 2, help: Glossary.Memory), new("disk", "Disk", 62, right: true, help: Glossary.Disk), new("day", "", 0), new("updates", "", 0), new("system", "", 0), new("uptime", "", 0));
         foreach (var column in simple.All.Skip(5)) column.IsWanted = false;
         Columns = new(
-            new("name", "Name", 150, 1), new("role", "How it is", 100, 1.3, leaves: 1), new("cpu", "CPU", 97, right: true, help: Glossary.Cpu + Marks), new("memory", "Memory", 97, right: true, help: Glossary.Memory + Marks), new("disk", "Disk", 97, right: true, help: Glossary.Disk + Marks),
+            new("name", "Name", 150, 1), new("role", "How it is", 100, 1.3, leaves: 1), new("cpu", "CPU", 97, right: true, leaves: 6, help: Glossary.Cpu + Marks), new("memory", "Memory", 97, right: true, leaves: 7, help: Glossary.Memory + Marks), new("disk", "Disk", 97, right: true, help: Glossary.Disk + Marks),
             new("day", "CPU, 24 h", 118, leaves: 3, sorts: false, help: "How busy the processors were over the last day"), new("updates", "Updates", 58, right: true, leaves: 2, help: Glossary.Updates), new("system", "System", 130, 0.6, leaves: 5), new("uptime", "Uptime", 70, right: true, leaves: 4, help: Glossary.Uptime));
         foreach (var column in Columns.All) column.IsWanted = main.Preferences.Columns.GetValueOrDefault(column.Id, column.Id is not ("system" or "uptime"));
         head.Columns = simple;
         head.Sorted += Fill;
         keys = new(List, above);
-        Motion.Follow(List);
         Controls.Spoken.Follow(List);
         Source.Source = groups;
         main.Model.PropertyChanged += Changed;

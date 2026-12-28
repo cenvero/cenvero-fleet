@@ -28,8 +28,8 @@ public sealed class Preferences
     public string Playbooks { get; set; } = "fleet";
     /// <summary>Whether the details stand beside the list.</summary>
     public bool Details { get; set; } = true;
-    /// <summary>The sections of the side bar that somebody has folded; all are open at first.</summary>
-    public List<string> Folded { get; set; } = [];
+    /// <summary>What was suggested on the first page and is not wanted.</summary>
+    public List<string> HintsGone { get; set; } = [];
     /// <summary>Whether what happened lately stands beside the overview.</summary>
     public bool OverviewMore { get; set; }
     /// <summary>Whether everything about a server stands beside its summary.</summary>
@@ -46,6 +46,20 @@ public sealed class Preferences
     public Dictionary<string, bool> Columns { get; set; } = [];
     /// <summary>Whether the servers are shown as what they are made of instead of how they are.</summary>
     public bool Machines { get; set; }
+    /// <summary>The servers whose floating terminal stays in front of all windows.</summary>
+    public List<string> InFront { get; set; } = [];
+    /// <summary>The two servers that were shown side by side last.</summary>
+    public string[]? Pair { get; set; }
+    /// <summary>How files are shown: "details", "list" or "icons".</summary>
+    public string FilesView { get; set; } = "details";
+    public FileColumn FilesBy { get; set; } = FileColumn.Name;
+    public bool FilesDown { get; set; }
+    /// <summary>Whether files are shown that a server hides.</summary>
+    public bool FilesHidden { get; set; }
+    /// <summary>Whether what is in a file is shown beside the list.</summary>
+    public bool FilesPreview { get; set; }
+    /// <summary>How wide the columns of the files are: date, type and size, and the name when somebody has set it.</summary>
+    public double[]? FilesColumns { get; set; }
     /// <summary>When the window was last left.</summary>
     public DateTimeOffset? Looked { get; set; }
     public int[]? Window { get; set; }

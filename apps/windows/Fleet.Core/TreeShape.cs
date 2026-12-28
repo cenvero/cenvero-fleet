@@ -52,14 +52,14 @@ public sealed record TreeShape(double Width, double Height, double Top, IReadOnl
     public const int Most = 40;
     public const double Narrowest = 560, RoomForNames = 700;
     public const double RowTop = 40, RowGroups = 122, RowServers = 212, RowFolded = 146, Radius = 15;
-    private const double Edge = 30, Between = 26, LeastGroup = 112, LeastStep = 40, LeastFold = 92;
+    private const double Edge = 30, Between = 26, LeastGroup = 112, LeastStep = 40, LeastFold = 84;
 
     public static TreeShape? Of(IReadOnlyList<(string Name, IReadOnlyList<string> Servers)> groups, double width)
     {
-        if (width < Narrowest || groups.Count == 0) return null;
+        if (groups.Count == 0) return null;
         double middle = width / 2, room = width - 2 * Edge - Between * (groups.Count - 1);
         var count = groups.Sum(g => g.Servers.Count);
-        if (count > Most || Share([.. groups.Select(g => g.Servers.Count)], room) is not { } widths) return Fold(groups, width);
+        if (width < Narrowest || count > Most || Share([.. groups.Select(g => g.Servers.Count)], room) is not { } widths) return Fold(groups, width);
         var x = Edge;
         List<TreeGroup> all = [];
         foreach (var (i, (name, servers)) in groups.Index())

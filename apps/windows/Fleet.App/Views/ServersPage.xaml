@@ -9,31 +9,28 @@
     xmlns:v="using:Fleet.App.Views">
     <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="48" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <Grid Padding="20,0,12,0" ColumnSpacing="10">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <TextBox x:Name="Words" Width="220" VerticalAlignment="Center" PlaceholderText="Find a server" PreviewKeyDown="WordsKey" TextChanged="Typed" AutomationProperties.Name="Find a server" ToolTipService.ToolTip="By name, by what it does or by its system (Ctrl+F)" />
-            <ContentControl x:Name="Groups" Grid.Column="1" VerticalAlignment="Center" IsTabStop="False" />
-            <Button x:Name="Chip" Grid.Column="2" VerticalAlignment="Center" Click="ShowAll" Style="{StaticResource SoftButton}" Visibility="Collapsed" AutomationProperties.Name="Show all again" ToolTipService.ToolTip="Show all again">
-                <StackPanel Orientation="Horizontal" Spacing="7">
-                    <TextBlock x:Name="ChipText" />
-                    <FontIcon Margin="0,1,0,0" FontSize="9" Glyph="&#xE711;" />
+        <Border Padding="24,8,24,8">
+            <c:EndsPanel VerticalAlignment="Center">
+                <c:FlowPanel Gap="10" VerticalAlignment="Center">
+                    <AutoSuggestBox x:Name="Words" Width="220" PlaceholderText="Find a server" QueryIcon="Find" PreviewKeyDown="WordsKey" TextChanged="Typed" AutomationProperties.Name="Find a server" ToolTipService.ToolTip="By name, by what it does or by its system (Ctrl+F)" />
+                    <ContentControl x:Name="Groups" IsTabStop="False" />
+                    <Button x:Name="Chip" Click="ShowAll" Style="{StaticResource SoftButton}" Visibility="Collapsed" AutomationProperties.Name="Show all again" ToolTipService.ToolTip="Show all again">
+                        <StackPanel Orientation="Horizontal" Spacing="7">
+                            <TextBlock x:Name="ChipText" />
+                            <FontIcon Margin="0,1,0,0" FontSize="9" Glyph="&#xE711;" />
+                        </StackPanel>
+                    </Button>
+                </c:FlowPanel>
+                <StackPanel x:Name="Acts" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="GroupButton" Click="GroupClicked" Style="{StaticResource SoftButton}">
+                        <TextBlock x:Name="GroupText" />
+                    </Button>
                 </StackPanel>
-            </Button>
-            <StackPanel x:Name="Acts" Grid.Column="4" VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">
-                <Button x:Name="GroupButton" Click="GroupClicked" Style="{StaticResource SoftButton}">
-                    <TextBlock x:Name="GroupText" />
-                </Button>
-            </StackPanel>
-        </Grid>
+            </c:EndsPanel>
+        </Border>
         <v:ServerTable x:Name="Table" Grid.Row="1" />
         <c:Sheet x:Name="Machines" Grid.Row="1" Visibility="Collapsed" />
     </Grid>

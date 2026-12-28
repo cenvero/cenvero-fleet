@@ -46,6 +46,7 @@ public sealed partial class App : Application
             return;
         }
         if (Script.Active) return;
+        FileWork.CleanUp();
         window.Start();
         Open(AppInstance.GetCurrent().GetActivatedEventArgs());
         AppInstance.GetCurrent().Activated += (_, again) => window.DispatcherQueue.TryEnqueue(() =>

@@ -8,7 +8,7 @@ using Fleet.Core.Books;
 namespace Fleet.Core;
 
 /// <summary>The daemon, as the app sees it.</summary>
-public sealed partial class FleetClient(string socket) : IDisposable
+public sealed partial class FleetClient(string socket) : IDisposable, IFiles
 {
     private readonly Connection connection = new(socket);
 
@@ -31,6 +31,8 @@ public sealed partial class FleetClient(string socket) : IDisposable
         Get("/api/list", Json.Default.Folder, stop, hidden ? [("server", server), ("path", path), ("hidden", "1")] : [("server", server), ("path", path)]);
     /// <summary>The first 256 KiB of a file, as text.</summary>
     public Task<Api.Preview> Preview(string server, string path, CancellationToken stop = default) => Get("/api/preview", Json.Default.Preview, stop, ("server", server), ("path", path), ("kind", "text"));
+    /// <summary>A picture, up to 25 MB, exactly as it is in its file.</summary>
+    public Task<byte[]> Picture(string server, string path, CancellationToken stop = default) => connection.Send(HttpMethod.Get, "/api/preview", [("server", server), ("path", path), ("kind", "image")], stop: stop);
     public async Task<List<Api.Approval>> Approvals(CancellationToken stop = default) => (await Get("/api/app/approvals", Json.Default.Approvals, stop)).Items;
 
     // Changing
@@ -83,6 +85,31 @@ public sealed partial class FleetClient(string socket) : IDisposable
     // Files
 
     public Task MakeFolder(string server, string folder, string name) => Post("/api/mkdir", ("server", server), ("dir", folder), ("name", name));
+    /// <summary>An empty file.</summary>
+    public Task MakeFile(string server, string folder, string name) => Post("/api/touch", ("server", server), ("dir", folder), ("name", name));
+    public Task Relocate(string server, string from, string to) => Post("/api/mv", ("server", server), ("from", from), ("to", to));
+    public Task SetMode(string server, string path, string mode) => Post("/api/chmod", ("server", server), ("path", path), ("mode", mode));
+    public Task CancelTransfer(string transfer) => Post("/api/transfers/cancel", ("id", transfer));
+    public Task<string> Fetch(string server, string path, bool isFolder, string target) => Copy(server, path, "", target, isFolder);
+
+    /// <summary>A stream ends after half an hour, and a copy can take longer, so then it is followed anew.</summary>
+    public async Task Follow(string transfer, Action<Api.Transfer> each, CancellationToken stop = default)
+    {
+        while (true)
+        {
+            await foreach (var item in connection.Stream("/api/progress", [("id", transfer)], stop))
+            {
+                if (item.Event == "gone") throw new FleetError(0, "gone", "Fleet does not know any more how this copy ended. Look into the folder.");
+                if (Json.Try(item.Data, Json.Default.Transfer) is not { } now) continue;
+                if (now.Cancelled && now.Done) throw new OperationCanceledException();
+                if (!string.IsNullOrEmpty(now.Error)) throw new FleetError(0, "failed", now.Error);
+                each(now);
+                if (now.Done) return;
+            }
+            stop.ThrowIfCancellationRequested();
+            await Task.Delay(500, stop);
+        }
+    }
     public Task Rename(string server, string path, string name) => Post("/api/mv", ("server", server), ("from", path), ("name", name));
     public Task Delete(string server, string path, bool isFolder) =>
         isFolder ? Post("/api/rm", ("server", server), ("path", path), ("recursive", "true")) : Post("/api/rm", ("server", server), ("path", path));

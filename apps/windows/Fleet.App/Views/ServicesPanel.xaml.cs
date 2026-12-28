@@ -44,7 +44,7 @@ public sealed partial class ServicesPanel : UserControl
     private readonly string server;
     private readonly CancellationToken left;
     private readonly Action<string> openLog;
-    private readonly Columns columns = new(new("name", "Name", 200, 1), new("state", "State", 90), new("about", "Description", 120, 1.6), new("acts", "", 190, sorts: false));
+    private readonly Columns columns = new(new("name", "Name", 130, 1), new("state", "State", 90, leaves: 1), new("about", "Description", 160, 1.6, leaves: 2), new("acts", "", 176, right: true, sorts: false));
     private List<Api.Service> services = [];
 
     public ServicesPanel(string server, CancellationToken left, Action<string> openLog)
@@ -53,7 +53,6 @@ public sealed partial class ServicesPanel : UserControl
         InitializeComponent();
         Head.Columns = columns;
         Head.Sorted += Filter;
-        Motion.Follow(List);
         Spoken.Follow(List);
         Summary.Text = $"Asking {server}";
         Read();

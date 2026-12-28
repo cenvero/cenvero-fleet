@@ -66,18 +66,76 @@ public sealed partial class FlowPanel : Panel
         return size;
     }
 
+    /// <summary>What stands beside each other has one middle, however high each of them is.</summary>
     private Size Place(double width, Action<UIElement, Rect> put)
     {
-        double x = 0, y = 0, line = 0, widest = 0;
+        double y = 0, widest = 0;
+        List<UIElement> line = [];
+        void End()
+        {
+            if (line.Count == 0) return;
+            double x = 0, high = line.Max(c => c.DesiredSize.Height);
+            foreach (var child in line)
+            {
+                var size = child.DesiredSize;
+                put(child, new Rect(x, y + (high - size.Height) / 2, size.Width, size.Height));
+                x += size.Width + Gap;
+            }
+            widest = Math.Max(widest, x - Gap);
+            y += high + Gap;
+            line.Clear();
+        }
         foreach (var child in Children)
         {
-            var size = child.DesiredSize;
-            if (x > 0 && x + size.Width > width) (x, y, line) = (0, y + line + Gap, 0);
-            put(child, new Rect(x, y, size.Width, size.Height));
-            x += size.Width + Gap;
-            line = Math.Max(line, size.Height);
-            widest = Math.Max(widest, x - Gap);
+            if (child.Visibility == Visibility.Collapsed) continue;
+            if (line.Count > 0 && line.Sum(c => c.DesiredSize.Width + Gap) + child.DesiredSize.Width > width) End();
+            line.Add(child);
         }
-        return new Size(Math.Max(0, widest), y + line);
+        End();
+        return new Size(Math.Max(0, widest), Math.Max(0, y - Gap));
+    }
+}
+
+/// <summary>What a bar says at its beginning, and what one can do at its end. Without room for both beside each other the end goes to a line of its own.</summary>
+public sealed partial class EndsPanel : Panel
+{
+    /// <summary>So much the beginning needs at least before the end leaves its line.</summary>
+    public double Least { get; set; } = 240;
+    public double Gap { get; set; } = 12;
+
+    public EndsPanel() { }
+    public EndsPanel(FrameworkElement begin, FrameworkElement end) { Children.Add(begin); Children.Add(end); }
+
+    private bool Breaks(double width) => width - Children[1].DesiredSize.Width - Gap < Math.Min(Least, wish) && Children[1].DesiredSize.Width > 0;
+    /// <summary>How wide the beginning would like to be.</summary>
+    private double wish;
+
+    protected override Size MeasureOverride(Size available)
+    {
+        if (Children.Count < 2) return default;
+        var width = double.IsInfinity(available.Width) ? 900 : available.Width;
+        Children[0].Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        wish = Children[0].DesiredSize.Width;
+        Children[1].Measure(new Size(width, double.PositiveInfinity));
+        var (end, breaks) = (Children[1].DesiredSize, Breaks(width));
+        Children[0].Measure(new Size(Math.Max(0, breaks || end.Width == 0 ? width : width - end.Width - Gap), double.PositiveInfinity));
+        return new Size(width, breaks ? Children[0].DesiredSize.Height + 8 + end.Height : Math.Max(Children[0].DesiredSize.Height, end.Height));
+    }
+
+    protected override Size ArrangeOverride(Size size)
+    {
+        if (Children.Count < 2) return size;
+        Size begin = Children[0].DesiredSize, end = Children[1].DesiredSize;
+        if (Breaks(size.Width))
+        {
+            Children[0].Arrange(new Rect(0, 0, size.Width, begin.Height));
+            Children[1].Arrange(new Rect(0, begin.Height + 8, Math.Min(end.Width, size.Width), end.Height));
+        }
+        else
+        {
+            Children[0].Arrange(new Rect(0, 0, Math.Max(0, end.Width == 0 ? size.Width : size.Width - end.Width - Gap), size.Height));
+            Children[1].Arrange(new Rect(Math.Max(0, size.Width - end.Width), 0, Math.Min(end.Width, size.Width), size.Height));
+        }
+        return size;
     }
 }

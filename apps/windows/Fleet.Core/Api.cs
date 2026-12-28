@@ -283,6 +283,9 @@ public sealed class Place
     public string PathStyle { get; set => field = value ?? ""; } = "";
     public string InitialRoot { get; set => field = value ?? ""; } = "";
     public string BrowseRoot { get; set => field = value ?? ""; } = "";
+    public bool Reachable { get; set; }
+    /// <summary>Whether "A" and "a" are the same name there.</summary>
+    public bool CaseInsensitive { get; set; }
 }
 
 public sealed class Places
@@ -303,6 +306,7 @@ public sealed class FolderEntry
     public string Path { get; set => field = value ?? ""; } = "";
     public long Size { get; set; }
     public bool IsDir { get; set; }
+    public uint Mode { get; set; }
     public string? Type { get; set; }
     public DateTimeOffset? ModTime { get; set; }
 }
@@ -327,7 +331,10 @@ public sealed class Transfer
     public string Id { get; set => field = value ?? ""; } = "";
     public string Label { get; set => field = value ?? ""; } = "";
     public double Percent { get; set; }
+    public long BytesDone { get; set; }
+    public long TotalBytes { get; set; }
     public bool Done { get; set; }
+    public bool Cancelled { get; set; }
     public string? Error { get; set; }
 }
 

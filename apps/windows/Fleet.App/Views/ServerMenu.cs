@@ -26,6 +26,15 @@ internal static class ServerMenu
         {
             Add("Open", "\uE8A7", () => main.Open(one), !isOpen);
             Add("Open terminal", "\uE756", () => main.OpenTerminal(one), model.HasTerminal(one));
+            Add(TerminalWindow.Called, TerminalWindow.Glyph, () => main.OpenFloating(one), model.CanOpenShell(one));
+            if (main.Partner(one) is { } partner) Add($"Side by side with {partner}", "\uF57C", () => main.OpenBoth(one, partner));
+            Line();
+        }
+        if (names is [var first, var second])
+        {
+            Add("Show both side by side", "\uF57C", () => main.OpenBoth(first, second));
+            Add("Open both terminals", "\uE756", () => main.OpenTerminals(first, second), names.All(n => model.HasTerminal(n) && model.Server(n)?.Health != Health.Offline));
+            Add("Open both folders", "\uE8B7", () => main.OpenFolders(first, second), names.All(n => model.Server(n)?.Health != Health.Offline));
             Line();
         }
         Add("Look for updates", "\uE721", () => jobs.Ask("check-updates", names), jobs.Can("check-updates", names));

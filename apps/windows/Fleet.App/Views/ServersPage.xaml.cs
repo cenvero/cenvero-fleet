@@ -224,9 +224,9 @@ public sealed partial class ServersPage : UserControl, IPlace
     }
 
     /// <summary>Puts the cursor into the filter.</summary>
-    public void Find() { Words.Focus(FocusState.Programmatic); Words.SelectAll(); }
+    public void Find() => Words.Focus(FocusState.Programmatic);
 
-    private void Typed(object sender, TextChangedEventArgs args) { if (!changing) Show(); }
+    private void Typed(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) { if (!changing) Show(); }
 
     /// <summary>Down goes on into the list, Escape clears the filter.</summary>
     private void WordsKey(object sender, KeyRoutedEventArgs args)

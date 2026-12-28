@@ -367,6 +367,8 @@ public sealed partial class ServerDetails : DetailsPane
         Fill("several", $"{string.Join(',', names)} {jobs.Offers.Count}", () =>
         {
             var acts = new FlowPanel { Gap = 6, Margin = new Thickness(0, 12, 0, 16) };
+            // With two of them this is what one most likely wants.
+            if (names is [var first, var second]) acts.Children.Add(Pane.Act("Show both side by side", "\uF57C", () => Main.OpenBoth(first, second), Main.PrimaryStyle));
             if (jobs.Can("install-updates", names)) acts.Children.Add(Pane.Act("Install updates", null, () => jobs.Ask("install-updates", names)));
             if (jobs.Can("service", names)) acts.Children.Add(Pane.Act("Restart a service", null, () => jobs.Ask("service", names, ("action", "restart"))));
             if (jobs.Offer("compare") is not null) acts.Children.Add(Pane.Act("Compare", null, () => Main.Go("compare")));

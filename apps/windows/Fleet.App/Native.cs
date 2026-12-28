@@ -70,6 +70,12 @@ internal static unsafe partial class Native
     [LibraryImport("user32")]
     public static partial int GetSystemMetricsForDpi(int index, uint dpi);
     [LibraryImport("user32")]
+    public static partial int GetSystemMetrics(int index);
+    [LibraryImport("user32")]
+    public static partial nint WindowFromPoint(Point at);
+    [LibraryImport("user32")]
+    public static partial nint GetAncestor(nint window, uint which);
+    [LibraryImport("user32")]
     public static partial uint GetDpiForWindow(nint window);
     [LibraryImport("user32")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -104,6 +110,48 @@ internal static unsafe partial class Native
     public static partial bool ClientToScreen(nint window, ref Point point);
     [LibraryImport("user32", EntryPoint = "keybd_event")]
     public static partial void Key(byte key, byte scan, uint flags, nuint extra);
+
+    // The icons and words the system has for files.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FileInfo
+    {
+        public nint Icon;
+        public int Index;
+        public uint Attributes;
+        public LongName DisplayName;
+        public TypeName TypeName;
+    }
+    [InlineArray(260)] public struct LongName { private char first; }
+    [InlineArray(80)] public struct TypeName { private char first; }
+
+    [LibraryImport("shell32", EntryPoint = "SHGetFileInfoW", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial nint FileInfoOf(string path, uint attributes, FileInfo* info, uint size, uint flags);
+    [LibraryImport("shell32", EntryPoint = "SHGetFileInfoW")]
+    public static partial nint FileInfoOf(nint place, uint attributes, FileInfo* info, uint size, uint flags);
+    [LibraryImport("shell32")]
+    public static partial int SHGetKnownFolderIDList(in Guid folder, uint flags, nint token, out nint place);
+    [LibraryImport("shell32")]
+    public static partial int SHGetImageList(int list, in Guid type, out nint images);
+    [LibraryImport("shell32", EntryPoint = "SHGetIconOverlayIndexW", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial int IconOverlay(string? path, int icon);
+    [StructLayout(LayoutKind.Sequential)]
+    public struct StockIcon
+    {
+        public uint Size;
+        public nint Icon;
+        public int Index, IconIndex;
+        public LongName Path;
+    }
+    [LibraryImport("shell32")]
+    public static partial int SHGetStockIconInfo(int which, uint flags, StockIcon* info);
+    [LibraryImport("comctl32")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool ImageList_GetIconSize(nint images, out int width, out int height);
+    [LibraryImport("comctl32")]
+    public static partial nint ImageList_GetIcon(nint images, int index, uint flags);
+    [LibraryImport("user32")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool DrawIconEx(nint context, int x, int y, nint icon, int width, int height, uint step, nint brush, uint flags);
 
     // For the pictures of the screens.
     [LibraryImport("dwmapi")]

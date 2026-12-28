@@ -13,7 +13,7 @@ public sealed partial class SchedulesView : FeaturePart
     private ScheduleForm? form;
 
     public SchedulesView() : base("Schedules", new(
-        new("what", "What", 200, 1, sorts: false), new("when", "When", 210, 0.3, sorts: false), new("next", "Next", 84, right: true, leaves: 1, sorts: false)), "schedules", "jobs")
+        new("what", "What", 180, 1, sorts: false), new("when", "When", 170, 0.3, sorts: false), new("next", "Next", 84, right: true, leaves: 1, sorts: false)), "schedules", "jobs")
     {
         Sheet.Above = above;
         Sheet.Empty = Bars.Beginning("No schedules", "Schedule work on a server, so that it runs even when this PC is off");
@@ -34,12 +34,12 @@ public sealed partial class SchedulesView : FeaturePart
         {
             shown = now;
             above.Children.Clear();
-            if (Features.Schedules.Refreshing && All.Count == 0) above.Children.Add(new Note("Asking the servers") { Margin = new Thickness(20, 10, 20, 8) });
+            if (Features.Schedules.Refreshing && All.Count == 0) above.Children.Add(new Note("Asking the servers") { Margin = new Thickness(24, 10, 24, 8) });
             foreach (var same in silent.GroupBy(s => s.Error))
             {
                 var words = new Note($"{Problem.Names([.. same.Select(s => s.Server)])}: {same.Key}");
                 Grid.SetColumn(words, 1);
-                above.Children.Add(new Grid { Margin = new Thickness(20, 8, 20, 6), ColumnSpacing = 9, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { new StatusSign { Health = Health.Pending }, words } });
+                above.Children.Add(new Grid { Margin = new Thickness(24, 8, 24, 6), ColumnSpacing = 9, ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { new StatusSign { Health = Health.Pending }, words } });
             }
         }
         Sheet.Show([.. All.Select(Row)]);

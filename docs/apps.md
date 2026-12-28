@@ -102,7 +102,7 @@ Every page works the same way:
   |---|---|
   | **Home** | How everything is, the one thing that matters most now, and what people do most |
   | **Servers** | All servers, and your groups |
-  | **Connect** | Terminal, files, tunnels, one command on many servers, comparing |
+  | **Connect** | Terminal, files, two servers side by side, tunnels, one command on many servers, comparing |
   | **Automate** | Playbooks, schedules, scripts, background jobs, templates, AI helpers |
   | **Maintain** | Updates, health, watched files, backups, notifications |
   | **Protect** | Approvals, access, secrets, rules, keys, the audit log. A number says that something waits for your yes |
@@ -119,10 +119,10 @@ Every page works the same way:
 happen. *Show what runs* shows the exact command.
 
 **Changes that could lock you out go back by themselves.** This is so for firewalls and ports. A bar at the top counts down
-three minutes. Check that you can still sign in (*Open a second shell*), then press **Keep it**. If you do
+three minutes. Check that you can still sign in (*Open a second shell*, on Windows *Floating terminal*), then press **Keep it**. If you do
 nothing, the server undoes the change, even if Fleet can't reach it any more.
 
-**In a small window** the Mac app leaves out what matters least: the side bar goes away (the button at the top brings it back), lists show fewer columns, and details lie over the list instead of beside it.
+**In a small window** the app leaves out what matters least: the side bar goes away (the button at the top brings it back; on Windows its signs stay as long as there is room), lists show fewer columns, and details lie over the list instead of beside it.
 Make the window larger and all of it comes back.
 
 ### What the signs mean
@@ -194,9 +194,9 @@ manage their firewall or check their health yet.
 **What it is for:** working on two servers at the same time.
 
 *Connect*, then *Two servers*, shows two of them side by side, always with the same page of both: their services, files, logs, network, health. A click on a name shows another server there.
-In the Mac app the buttons at the top open a terminal on each, or the files of both, also side by side.
+*Both terminals* opens a terminal on each, and *Both folders* the files of both, also side by side. In a small window the second server stands below the first.
 
-There are quicker ways to it in the Mac app: the tile *Side by side* on the page of a server, and in the list of servers picking two of them with ⌘.
+There are quicker ways to it: the tile *Side by side* on the page of a server, and in the list of servers picking two of them with ⌘ or Ctrl. The app remembers which two they were.
 
 ### Groups
 
@@ -247,10 +247,11 @@ You see who asks, on which servers, and exactly what would run. **Approve** runs
 
 **What it is for:** typing commands on a server yourself.
 
-**A floating terminal** has a window of its own, so you can watch it while you do something else in Fleet. In the Mac app press *Floating terminal* on this page: next to a server, or above an open
-session for a second shell on the same server. It is also in the menu of a right click on a server, in the search, and on ⇧⌘T. *Keep in front* at its top holds it above all other windows, also those of other apps.
+**A floating terminal** has a window of its own, so you can watch it while you do something else in Fleet. Press *Floating terminal* on this page: next to a server, or above an open
+session for a second shell on the same server. It is also in the menu of a right click on a server, in the search, and on ⇧⌘T (Ctrl+Shift+T on Windows). *Keep in front* at its top holds it above all other windows, also those of other apps.
+On Windows it is on the page of a server, too. Closing it ends its shell, and there so does closing the main window.
 
-Every session has a tab and goes on while you look at another page. *Details* shows how the server is doing. *Try something risky* takes a
+Every session has a tab and goes on while you look at another page. *Second terminal* on Windows shows two rows of tabs side by side. *Details* shows how the server is doing. *Try something risky* takes a
 command and one that undoes it; the server runs the second by itself unless you keep the change. *Run on
 several servers* sends one command to many servers and puts equal answers together.
 
@@ -262,19 +263,26 @@ typed into them.
 
 **What it is for:** the files of your computer and of your servers, as in the file manager you know.
 
-At the side are the folders of your computer and your servers. A folder is shown as icons, in a list or in columns; a click on the head of a column of the list sorts
-by it. The lower edge says where you are: click a part to go there.
+It looks and works like the file manager of the system you use, on the Mac as well as on Windows. At the side are the folders of your computer
+and your servers; things can be dropped there, too. A folder is shown in detail, as a list or as icons (on the Mac also in columns), and a click on
+the head of a column sorts by it. Where you are stands at the lower edge on the Mac, and in the address bar above on Windows: click a part to go
+there, or type a path after Ctrl+L.
 
-- **Copy and paste** works between any two places, also with other programs. Dragging does, too: within a server things
-  move (with ⌥ they are copied), to another place they are copied.
-- **When a name is taken,** the app asks: keep both, replace, or skip.
-- **The space bar** shows a file. A text file can be changed there (up to 2 MB); one that somebody else has changed meanwhile is not overwritten.
-- **Return** renames, *Get Info* shows size, date and who may do what, and lets you change that.
-- **There is no trash on a server:** what you delete is gone.
-- **Two folders side by side:** the button with the divided window at the top of the Mac app shows a second one, of another server or of your computer. The name above each
-  folder is a menu with all places. Drag from one to the other. *Compare both folders* (in the menu with the dots) shows what is different, by content and not by date.
+- **Copy and paste** works between any two places, also with other programs. A file of a server is fetched at the moment in which you paste it there.
+  Dragging does the same: within a server things move (with ⌥ or Ctrl they are copied), to another place they are copied.
+- **When a name is taken,** the app asks: replace, keep both, or skip. On Windows it can also ask for each one.
+- **Copies on their way** stand at the lower edge, and can be stopped.
+- **Text files** can be changed in the app (up to 2 MB); one that somebody else has changed meanwhile is not overwritten. On the Mac the space bar
+  shows a file. On Windows a double-click on a file of a server shows it, and *Preview* (Alt+P, or the space bar) shows what is in a file beside the list.
+  Files of your own computer open in their own programs. The Windows app only reads a file whose lines end in more than one way, because changing it there would change them all.
+- Return (Mac) or F2 (Windows) renames. *Get Info* (Mac) or *Properties* (Windows) shows size, date and who may do what, and lets you change that on servers that are not Windows ones.
+- **There is no trash on a server:** what you delete is gone, and the app asks first. On your own Windows computer it goes to the recycle bin without a question.
+- **Two folders side by side:** *Second folder* on Windows, or the button with the divided window at the top of the Mac app, shows a second one, of another server or of
+  your computer. The name above each folder is a menu with all places. Drag from one to the other. *Compare both folders* (in the menu with the dots) shows what is
+  different, by content and not by date.
 - *Kept the same* copies every change from one side to the other as long as the controller runs. One side leads.
   When a lot would be deleted at once, it waits for your yes.
+- The menu with the dots also packs files into an archive, unpacks one, and downloads. **Download** puts a copy into your Downloads folder.
 
 **Behind it:** `fleet file` and `fleet sync`. Copies are checked, and go on where they stopped after a break.
 
@@ -312,7 +320,7 @@ files* chooses a server and then its files.
 | **Scripts** | Commands you keep, to run on servers you choose (`fleet automation`) |
 | **Templates** | What a kind of server needs: its services and open ports. Set up a new one like the others (`fleet template`) |
 
-A playbook can stop and ask you something. The app then sends a notification, and the bottom bar shows that something waits for you.
+A playbook can stop and ask you something. The app then sends a notification, and a number beside *Automate* shows that something waits for you.
 
 ### Security
 
@@ -336,18 +344,22 @@ closes. Anything with consequences still asks first.
 |---|---|---|
 | ⌘K | Ctrl+K | Search |
 | ⌘N | Ctrl+N | Add a server |
-| ⇧⌘N | Ctrl+Shift+N | Make a group |
+| ⇧⌘N | Ctrl+Shift+N | Make a group (in files on Windows: a new folder) |
 | ⌘1 to ⌘7 | Ctrl+1 to Ctrl+7 | Home, Servers, Connect, Automate, Maintain, Protect, Activity |
 | ⌘↑ and ⌘↓ | Alt+Up and Enter | In files: to the folder above, and into the one you picked |
 | Space | Space | In files: look at the one you picked |
 | ⌥⌘N | Ctrl+Shift+N | In files: a new folder |
+| Return | F2 | In files: another name |
+| ⌘C, ⌘X, ⌘V | Ctrl+C, Ctrl+X, Ctrl+V | In files: copy, cut and paste, also with other programs |
+| | Ctrl+L, Ctrl+F | In files: type where to go, and search in the folder |
+| | Alt+Enter | In files: size, date and who may do what |
 | ⇧⌘. | | In files: show hidden ones |
 | ⌘[ and ⌘] | Alt+Left and Alt+Right | Back and forward |
 | ⌘+, ⌘−, ⌘0 | Ctrl++, Ctrl+−, Ctrl+0 | Larger, smaller, usual size |
 | ⌥⌘I | Alt+Shift+P | Show or hide the details of what you pick |
 | ⌘, | | Settings |
 | ⌘T | | A shell on the server you picked |
-| ⇧⌘T | | A floating terminal on it, in a window of its own |
+| ⇧⌘T | Ctrl+Shift+T | A floating terminal on it, in a window of its own |
 | ⇧⌘F | | The files of the server you picked |
 | ⌘U | | Look for updates on the servers you picked |
 | ⇧⌘R | | Restart the servers you picked (asks first) |
@@ -357,8 +369,8 @@ closes. Anything with consequences still asks first.
 | ⌘S | Ctrl+S | Save a playbook or a text file. On the Mac also a script or a template |
 | ⌘Return | Return | Run the command under *Run on several servers* |
 
-In lists, Up and Down move, Return opens and Escape lets go. In the files of the Windows app, F2 renames,
-Delete deletes, F5 reads the folder again, Backspace goes back and Ctrl+C copies the path.
+In lists, Up and Down move, Return opens and Escape lets go. In the files of the Windows app, Delete deletes, F5 reads the folder again,
+Backspace goes back, Ctrl+Shift+C copies the path, and typing letters jumps to a name.
 
 ## Settings
 

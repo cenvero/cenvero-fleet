@@ -24,29 +24,47 @@ public sealed partial class ServerPage : UserControl, IPlace
     private ServerPlace place = new("");
     private AboutServer about = null!;
     private string offered = "";
-    private static readonly string[] Titles = ["Summary", "Services", "Files", "Logs", "Network", "Health", "Changed files"];
+    internal static readonly string[] Titles = ["Summary", "Services", "Files", "Logs", "Network", "Health", "Changed files"];
     private int going;
 
-    public ServerPage()
+    /// <summary>Beside another server: the pages stand above both, and here is told when one of them was chosen in here.</summary>
+    private readonly Action<Part>? turned;
+
+    public ServerPage(Action<Part>? turned = null)
     {
+        this.turned = turned;
         InitializeComponent();
-        Controls.Motion.Follow(Parts);
+        if (IsHalf) Top.Visibility = Visibility.Collapsed;
+        SizeChanged += (_, _) => Shorten();
         ToolTipService.SetToolTip(Parts.Items[(int)Part.Services], Glossary.Services);
         ToolTipService.SetToolTip(Parts.Items[(int)Part.Network], Glossary.OpenPorts);
     }
 
+    private Button? floats;
+    /// <summary>By its name while there is room beside the name of the server.</summary>
+    private void Shorten() { if (floats?.Content is StackPanel words && ActualWidth > 0) words.Children[1].Visibility = ActualWidth >= 600 ? Visibility.Visible : Visibility.Collapsed; }
+
     /// <summary>For the test and the pictures.</summary>
     internal string Server => place.Name;
-    internal FilesPanel? Files => parts.GetValueOrDefault(Part.Files) as FilesPanel;
-    internal void Choose(Part part) => Parts.SelectedItem = Parts.Items[(int)part];
+    internal FilesView? Files => parts.GetValueOrDefault(Part.Files) as FilesView;
+    internal void Choose(Part part)
+    {
+        if (!IsHalf) { Parts.SelectedItem = Parts.Items[(int)part]; return; }
+        Now = part;
+        ShowPart();
+    }
+
+    /// <summary>To another page from in here. Beside another server that one goes along.</summary>
+    private void Turn(Part part) { if (turned is not null) turned(part); else Choose(part); }
 
     public FrameworkElement Details => about;
     /// <summary>What there is to know about the server stands beside its summary, for those who want it.</summary>
-    public bool HasDetails => main.Preferences.ServerMore && Now == Part.Summary && about is not null;
+    private bool IsHalf => turned is not null;
+    public bool HasDetails => !IsHalf && main.Preferences.ServerMore && Now == Part.Summary && about is not null;
     public void LetGo() => TellMore(false);
-    /// <summary>How high the tabs are, see ServerPage.xaml. What lies over the page begins below them.</summary>
-    internal const double Tabs = 40;
-    private Part Now => Parts.SelectedItem is { } item ? (Part)Parts.Items.IndexOf(item) : Part.Summary;
+    /// <summary>How high the tabs are. What lies over the page begins below them.</summary>
+    internal double Tabs => Top.ActualHeight;
+    internal Part Now { get; private set; }
 
     internal void TellMore(bool now)
     {
@@ -56,7 +74,8 @@ public sealed partial class ServerPage : UserControl, IPlace
         main.FitDetails();
     }
 
-    private bool IsThere(Part part) => part switch { Part.Health => main.Model.Has("health"), Part.Changes => main.Model.Has("drift"), _ => true };
+    internal static bool IsOffered(AppModel model, Part part) => part switch { Part.Health => model.Has("health"), Part.Changes => model.Has("drift"), _ => true };
+    private bool IsThere(Part part) => IsOffered(main.Model, part);
     /// <summary>A number stands only where something is wrong.</summary>
     private int Bad(Part part) => part switch
     {
@@ -123,7 +142,7 @@ public sealed partial class ServerPage : UserControl, IPlace
         var model = main.Model;
         var (server, facts) = (model.Server(place.Name), model.Facts.Of(place.Name));
         about.Show();
-        ShowTools(server);
+        if (!IsHalf) ShowTools(server);
         ShowTabs();
         (parts.GetValueOrDefault(Part.Summary) as SummaryPanel)?.Show(server, facts);
         (parts.GetValueOrDefault(Part.Network) as NetworkPanel)?.Show(facts?.Detail?.Record);
@@ -133,7 +152,7 @@ public sealed partial class ServerPage : UserControl, IPlace
     {
         var name = place.Name;
         var lost = server?.Health == Health.Offline;
-        var now = $"{server is null} {lost} {main.Model.HasTerminal(name)}";
+        var now = $"{server is null} {lost} {main.Model.HasTerminal(name)} {main.Model.CanOpenShell(name)}";
         if (now == offered) return;
         offered = now;
         tools.Children.Clear();
@@ -143,6 +162,12 @@ public sealed partial class ServerPage : UserControl, IPlace
         {
             if (main.Model.HasTerminal(name)) tools.Children.Add(Pane.Act("Shell", "\uE756", () => main.OpenTerminal(name)));
             tools.Children.Add(Pane.Act("Files", "\uE8B7", () => Choose(Part.Files)));
+            if (main.Model.CanOpenShell(name))
+            {
+                tools.Children.Add(floats = Pane.Act(TerminalWindow.Called, TerminalWindow.Glyph, () => main.OpenFloating(name)));
+                ToolTipService.SetToolTip(floats, $"{TerminalWindow.Called}. {TerminalWindow.About} ({TerminalWindow.Keys})");
+                Shorten();
+            }
         }
         var more = new Button { Style = Controls.Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 } };
         AutomationProperties.SetName(more, $"More for {name}");
@@ -150,14 +175,26 @@ public sealed partial class ServerPage : UserControl, IPlace
         tools.Children.Add(more);
     }
 
-    private void ChoosePart(SelectorBar sender, SelectorBarSelectionChangedEventArgs args) => ShowPart();
+    /// <summary>Beside another one there is no room for all that is known, so it is told on the page of this one alone.</summary>
+    private void More()
+    {
+        if (IsHalf) { main.Preferences.ServerMore = true; main.Open(place.Name); } else TellMore(true);
+    }
+
+    private void ChoosePart(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        if (Parts.SelectedItem is not { } item) return;
+        Now = (Part)Parts.Items.IndexOf(item);
+        item.StartBringIntoView();
+        ShowPart();
+    }
 
     /// <summary>Shows a folder on the part for files.</summary>
     internal void OpenFolder(string folder)
     {
         place = place with { Folder = folder };
         Files?.Open(folder);
-        Choose(Part.Files);
+        Turn(Part.Files);
     }
 
     /// <summary>Shows the log of a service.</summary>
@@ -165,7 +202,7 @@ public sealed partial class ServerPage : UserControl, IPlace
     {
         log = unit;
         (parts.GetValueOrDefault(Part.Logs) as LogsPanel)?.Choose(unit);
-        Choose(Part.Logs);
+        Turn(Part.Logs);
     }
 
     private string? log;
@@ -173,21 +210,21 @@ public sealed partial class ServerPage : UserControl, IPlace
     /// <summary>Parts are made when they are first looked at and stay until the page is left.</summary>
     private void ShowPart()
     {
-        if (!IsLoaded || Parts.SelectedItem is null) return;
+        if (!IsLoaded) return;
         var part = Now;
         if (!parts.TryGetValue(part, out var view))
         {
             var name = place.Name;
             parts[part] = view = part switch
             {
-                Part.Files => new FilesPanel(name, left.Token, place.Folder),
+                Part.Files => new FilesView(name, left.Token, place.Folder, hasTree: false),
                 Part.Services => new ServicesPanel(name, left.Token, OpenLog),
                 Part.Logs => new LogsPanel(name, left.Token, log),
                 // An older Fleet only knows what it has opened itself.
                 Part.Network => main.Model.Has("ports") ? new PortsPanel(name, left.Token) : new NetworkPanel(name),
                 Part.Health => new HealthPanel(name, left.Token),
                 Part.Changes => new ChangesPanel(name, left.Token),
-                _ => new SummaryPanel(name, OpenLog, () => Choose(Part.Services), () => TellMore(true)),
+                _ => new SummaryPanel(name, OpenLog, Turn, part => (IsThere(part), Bad(part)), More, IsHalf),
             };
             Place.Children.Add(view);
             Show();

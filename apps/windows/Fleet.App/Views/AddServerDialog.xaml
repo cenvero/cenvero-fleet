@@ -54,18 +54,16 @@
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <Border Style="{StaticResource Switch}">
-                        <SelectorBar x:Name="Way" Padding="0" SelectionChanged="WayChanged" AutomationProperties.Name="Sign in with">
-                            <SelectorBarItem IsSelected="True" Style="{StaticResource SwitchItem}" Text="SSH key" />
-                            <SelectorBarItem Style="{StaticResource SwitchItem}" Text="Password" />
-                        </SelectorBar>
-                    </Border>
+                    <SelectorBar x:Name="Way" VerticalAlignment="Center" SelectionChanged="WayChanged" AutomationProperties.Name="Sign in with">
+                        <SelectorBarItem IsSelected="True" Text="SSH key" />
+                        <SelectorBarItem Text="Password" />
+                    </SelectorBar>
                     <Grid x:Name="KeyRow" Grid.Column="1" ColumnSpacing="6">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBox x:Name="KeyFile" FontFamily="{StaticResource Mono}" FontSize="12.5" IsSpellCheckEnabled="False" TextChanged="Changed" AutomationProperties.Name="Key file" />
+                        <TextBox x:Name="KeyFile" VerticalAlignment="Center" FontFamily="{StaticResource Mono}" FontSize="12.5" IsSpellCheckEnabled="False" TextChanged="Changed" AutomationProperties.Name="Key file" />
                         <Button Grid.Column="1" Click="PickKey" Content="Browse" />
                     </Grid>
                     <PasswordBox x:Name="Password" Grid.Column="1" PasswordChanged="PasswordChanged" PlaceholderText="Used once, and not stored" Visibility="Collapsed" AutomationProperties.Name="Password" />

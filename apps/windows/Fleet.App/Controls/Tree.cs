@@ -145,7 +145,8 @@ public sealed partial class FleetTree : UserControl, IDrawn, IOneStop
             shape = TreeShape.Of(groups, width);
             Build();
         }
-        Visibility = shape is null ? Visibility.Collapsed : Visibility.Visible;
+        // Never the tree itself: what is collapsed is not told that there is room again.
+        stage.Visibility = shape is null ? Visibility.Collapsed : Visibility.Visible;
         foreach (var knob in all) Update(knob);
         Mark(main.Model.Marked);
         Wake();

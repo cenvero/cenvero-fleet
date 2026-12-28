@@ -16,7 +16,7 @@ public sealed partial class ComparePage : UserControl, IPlace, IDrawn
     private readonly ServerPicker picker = new();
     private readonly TextBox program = new() { PlaceholderText = "nginx", IsSpellCheckEnabled = false };
     private readonly Button go;
-    private readonly StackPanel form;
+    private readonly Asking form;
     private readonly ContentControl choice = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
     private string what = "", shown = "";
     private bool began;
@@ -29,16 +29,18 @@ public sealed partial class ComparePage : UserControl, IPlace, IDrawn
         program.KeyDown += (_, args) => { if (args.Key == Windows.System.VirtualKey.Enter && go!.IsEnabled) { args.Handled = true; Compare(); } };
         picker.Chosen += _ => Enable();
         go = Pane.Act("Compare", null, Compare, "AccentButton");
-        form = new StackPanel { Margin = new Thickness(0, 0, 0, 20), Children = { Pane.Title("Compare"), Pane.Field("What", new StackPanel { Spacing = 8, Children = { choice, program } }, above: 12), Pane.Field("Where", picker, above: 14), new Border { Margin = new Thickness(0, 16, 0, 0), Child = go } } };
-        sheet.Columns = new(new("answer", "Answer", 200, 1, sorts: false), new("servers", "Servers", 200, 0.8, sorts: false), new("count", "Count", 50, right: true, sorts: false));
-        sheet.Above = above;
+        form = new("What", new StackPanel { Spacing = 8, Children = { choice, program } }, picker, go);
+        sheet.Columns = new(new("answer", "Answer", 200, 1, sorts: false), new("servers", "Servers", 170, 0.8, sorts: false), new("count", "Count", 50, right: true, leaves: 1, sorts: false));
+        // What one came for is first on the page, and the answers stand below it.
+        sheet.Above = new StackPanel { Children = { form, above } };
         sheet.Empty = Bars.Beginning("What runs where?", "Compare the system, the kernel or any program across your servers, and see which one is different");
         sheet.Picks += pane.Show;
         Content = sheet;
     }
 
     public FrameworkElement Details => pane;
-    public bool Needs => true;
+    public bool HasDetails => sheet.Picked is not null;
+    public void LetGo() { sheet.Picked = null; pane.Show(); }
     public bool Land() => picker.Land();
 
     private List<OfferChoice> Choices => main.Model.Jobs.Offer("compare")?.Params.Find(p => p.Id == "what")?.Choices ?? [];
@@ -117,7 +119,7 @@ public sealed partial class ComparePage : UserControl, IPlace, IDrawn
         List<string> servers = picked is null || run is null ? [] : [.. run.Results.Where(r => r.Value?.Text == picked || r.State != JobState.Done && r.Words == picked).Select(r => r.Server)];
         pane.Say("compare", $"{picked} {string.Join(',', servers)}", () =>
         [
-            form,
+            picked is null ? null : Pane.Title(picked),
             picked is null ? null : Pane.Part("On these servers", servers.Take(20).Select(name => Pane.Line(name, "", main.Model.Server(name)?.Group ?? "", go: () => main.Open(name)))),
         ]);
     }
