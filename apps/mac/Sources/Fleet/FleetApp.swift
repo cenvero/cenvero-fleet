@@ -19,7 +19,7 @@ struct FleetApp: App {
                 .frame(minWidth: 560, minHeight: 440)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in model.look(false) }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.look(true) }
-                .onAppear { Look.chosen.apply() }
+                .onAppear { Look.chosen.apply(); FileIcons.prepare() }
                 .task { await Snapshots.takeIfAsked(model) }
                 .task { await LiveTest.runIfAsked(model) }
                 .task { await model.stayConnected() }

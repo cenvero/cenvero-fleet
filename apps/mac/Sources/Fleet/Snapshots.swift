@@ -282,6 +282,9 @@ enum Snapshots {
         files.go("web-01"); model.show(.files)
         guard let web = files.active else { return check("a folder opens", false) }
         await wait("a server shows its folder", "\(web.path)") { web.path == "/srv/shop" && web.entries.count == 9 }
+        #if arch(arm64) // the Intel build machines never answer when they are asked for an icon, and the app goes on
+        await wait("the icons of the system arrive") { IconStore.shared.has(.folder) && IconStore.shared.has(FileNames.type(of: "app.js")) }
+        #endif
         web.selection = ["app.js", "config.yaml"]
         _ = model.copyFiles(web)
         await web.load("/srv/shop/css", nil)
