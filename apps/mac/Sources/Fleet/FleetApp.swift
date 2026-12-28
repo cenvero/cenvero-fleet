@@ -16,7 +16,7 @@ struct FleetApp: App {
                     if let server = model.guardedServer { NewGuardedChange(server: server).environment(model) }
                 }
                 .environment(model).id(model.zoom)
-                .frame(minWidth: 900, minHeight: 600)
+                .frame(minWidth: 560, minHeight: 440)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in model.look(false) }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.look(true) }
                 .onAppear { Look.chosen.apply() }

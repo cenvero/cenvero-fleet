@@ -47,6 +47,13 @@ final class FilesModel {
         if isLeft { left = Browser(server: server) } else { right = Browser(server: server) }
     }
     func closeRight() { right = nil; isRight = false }
+    /// Two folders side by side: another server, or this Mac, beside what is open.
+    func two(_ on: Bool, _ model: AppModel) {
+        guard on else { return closeRight() }
+        let here = left?.server ?? ""
+        if !here.isEmpty, let other = model.partner(of: here) { return put(other, left: false) }
+put(here.isEmpty ? model.servers.first { $0.health != .offline }?.name ?? "" : "", left: false)
+    }
     /// Shows another place in the side one works in.
     func go(_ server: String, _ path: String? = nil) {
         same = false
@@ -87,21 +94,25 @@ nonisolated enum Dropped: Transferable {
 /// a second one beside it when somebody wants it.
 struct FilesPage: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.pageWidth) private var width
+    private var small: Bool { width < 700 }
+    private var narrow: Bool { width < 560 }
 
     var body: some View {
         @Bindable var files = model.files
         HStack(spacing: 0) {
-            Places().frame(width: 212 * Metrics.zoom)
-            Ink.line.frame(width: 1)
+            // Two folders need the room, and each has the places in its head.
+            if files.right == nil || files.same, !small { Places().frame(width: 200 * Metrics.zoom); Ink.line.frame(width: 1) }
             if files.same, model.features.has("syncs") {
                 VStack(spacing: 0) {
                     Intro(text: "Folders that Fleet keeps the same here and there, as long as the controller runs") { Button("Keep a folder the same") { files.beginning = FilesModel.Pair.empty }.buttonStyle(.normal) }
                     SyncList { files.beginning = FilesModel.Pair.empty }
                 }
             } else {
-                HStack(spacing: 0) {
+                let layout = narrow ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+                layout {
                     if let left = files.left { side(left, false) }
-                    if let right = files.right { Ink.line.frame(width: 1); side(right, true) }
+                    if let right = files.right { if narrow { Ink.line.frame(height: 1) } else { Ink.line.frame(width: 1) }; side(right, true) }
                 }
             }
         }
@@ -114,21 +125,26 @@ struct FilesPage: View {
         .onAppear { if files.left == nil { files.begin(model.servers.first { $0.health != .offline }?.name ?? "") } }
     }
 
+    private func change(_ right: Bool, _ server: String) { model.files.put(server, left: !right); model.files.isRight = right }
     private func side(_ browser: Browser, _ right: Bool) -> some View {
         VStack(spacing: 0) {
-            if model.files.right != nil {
+            if model.files.right != nil || small {
                 HStack(spacing: 7) {
-                    Image(nsImage: FileIcons.folder).resizable().frame(width: 16, height: 16)
-                    Text(browser.title).fontWeight(.semibold)
-                    Text(browser.server.isEmpty ? "This Mac" : browser.server).foregroundStyle(.secondary)
+                    Menu {
+                        Button("This Mac") { change(right, "") }
+                        Divider()
+                        ForEach(model.servers.filter { $0.health != .offline }) { server in Button(server.name) { change(right, server.name) } }
+                    } label: { Label(browser.server.isEmpty ? "This Mac" : browser.server, systemImage: browser.server.isEmpty ? "laptopcomputer" : "server.rack").font(.sized(14, .semibold)) }.menuStyle(.button).buttonStyle(.plain).fixedSize().help("Show another place on this side")
+                    Image(systemName: "chevron.right").font(.sized(9, .semibold)).foregroundStyle(.tertiary)
+                    Text(browser.title).foregroundStyle(.secondary)
                     Spacer()
                     if right { Button { model.files.closeRight() } label: { Image(systemName: "xmark").font(.sized(10, .bold)).frame(width: 24, height: 24).contentShape(Rectangle()) }.buttonStyle(.plain).foregroundStyle(.secondary).help("Close this side") }
                 }
-                .font(.sized(13)).lineLimit(1).padding(.horizontal, 12).frame(height: 34 * Metrics.zoom).background(model.files.isRight == right ? Ink.picked : .clear)
+                .font(.sized(13)).lineLimit(1).padding(.horizontal, 14).frame(height: 40 * Metrics.zoom).background(model.files.right != nil && model.files.isRight == right ? Ink.picked : Ink.hover)
             }
             FilePane(browser: browser).id(ObjectIdentifier(browser))
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .fitted()
         .simultaneousGesture(TapGesture().onEnded { model.files.isRight = right })
     }
 }

@@ -53,7 +53,7 @@ struct Reader: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity).foregroundStyle(Ink.text).background(Ink.terminal).environment(\.colorScheme, .dark)
         }
-        .frame(width: 900, height: 660).background(Ink.raised).interactiveDismissDisabled(changed || busy)
+        .frame(minWidth: 520, idealWidth: 900, maxWidth: .infinity, minHeight: 380, idealHeight: 660, maxHeight: .infinity).background(Ink.raised).interactiveDismissDisabled(changed || busy)
         .task { await read() }
         .confirmationDialog("Leave without saving?", isPresented: $leaving) { Button("Leave", role: .destructive) { original = nil } } message: { Text("What you changed will be lost") }
         .confirmationDialog("Write over the file itself?", isPresented: $replacing) { Button("Write over it") { save(inPlace: true) } } message: { Text("The server cannot swap this file in one go. If the connection breaks meanwhile, the file can be incomplete") }

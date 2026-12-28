@@ -16,7 +16,7 @@ enum Room: String, CaseIterable, Hashable {
     /// What is inside, in the words one looks for.
     var inside: String {
         switch self {
-        case .connect: "Terminal, files, tunnels"
+        case .connect: "Terminal, files, two servers"
         case .automate: "Playbooks, schedules, scripts"
         case .maintain: "Updates, health, backups"
         case .protect: "Access, secrets, rules"
@@ -35,9 +35,10 @@ enum Room: String, CaseIterable, Hashable {
         case .connect: [
             Destination(title: "Terminal", symbol: "terminal", page: .terminal, about: "Type commands on a server yourself", also: "shell ssh"),
             Destination(title: "Files", symbol: "folder", page: .files, about: "Copy files to and from a server, and change them", also: "sftp upload download edit"),
+            Destination(title: "Two servers", symbol: "rectangle.split.2x1", page: .pair, about: "Side by side, always with the same page of both", also: "pair beside split both compare"),
             Destination(title: "Tunnels", symbol: "point.topleft.down.to.point.bottomright.curvepath", page: .tunnels, needs: "tunnels", about: "Reach a database or a page that only the server can reach", also: "port forward"),
             Destination(title: "Run a command", symbol: "chevron.right.square", page: .run, about: "One command on many servers, and equal answers together", also: "exec several all"),
-            Destination(title: "Compare", symbol: "square.split.2x1", page: .compare, about: "See in what two servers differ", also: "diff version package")]
+            Destination(title: "Compare", symbol: "square.split.2x1", page: .compare, about: "See in what your servers differ", also: "diff version package")]
         case .automate: [
             Destination(title: "Playbooks", symbol: "list.bullet.rectangle", page: .automation, automation: .playbooks, about: "Several steps in a row, on as many servers as you like", also: "ansible"),
             Destination(title: "Schedules", symbol: "clock", page: .automation, automation: .schedules, needs: "schedules", about: "Something a server does every night, or every Monday", also: "cron timer nightly"),
@@ -115,6 +116,7 @@ extension AppModel {
         case .servers: return count(servers.count, "server", "servers")
         case .approvals: let n = approvals.count { $0.status == "pending" }; return (n == 0 ? "" : "\(n) waiting for you", n > 0)
         case .terminal: return count(terminals.sessions.count, "open", "open")
+        case .pair: return (both.map { "\($0.first) and \($0.second)" } ?? "", false)
         case .files: return count(moving.count, "being copied", "being copied")
         case .tunnels: return count(f.tunnels.count(where: \.isOpen), "open", "open")
         case .health: guard let health = glance.health else { return ("", false) }; return health.problems > 0 ? ("\(health.problems) to look at", true) : (health.ok > 0 ? "All fine" : "", false)
@@ -188,7 +190,7 @@ struct Tiles: View {
     @Environment(AppModel.self) private var model
     var places: [Destination]
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 280 * Metrics.zoom), spacing: 16, alignment: .top)], spacing: 16) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 226 * Metrics.zoom), spacing: 16, alignment: .top)], spacing: 16) {
             ForEach(places, id: \.self) { place in
                 let standing = model.standing(place)
                 Tile(symbol: place.symbol, title: place.title, about: place.about, state: standing.words, asks: standing.asks) { model.visit(place) }

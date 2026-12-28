@@ -30,6 +30,10 @@ public struct Server: Identifiable, Hashable, Sendable {
     /// The agent has no terminal on Windows, and none for a server that connects by itself.
     public var hasTerminal: Bool { os != "windows" && !callsHome }
     public var hasTunnels: Bool { !callsHome }
+    /// To sort by; one without a reading comes last.
+    public var cpuOrder: Double { cpu ?? -1 }
+    public var memoryOrder: Double { memory ?? -1 }
+    public var diskOrder: Double { disk ?? -1 }
 
     public init(name: String, group: String, system: String, doing: String, health: Health = .ok,
                 cpu: Double?, memory: Double?, disk: Double?, uptime: String, cpuHistory: [Double] = [], os: String = "") {

@@ -54,8 +54,7 @@ struct ActivityView: View {
                 Menu {
                     Picker("Kind", selection: $kind) { Text("Everything").tag(""); ForEach(kinds, id: \.self) { Text(Self.words($0)).tag($0) } }.pickerStyle(.inline)
                     Picker("Server", selection: $server) { Text("All servers").tag(""); ForEach(names, id: \.self) { Text($0).tag($0) } }.pickerStyle(.menu)
-                } label: { HStack(spacing: 7) { Text("Filter"); Image(systemName: "chevron.down").font(.sized(9, .bold)).foregroundStyle(Ink.text3) } }
-                    .menuStyle(.button).buttonStyle(.normal).menuIndicator(.hidden).fixedSize().help("Only some kinds, or one server").accessibilityLabel("Filter")
+                } label: { Text("Filter") }.menuButton().help("Only some kinds, or one server").accessibilityLabel("Filter")
                 Spacer(minLength: 8)
                 Button(load ? "Hide how busy they were" : "How busy they were") { load.toggle(); focus = nil }.buttonStyle(.quiet).help("Every server over the time shown")
             }.padding(.horizontal, Metrics.edge)

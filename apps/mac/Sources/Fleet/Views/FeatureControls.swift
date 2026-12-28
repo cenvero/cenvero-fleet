@@ -92,12 +92,115 @@ extension AppModel {
     }
 }
 
-extension View {
-    func column(_ width: CGFloat = 0, end: Bool = false) -> some View {
-        let alignment: Alignment = end ? .trailing : .leading
-        return frame(width: width > 0 ? width * Metrics.zoom : nil, alignment: alignment)
-            .frame(maxWidth: width == 0 ? .infinity : nil, alignment: alignment)
+/// How wide the part of the window is that a page has for itself.
+private struct PageWidth: EnvironmentKey { static let defaultValue: CGFloat = 1000 }
+extension EnvironmentValues { var pageWidth: CGFloat { get { self[PageWidth.self] } set { self[PageWidth.self] = newValue } } }
+
+/// Takes exactly the room there is. Without it a long sentence or a wide row makes
+/// a page larger than a small window, and the window shows only its middle.
+private struct Fitted: ViewModifier {
+    func body(content: Content) -> some View {
+        GeometryReader { box in
+            content.environment(\.pageWidth, box.size.width).frame(width: box.size.width, height: box.size.height, alignment: .topLeading)
+                // Lists of the system reach under the side bar, take that for room they have,
+                // and lose their last columns. Here the page ends where the side bar begins.
+                .padding(.leading, box.safeAreaInsets.leading).padding(.trailing, box.safeAreaInsets.trailing).ignoresSafeArea(.container, edges: .horizontal)
+        }
+        .clipped()
     }
+}
+extension View { func fitted() -> some View { modifier(Fitted()) } }
+
+extension NSTableView {
+    /// Where the last column ends, with the same margin after it as before the first one.
+    var columnsEnd: CGFloat { numberOfColumns == 0 ? 0 : rect(ofColumn: numberOfColumns - 1).maxX + rect(ofColumn: 0).minX }
+    /// How much of it one can see: a list can reach under something else.
+    var shownWidth: CGFloat { enclosingScrollView.map { $0.contentView.bounds.width - $0.contentInsets.left - $0.contentInsets.right } ?? bounds.width }
+}
+
+/// Gives one column of a table what the others leave. By itself a table keeps the
+/// widths it once had, and what no longer fits is cut off when the window shrinks.
+private struct FillingColumn: NSViewRepresentable {
+    var title: String
+    var least: CGFloat
+    /// What the others depend on: with it their number changes.
+    var width: CGFloat
+
+    func makeNSView(context: Context) -> Marker { Marker() }
+    func updateNSView(_ view: Marker, context: Context) { (view.title, view.least) = (title, least); view.fitSoon() }
+
+    /// Lies behind the table, as large as it.
+    final class Marker: NSView {
+        var title = "", least: CGFloat = 100
+        private var waits = false
+        private weak var watched: NSTableView?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func setFrameSize(_ size: NSSize) { super.setFrameSize(size); fitSoon() }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); fitSoon() }
+
+        func fitSoon() {
+            guard !waits else { return }
+            waits = true
+            // The columns come and go in the same turn: after it.
+            DispatchQueue.main.async { [weak self] in self?.waits = false; self?.fit() }
+        }
+        /// The table has another width: columns were added, or somebody pulls at one.
+        @objc private func changed() { if NSApp.currentEvent?.type != .leftMouseDragged || window?.inLiveResize == true { fitSoon() } }
+
+        private func fit() {
+            guard window != nil else { return }
+            guard let table, let clip = table.enclosingScrollView?.contentView, clip.bounds.width > 0, let column = table.tableColumns.first(where: { $0.title == title }) else { return again() }
+            tries = 0
+            if table !== watched {
+                NotificationCenter.default.removeObserver(self)
+                watched = table
+                // Its own width, and that of the place it is in: either can change without the other.
+                for view in [table, clip] {
+                    view.postsFrameChangedNotifications = true
+                    NotificationCenter.default.addObserver(self, selector: #selector(changed), name: NSView.frameDidChangeNotification, object: view)
+                }
+            }
+            table.columnAutoresizingStyle = .noColumnAutoresizing
+            let over = table.columnsEnd - table.shownWidth
+            guard abs(over) >= 1 else { return }
+            let now = max(least, column.width - over), rest = over - (column.width - now)
+            column.width = now
+            // Not enough: the others give what they can.
+            let others = table.tableColumns.filter { $0 !== column }, room = others.reduce(0) { $0 + max(0, $1.width - $1.minWidth) }
+            if rest > 0, room > 0 { for other in others { other.width -= max(0, other.width - other.minWidth) * min(1, rest / room) } }
+        }
+        /// The table is not there yet.
+        private var tries = 0
+        private func again() {
+            guard tries < 20 else { return }
+            tries += 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.fitSoon() }
+        }
+        /// The table in front of this view, not the one of the page beside it.
+        private var table: NSTableView? {
+            let here = convert(bounds, to: nil)
+            func find(_ view: NSView) -> NSTableView? {
+                if let table = view as? NSTableView, table.tableColumns.contains(where: { $0.title == title }), let scroll = table.enclosingScrollView, scroll.convert(scroll.bounds, to: nil).insetBy(dx: -4, dy: -4).contains(CGPoint(x: here.midX, y: here.midY)) { return table }
+                return view.subviews.lazy.compactMap(find).first
+            }
+            return window?.contentView.flatMap(find)
+        }
+    }
+}
+extension View { func filling(_ column: String, least: CGFloat, width: CGFloat) -> some View { background(FillingColumn(title: column, least: least, width: width)) } }
+
+/// How much narrower the columns of a list are than they would like to be.
+private struct ColumnScale: EnvironmentKey { static let defaultValue: CGFloat = 1 }
+extension EnvironmentValues { var columnScale: CGFloat { get { self[ColumnScale.self] } set { self[ColumnScale.self] = newValue } } }
+private struct Column: ViewModifier {
+    @Environment(\.columnScale) private var scale
+    var width: CGFloat
+    var alignment: Alignment
+    func body(content: Content) -> some View { content.frame(width: width > 0 ? max(min(width, 84), width * scale) * Metrics.zoom : nil, alignment: alignment).frame(maxWidth: width == 0 ? .infinity : nil, alignment: alignment) }
+}
+
+extension View {
+    func column(_ width: CGFloat = 0, end: Bool = false) -> some View { modifier(Column(width: width, alignment: end ? .trailing : .leading)) }
 
     func codeField(_ label: String, height: CGFloat = 140) -> some View {
         font(.code()).scrollContentBackground(.hidden).autocorrectionDisabled()
@@ -106,32 +209,15 @@ extension View {
     }
 }
 
-/// Split hides its inspector at the minimum window width. Keep actions below the list then.
+/// A list with its details, in the type of a page.
 struct WorkSplit<List: View, Details: View>: View {
-    @Environment(AppModel.self) private var model
     var tabs = true
     /// See Split.
     var beside = true
     var close: (() -> Void)?
     @ViewBuilder var list: List
     @ViewBuilder var details: Details
-
-    var body: some View {
-        GeometryReader { box in
-            Split(beside: beside, close: close) {
-                VStack(spacing: 0) {
-                    list.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    if box.size.width < 780 && model.details && beside {
-                        Ink.line.frame(height: 1)
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 0) { details }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
-                        }.frame(height: box.size.height * 0.43)
-                    }
-                }
-            } details: { details }
-        }
-        .font(.reading).monospacedDigit().tint(Ink.text2)
-    }
+    var body: some View { Split(beside: beside, close: close) { list } details: { details }.font(.reading).monospacedDigit().tint(Ink.text2) }
 }
 
 struct Columns<Content: View>: View {
@@ -143,68 +229,48 @@ struct Columns<Content: View>: View {
     }
 }
 
+/// On the strong colour of a selection everything is white, as in every list of the system.
+private struct OnSelection: ViewModifier {
+    @Environment(\.backgroundProminence) private var prominence
+    func body(content: Content) -> some View { content.brightness(prominence == .increased ? 1 : 0) }
+}
+extension View { func onSelection() -> some View { modifier(OnSelection()) } }
+
+/// A list of the system: with its selection, its keys and its behaviour.
 struct Rows<Item: Identifiable, Header: View, Cells: View>: View {
     @Environment(AppModel.self) private var model
     var items: [Item]
     @Binding var selection: Item.ID?
+    /// How wide it would like to be; in less room its columns become narrower.
     var width: CGFloat = 560
     var open: ((Item) -> Void)? = nil
     var section: (first: Item.ID, title: String, count: Int)? = nil
     @ViewBuilder var header: Header
     @ViewBuilder var cells: (Item) -> Cells
-    @FocusState private var focused: Bool
-    @Namespace private var glide
 
     var body: some View {
         GeometryReader { box in
-            ScrollViewReader { reader in
-                ScrollView(box.size.width < width * Metrics.zoom ? [.vertical, .horizontal] : .vertical) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        header
-                        ForEach(items) { item in row(item) }
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                if !items.isEmpty {
+                    List(selection: Binding(get: { selection }, set: { now in if now != nil, !model.details { model.details = true }; selection = now })) {
+                        let cutAt = section.flatMap { section in items.firstIndex { $0.id == section.first } } ?? items.endIndex
+                        ForEach(items[..<cutAt]) { row($0) }
+                        if let section, cutAt < items.endIndex {
+                            Section { ForEach(items[cutAt...]) { row($0) } } header: { Text("\(section.title)  \(Text("\(section.count)").foregroundStyle(Ink.text3))").font(.heading).foregroundStyle(Ink.text).padding(.leading, Metrics.edge - 20).padding(.vertical, 6) }
+                        }
                     }
-                    .frame(width: max(box.size.width, width * Metrics.zoom), alignment: .topLeading).frame(minHeight: box.size.height, alignment: .topLeading)
-                }
-                .moves(.pick, selection).focusable().focused($focused).focusEffectDisabled()
-                .onMoveCommand { direction in
-                    guard !items.isEmpty, direction == .up || direction == .down else { return }
-                    let index = items.firstIndex { $0.id == selection }
-                    let next = index.map { $0 + (direction == .up ? -1 : 1) } ?? 0
-                    let item = items[min(items.count - 1, max(0, next))]
-                    pick(item)
-                    reader.scrollTo(item.id)
-                }
-                .onKeyPress(.return) {
-                    guard let item = items.first(where: { $0.id == selection }) ?? items.first else { return .ignored }
-                    pick(item); open?(item)
-                    return .handled
-                }
-                .onKeyPress(.escape) {
-                    guard selection != nil else { return .ignored }
-                    selection = nil
-                    return .handled
-                }
+                    .listStyle(.inset).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, Metrics.row)
+                    .contextMenu(forSelectionType: Item.ID.self) { _ in } primaryAction: { ids in if let item = items.first(where: { ids.contains($0.id) }) { open?(item) } }
+                    .onKeyPress(.escape) { guard selection != nil else { return .ignored }; selection = nil; return .handled }
+                } else { Spacer(minLength: 0) }
             }
+            .environment(\.columnScale, min(1, max(0.5, box.size.width / (width * Metrics.zoom))))
         }
     }
 
-    @ViewBuilder private func row(_ item: Item) -> some View {
-        if let section, section.first == item.id {
-            Head(section.title, more: String(section.count), height: Metrics.tall)
-            Ink.line.frame(height: 1)
-        }
-        Line(picked: selection == item.id, glide: glide) { cells(item) }
-            .onTapGesture(count: 2) { pick(item); open?(item) }
-            .simultaneousGesture(TapGesture().onEnded { pick(item) })
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(selection == item.id ? .isSelected : [])
-            .accessibilityAction { pick(item); open?(item) }
-            .id(item.id)
-    }
-
-    private func pick(_ item: Item) {
-        if !model.details { model.details = true }
-        selection = item.id
-        focused = true
+    private func row(_ item: Item) -> some View {
+        HStack(spacing: 0) { cells(item) }.font(.reading).lineLimit(1).frame(maxWidth: .infinity, minHeight: Metrics.row - 8, alignment: .leading).contentShape(Rectangle()).onSelection()
+            .listRowInsets(EdgeInsets(top: 0, leading: Metrics.edge - 10, bottom: 0, trailing: Metrics.edge - 10)).tag(item.id)
     }
 }

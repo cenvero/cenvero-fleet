@@ -4,17 +4,17 @@
 import FleetKit
 import SwiftUI
 
-/// Above a list: what the page is for, in a sentence, and what can be made here.
+/// What a page is for, in a sentence above its list, and what can be made on it.
 struct Intro<Actions: View>: View {
     var text: String
     @ViewBuilder var actions: Actions
     var body: some View {
-        HStack(spacing: 8) {
-            Text(text).font(.reading).foregroundStyle(Ink.text2).lineLimit(2).help(text)
-            Spacer(minLength: 16)
-            actions
+        // In a small window the buttons go below the sentence.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) { Text(text).lineLimit(1).fixedSize(); Spacer(minLength: 16); actions }
+            VStack(alignment: .leading, spacing: 10) { Text(text).fixedSize(horizontal: false, vertical: true); HStack(spacing: 10) { actions } }
         }
-        .padding(.horizontal, Metrics.edge).frame(minHeight: 54 * Metrics.zoom).overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
+        .font(.reading).foregroundStyle(Ink.text2).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).padding(.horizontal, Metrics.edge).padding(.vertical, 12).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -65,8 +65,7 @@ struct WatchedPage: View {
             Intro(text: "Files you choose, such as a configuration. Fleet says when one has changed, and can put the old one back") {
                 if asked { ProgressView().controlSize(.small) }
                 if !rows.isEmpty { Button("Look now") { asked = true; model.attempt { defer { asked = false }; try await model.client?.checkFiles(); try await model.features.refresh(["drift"]) } }.buttonStyle(.normal).disabled(asked) }
-                Menu { ForEach(model.servers.filter { $0.os != "windows" }) { server in Button(server.name) { model.open(server.name, .changes) } } } label: { HStack(spacing: 7) { Text("Watch files"); Image(systemName: "chevron.down").font(.sized(9, .bold)).foregroundStyle(Ink.text3) } }
-                    .menuStyle(.button).buttonStyle(.normal).menuIndicator(.hidden).fixedSize().help("On which server")
+                Menu { ForEach(model.servers.filter { $0.os != "windows" }) { server in Button(server.name) { model.open(server.name, .changes) } } } label: { Text("Watch files") }.menuButton().help("On which server")
             }
             if rows.isEmpty { Beginning(title: "No files are watched", text: "Choose a server above, and then its files") { EmptyView() } }
             ScrollView {

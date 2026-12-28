@@ -68,7 +68,7 @@ struct Notice: Identifiable, Equatable {
 
 @Observable
 final class AppModel {
-    enum Page: Hashable { case home, servers, activity, updates, approvals, terminal, files, tunnels, automation, security, compare, run, health, watched, backups, notices, helpers, group(String), room(Room), everything }
+    enum Page: Hashable { case home, servers, activity, updates, approvals, terminal, files, pair, tunnels, automation, security, compare, run, health, watched, backups, notices, helpers, group(String), room(Room), everything }
     /// The parts of a server's page.
     enum Part: String, CaseIterable { case overview = "Summary", services = "Services", files = "Files", logs = "Logs", network = "Network", health = "Health", changes = "Changed files" }
 
@@ -90,6 +90,21 @@ final class AppModel {
     /// The servers that are opened on top of the page.
     var path: [String] = []
     var part = Part.overview
+    /// The two servers of the page that shows two at once.
+    var pair = UserDefaults.standard.stringArray(forKey: "pair") ?? [] { didSet { UserDefaults.standard.set(pair, forKey: "pair") } }
+    /// Those two, or two that belong together as long as nobody has chosen.
+    var both: (first: String, second: String)? {
+        if pair.count == 2, pair[0] != pair[1], pair.allSatisfy({ server($0) != nil }) { return (pair[0], pair[1]) }
+        let up = servers.filter { $0.health != .offline }
+        return (up.isEmpty ? servers : up).lazy.compactMap { one in self.partner(of: one.name).map { (one.name, $0) } }.first
+    }
+    /// The server one most likely wants to see beside this one: from its group if there is one.
+    func partner(of name: String) -> String? {
+        let others = servers.filter { $0.name != name }, up = others.filter { $0.health != .offline }, group = server(name)?.group ?? ""
+        return (up.first { !group.isEmpty && $0.group == group } ?? up.first ?? others.first)?.name
+    }
+    /// Two servers next to each other, each with the same page.
+    func open(_ name: String, beside other: String, _ part: Part = .overview) { pair = [name, other]; go(to: Place(page: .pair, path: [], part: part)) }
     /// The servers that are picked in a list.
     var marked: Set<String> = []
     var columns = NavigationSplitViewVisibility.all

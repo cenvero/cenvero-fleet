@@ -28,28 +28,37 @@ struct ServersView: View {
         let fitting = all.filter { server in fits(server, only) && looked.allSatisfy { "\(server.name) \(server.group) \(server.system) \(server.doing)".lowercased().contains($0) } }
         Split(beside: !model.marked.isEmpty, close: { model.marked = [] }) {
             VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    FilterField(prompt: "Find a server", text: $words).frame(maxWidth: 220)
-                    if model.groups.count > 1 {
-                        let group = Binding<String>(get: { if case .group(let name) = model.page { name } else { "" } }, set: { model.show($0.isEmpty ? .servers : .group($0)) })
-                        if model.groups.count < 5 { Switcher(options: [("", "All")] + model.groups.map { ($0, $0) }, chosen: group) } else { Choice("Group", [("", "All groups")] + model.groups.map { ($0, $0) }, group) }
-                    }
-                    if only != .all {
-                        Button { only = .all } label: { HStack(spacing: 6) { Text(only == .problems ? "With problems" : "With updates"); Image(systemName: "xmark").font(.sized(9, .bold)) } }.buttonStyle(.normal).accessibilityLabel("Show all again")
-                    }
-                    Spacer(minLength: 0)
-                    if case .group(let name) = model.page { Button("Change group") { model.editGroup(name) }.buttonStyle(.normal) } else { Button("New group") { model.newGroup(with: model.marked.sorted()) }.buttonStyle(.normal) }
-                    look
+                // The groups are buttons while there is room, then a menu.
+                ViewThatFits(in: .horizontal) {
+                    if model.groups.count < 5 { head(buttons: true, making: true) }
+                    head(buttons: false, making: true)
+                    head(buttons: false, making: false)
                 }
-                .padding(.horizontal, Metrics.edge).frame(height: 72)
+                .padding(.horizontal, Metrics.edge).frame(height: 58)
                 if fitting.isEmpty {
                     Beginning(title: all.isEmpty ? "No servers here" : "Nothing fits", text: all.isEmpty ? "Fleet needs an address and a way to sign in once." : "No server has this in its name, role or system.") {
                         if all.isEmpty { Button("Add a server") { model.addingServer = true }.buttonStyle(.strong) } else { Button("Show all") { words = ""; only = .all }.buttonStyle(.normal) }
                     }
-                } else if shown == "machines", model.features.has("inventory") { MachineTable(servers: fitting) } else { ScrollView { ServerTable(servers: fitting, whole: whole) } }
+                } else if shown == "machines", model.features.has("inventory") { MachineTable(servers: fitting) } else { ServerTable(servers: fitting, whole: whole) }
             }
         } details: {
             if model.marked.count > 1 { SeveralDetails() } else if let server = model.taken { ServerDetails(server: server) }
+        }
+    }
+
+    private func head(buttons: Bool, making: Bool) -> some View {
+        HStack(spacing: 10) {
+            FilterField(prompt: "Find a server", text: $words).frame(minWidth: 130, idealWidth: 150, maxWidth: 230)
+            if model.groups.count > 1 {
+                let group = Binding<String>(get: { if case .group(let name) = model.page { name } else { "" } }, set: { model.show($0.isEmpty ? .servers : .group($0)) })
+                if buttons { Switcher(options: [("", "All")] + model.groups.map { ($0, $0) }, chosen: group) } else { Choice("Group", [("", "All groups")] + model.groups.map { ($0, $0) }, group) }
+            }
+            if only != .all {
+                Button { only = .all } label: { HStack(spacing: 6) { Text(only == .problems ? "With problems" : "With updates"); Image(systemName: "xmark").font(.sized(9, .bold)) } }.buttonStyle(.normal).accessibilityLabel("Show all again")
+            }
+            Spacer(minLength: 0)
+            if making { if case .group(let name) = model.page { Button("Change group") { model.editGroup(name) }.buttonStyle(.normal) } else { Button("New group") { model.newGroup(with: model.marked.sorted()) }.buttonStyle(.normal) } }
+            look
         }
     }
 
@@ -62,124 +71,56 @@ struct ServersView: View {
             if shown == "machines" {
                 Button("Save as a table (CSV)…") { MachineTable.save("csv", model) }; Button("Save as JSON…") { MachineTable.save("json", model) }
             } else { Toggle("More columns", isOn: $whole) }
-        } label: { HStack(spacing: 7) { Text("View"); Image(systemName: "chevron.down").font(.sized(9, .bold)).foregroundStyle(Ink.text3) } }
-            .menuStyle(.button).buttonStyle(.normal).menuIndicator(.hidden).fixedSize().help("What the list shows").accessibilityLabel("What the list shows")
+        } label: { Text("View") }.menuButton().help("What the list shows").accessibilityLabel("What the list shows")
     }
 }
 
-/// Servers under each other, by group, with their readings on one scale.
+/// The servers in a table of the system: click on a head to sort, with ⌘ or ⇧ pick
+/// several. What does not fit into a small window is left out.
 struct ServerTable: View {
     @Environment(AppModel.self) private var model
     var servers: [Server]
-    /// With bars, the last day and the updates; otherwise three figures.
+    /// With the last day and the updates, too.
     var whole = false
-    /// How wide the last one was, so that a new one is laid out only once.
-    private static var known: CGFloat = 900
-    @State private var width = Self.known
-    @AppStorage("serverOrder") private var order = Order.name
-    @FocusState private var focused: Bool
-    @Namespace private var glide
-
-    enum Order: String { case name, cpu, memory, disk, updates }
-
-    private func sorted(_ servers: [Server]) -> [Server] {
-        switch order {
-        case .name: servers
-        case .cpu: servers.sorted { ($0.cpu ?? -1) > ($1.cpu ?? -1) }
-        case .memory: servers.sorted { ($0.memory ?? -1) > ($1.memory ?? -1) }
-        case .disk: servers.sorted { ($0.disk ?? -1) > ($1.disk ?? -1) }
-        case .updates: servers.sorted { model.updates($0.name) > model.updates($1.name) }
-        }
-    }
+    @State private var order = [KeyPathComparator(\Server.name, comparator: .localizedStandard)]
+    @Environment(\.pageWidth) private var width
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        // In another order than by name the groups would tear apart what is compared.
-        let groups = order == .name && whole ? servers.reduce(into: [String]()) { if !$0.contains($1.group) { $0.append($1.group) } } : [""]
-        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
-            heads
-            ForEach(groups, id: \.self) { name in
-                let members = !name.isEmpty ? servers.filter { $0.group == name } : sorted(servers)
-                Section {
-                    ForEach(members) { ServerLine(server: $0, width: width, whole: whole, glide: model.marked.count == 1 ? glide : nil) }
-                } header: {
-                    if groups.count > 1 {
-                        HStack(spacing: 7) { Text(name).foregroundStyle(Ink.text2); Text("\(members.count)").foregroundStyle(Ink.text3) }
-                            .font(.sized(12.5, .medium)).padding(.horizontal, Metrics.edge).frame(maxWidth: .infinity, alignment: .leading).frame(height: 30)
-                            .background(Ink.hover).background(Ink.ground).overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
-                    }
-                }
+        @Bindable var model = model
+        let limits = model.features.limits, tight = width < 700, name: CGFloat = tight ? 130 : 170
+        // What is left for the sentence once the others have what they need.
+        let left = max(130, width - name - (width > 520 ? 270 : 0) - (width > 860 ? 130 : 0) - (whole && width > 980 ? 230 : 0) - 40)
+        Table(of: Server.self, selection: $model.marked, sortOrder: $order) {
+            TableColumn("Name", value: \.name, comparator: .localizedStandard) { server in
+                HStack(spacing: 9) { Sign(server.health); Text(server.name).fontWeight(.medium) }.padding(.vertical, 9).onSelection()
             }
-        }
-        .moves(.pick, model.marked)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0; Self.known = $0 }
-        .focusable().focused($focused).focusEffectDisabled()
-        .onMoveCommand { direction in move(direction, groups.flatMap { name in !name.isEmpty ? servers.filter { $0.group == name } : sorted(servers) }.map(\.name)) }
-        .onKeyPress(.return) { if let name = model.taken?.name { model.open(name); return .handled }; return .ignored }
+            .width(min: 100, ideal: name)
+            TableColumn("How it is", value: \.doing) { server in
+                let insight = model.insight(for: server.name)
+                Text(insight?.words ?? server.doing).foregroundStyle(server.health == .offline ? Ink.red : insight == nil ? Ink.text2 : Ink.amber).onSelection()
+            }
+            .width(min: 120, ideal: left)
+            if width > 860 { TableColumn("Group", value: \.group) { Text($0.group).foregroundStyle(Ink.text2).onSelection() }.width(min: 80, ideal: 110) }
+            if width > 520 {
+                TableColumn("CPU", value: \.cpuOrder) { figure($0.cpu, limits.cpu) }.width(min: 52, ideal: 66).alignment(.trailing)
+                TableColumn("Memory", value: \.memoryOrder) { figure($0.memory, limits.memory) }.width(min: 60, ideal: 72).alignment(.trailing)
+                TableColumn("Disk", value: \.diskOrder) { figure($0.disk, limits.disk) }.width(min: 52, ideal: 66).alignment(.trailing)
+            }
+            if whole, width > 980 {
+                TableColumn("CPU, 24 h") { server in Spark(series: server.cpuHistory.isEmpty ? [] : server.cpuHistory + (server.health == .offline ? [nil] : [])).frame(height: 18).onSelection() }.width(min: 90, ideal: 130)
+                TableColumn("Updates") { server in let n = model.updates(server.name); Text(n > 0 ? "\(n)" : "–").monospacedDigit().foregroundStyle(n > 0 ? Ink.text2 : Ink.text3).onSelection() }.width(min: 58, ideal: 66).alignment(.trailing)
+            }
+        } rows: { ForEach(servers.sorted(using: order)) { TableRow($0) } }
+        .font(.reading).lineLimit(1).scrollContentBackground(.hidden).alternatingRowBackgrounds(.disabled)
+        // Its head keeps the colours it was made with, also when the Mac turns dark.
+        .id(scheme).filling("How it is", least: 120, width: width)
+        .contextMenu(forSelectionType: String.self) { if !$0.isEmpty { ServerActions(names: $0.sorted()) } } primaryAction: { if let name = $0.first, $0.count == 1 { model.open(name) } }
         .onKeyPress(.escape) { model.marked = []; return .handled }
-        .onChange(of: model.marked) { focused = true }
     }
 
-    private func move(_ direction: MoveCommandDirection, _ names: [String]) {
-        guard direction == .up || direction == .down, !names.isEmpty else { return }
-        guard let now = model.taken.flatMap({ names.firstIndex(of: $0.name) }) else { return model.marked = [names[0]] }
-        model.marked = [names[min(names.count - 1, max(0, now + (direction == .down ? 1 : -1)))]]
-    }
-
-    private var heads: some View {
-        HStack(spacing: 0) {
-            head("Name", .name).frame(width: 161 * Metrics.zoom, alignment: .leading)
-            Text("How it is")
-            Spacer(minLength: 8)
-            let column = whole ? Self.gauge : Self.figure
-            head("CPU", .cpu).frame(width: column, alignment: .trailing); head("Memory", .memory).frame(width: column, alignment: .trailing); head("Disk", .disk).frame(width: column, alignment: .trailing)
-            if whole, width > 780 { Text("CPU, 24 h").frame(width: 128, alignment: .leading).padding(.leading, 20) }
-            if whole, width > 640 { head("Updates", .updates).frame(width: 74, alignment: .trailing) }
-        }
-        .font(.label).foregroundStyle(Ink.text3).padding(.horizontal, Metrics.edge).frame(height: 28).overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
-    }
-    static var gauge: CGFloat { 119 * Metrics.zoom }
-    static var figure: CGFloat { 76 * Metrics.zoom }
-
-    private func head(_ title: String, _ by: Order) -> some View {
-        Button { order = by } label: { HStack(spacing: 3) { Text(title); if order == by, by != .name { Image(systemName: "chevron.down").font(.sized(8, .bold)) } }.contentShape(Rectangle()) }
-            .buttonStyle(.plain).foregroundStyle(order == by && by != .name ? Ink.text : Ink.text3).help(by == .name ? "By group and name" : "\(Glossary.explain(title)). Click for the highest first")
-    }
-}
-
-private struct ServerLine: View {
-    @Environment(AppModel.self) private var model
-    var server: Server
-    var width: CGFloat
-    var whole: Bool
-    var glide: Namespace.ID?
-
-    var body: some View {
-        let picked = model.marked.contains(server.name), updates = model.updates(server.name)
-        let limits = model.features.limits, insight = model.insight(for: server.name)
-        Line(picked: picked, height: whole ? Metrics.row : 64 * Metrics.zoom, glide: glide) {
-            Sign(server.health).padding(.trailing, 9)
-            Text(server.name).fontWeight(.medium).frame(width: 140 * Metrics.zoom, alignment: .leading)
-            Text(insight?.words ?? server.doing).foregroundStyle(server.health == .offline ? Ink.red : insight == nil ? Ink.text2 : Ink.amber)
-            Spacer(minLength: 8)
-            if whole {
-                Gauge(value: server.cpu, limit: limits.cpu, usual: server.cpuHistory.usual, name: "CPU").frame(width: ServerTable.gauge, alignment: .trailing)
-                Gauge(value: server.memory, limit: limits.memory, name: "Memory").frame(width: ServerTable.gauge, alignment: .trailing)
-                Gauge(value: server.disk, limit: limits.disk, name: "Disk").frame(width: ServerTable.gauge, alignment: .trailing)
-            } else { figure(server.cpu, limits.cpu); figure(server.memory, limits.memory); figure(server.disk, limits.disk) }
-            if whole, width > 780 { Spark(series: server.cpuHistory.isEmpty ? [] : server.cpuHistory + (server.health == .offline ? [nil] : [])).frame(width: 128, height: 18).padding(.leading, 20) }
-            if whole, width > 640 { Text(updates > 0 ? "\(updates)" : "–").monospacedDigit().foregroundStyle(updates > 0 ? Ink.text2 : Ink.text3).frame(width: 74, alignment: .trailing) }
-        }
-        .gesture(TapGesture(count: 2).onEnded { model.open(server.name) })
-        .simultaneousGesture(TapGesture().onEnded { if NSEvent.modifierFlags.contains(.command) { model.mark(server.name) } else { model.pick(server.name) } })
-        .contextMenu { ServerActions(names: model.about(server.name)) }
-        .accessibilityElement(children: .combine).accessibilityLabel("\(server.name), \(server.words), \(server.doing)").accessibilityAddTraits(picked ? .isSelected : []).accessibilityAction { model.open(server.name) }
-    }
-
-    /// Quiet while it is fine; colour says that it is not.
-    private func figure(_ value: Double?, _ limit: Feature.Limits.Limit) -> some View {
-        Text(value?.percent ?? "–").monospacedDigit().foregroundStyle(limit.tint(value) ?? Ink.text3).fontWeight(limit.tint(value) == nil ? .regular : .medium)
-            .contentTransition(.numericText(value: value ?? 0)).moves(.value, value).frame(width: ServerTable.figure, alignment: .trailing)
-    }
+    /// A figure, quiet until it is near its limit.
+    private func figure(_ value: Double?, _ limit: Feature.Limits.Limit) -> some View { Text(value?.percent ?? "–").monospacedDigit().foregroundStyle(limit.tint(value) ?? Ink.text2).fontWeight(limit.tint(value) == nil ? .regular : .semibold).onSelection() }
 }
 
 extension Server {
@@ -298,6 +239,7 @@ private struct SeveralDetails: View {
             Text("\(names.count) servers").font(.title)
             Text(names.joined(separator: ", ")).foregroundStyle(Ink.text2).lineLimit(4).padding(.top, 2).padding(.bottom, 14)
             VStack(alignment: .leading, spacing: 6) {
+                if names.count == 2 { Button("Open side by side") { model.open(names[0], beside: names[1]) } }
                 Button("Run a command") { model.show(.run) }
                 if jobs.can("install-updates", servers) { Button("Install updates") { jobs.ask("install-updates", on: names, in: model) } }
                 if jobs.can("service", servers) { Button("Restart a service") { jobs.ask("service", on: names, with: ["action": "restart"], in: model) } }

@@ -54,8 +54,7 @@ struct ServerPicker: View {
             ForEach(model.servers) { server in
                 Toggle(server.name, isOn: Binding(get: { chosen.contains(server.name) }, set: { if $0 { chosen.insert(server.name) } else { chosen.remove(server.name) } }))
             }
-        } label: { HStack(spacing: 7) { Text(title); Image(systemName: "chevron.down").font(.sized(9, .bold)).foregroundStyle(Ink.text3) } }
-        .menuStyle(.button).buttonStyle(.normal).menuIndicator(.hidden).fixedSize()
+        } label: { Text(title) }.menuButton()
     }
 
     private var title: String {
@@ -72,8 +71,10 @@ struct ServerActions: View {
 
     var body: some View {
         let servers = names.compactMap(model.server), jobs = model.jobs
+        if names.count == 2 { Button("Open Side by Side") { model.open(names[0], beside: names[1]) }; Divider() }
         if let name = names.first, names.count == 1 {
             Button("Open") { model.open(name) }
+            Menu("Open Beside") { ForEach(model.servers.filter { $0.name != name }) { other in Button(other.name) { model.open(name, beside: other.name) } } }
             if model.server(name)?.hasTerminal != false { Button("Open a Shell") { model.terminal(on: name) } }
             Divider()
         }

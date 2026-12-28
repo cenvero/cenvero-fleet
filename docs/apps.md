@@ -122,6 +122,9 @@ happen. *Show what runs* shows the exact command.
 three minutes. Check that you can still sign in (*Open a second shell*), then press **Keep it**. If you do
 nothing, the server undoes the change, even if Fleet can't reach it any more.
 
+**In a small window** the Mac app leaves out what matters least: the side bar goes away (the button at the top brings it back), lists show fewer columns, and details lie over the list instead of beside it.
+Make the window larger and all of it comes back.
+
 ### What the signs mean
 
 Colour means that something needs you. Everything that is fine is grey.
@@ -185,6 +188,15 @@ The menu of a server has *Remove from Fleet*. That removes the agent and the ent
 
 **Behind it:** `fleet service`, `fleet port`, `fleet firewall`, `fleet doctor` and `fleet drift`. Windows servers have fewer tabs that work: Fleet can't
 manage their firewall or check their health yet.
+
+### Two servers
+
+**What it is for:** working on two servers at the same time.
+
+*Connect*, then *Two servers*, shows two of them side by side, always with the same page of both: their services, files, logs, network, health. A click on a name shows another server there.
+In the Mac app the buttons at the top open a terminal on each, or the files of both, also side by side.
+
+There are quicker ways to it in the Mac app: the tile *Side by side* on the page of a server, and in the list of servers picking two of them with ⌘.
 
 ### Groups
 
@@ -256,8 +268,8 @@ by it. The lower edge says where you are: click a part to go there.
 - **The space bar** shows a file. A text file can be changed there (up to 2 MB); one that somebody else has changed meanwhile is not overwritten.
 - **Return** renames, *Get Info* shows size, date and who may do what, and lets you change that.
 - **There is no trash on a server:** what you delete is gone.
-- *Open a second folder beside it* (in the menu with the dots) shows two at once. Then *Compare both folders* shows what is different, by
-  content and not by date.
+- **Two folders side by side:** the button with the divided window at the top of the Mac app shows a second one, of another server or of your computer. The name above each
+  folder is a menu with all places. Drag from one to the other. *Compare both folders* (in the menu with the dots) shows what is different, by content and not by date.
 - *Kept the same* copies every change from one side to the other as long as the controller runs. One side leads.
   When a lot would be deleted at once, it waits for your yes.
 

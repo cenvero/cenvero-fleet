@@ -18,7 +18,19 @@ final class TerminalCenter {
     var chosen: UUID?
     private var work: [UUID: Task<Void, Never>] = [:]
 
+    /// The one that is shown beside the chosen one.
+    var beside: UUID?
+
     var current: Tab? { sessions.first { $0.id == chosen } ?? sessions.last }
+    var second: Tab? { beside == current?.id ? nil : sessions.first { $0.id == beside } }
+    /// Shows a session; the one beside it changes places with it.
+    func choose(_ id: UUID) { if id == beside { beside = current?.id }; chosen = id }
+    /// Opens a second one beside what is shown.
+    func open(beside server: String, _ client: FleetClient?) {
+        let first = current?.id
+        open(on: server, client)
+        (beside, chosen) = (chosen, first)
+    }
 
     func open(on server: String, _ client: FleetClient?) {
         let tab = Tab(server: server)
@@ -55,10 +67,25 @@ struct TerminalPage: View {
             Split(beside: about, close: { about = false }) {
                 VStack(spacing: 0) {
                     tabs(tab)
-                    TerminalFace(tab: tab)
+                    GeometryReader { box in
+                        let layout = box.size.width >= 700 ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+                        layout {
+                            face(tab, second == nil ? "" : tab.server)
+                            if let second { Ink.line.frame(width: box.size.width >= 700 ? 1 : nil, height: box.size.width >= 700 ? nil : 1); face(second, second.server) }
+                        }
+                    }
                 }
             } details: { TerminalDetails(server: tab.server).id(tab.server) }
         } else { beginning }
+    }
+
+    private var second: TerminalCenter.Tab? { model.terminals.second }
+    private func face(_ tab: TerminalCenter.Tab, _ name: String) -> some View {
+        VStack(spacing: 0) {
+            if !name.isEmpty { Text(name).font(.sized(12.5, .semibold)).foregroundStyle(Ink.text2).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).frame(height: 28).background(Ink.hover) }
+            TerminalFace(tab: tab).id(tab.id)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func tabs(_ current: TerminalCenter.Tab) -> some View {
@@ -66,7 +93,7 @@ struct TerminalPage: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 0) {
                     ForEach(model.terminals.sessions) { tab in
-                        let on = tab.id == current.id
+                        let on = tab.id == current.id || tab.id == second?.id
                         HStack(spacing: 8) {
                             if tab.session.ended != nil { Sign(kind: .waiting) }
                             Text(tab.server).foregroundStyle(on ? Ink.text : Ink.text2)
@@ -76,7 +103,7 @@ struct TerminalPage: View {
                                 .buttonStyle(.plain).accessibilityLabel("Close the session on \(tab.server)")
                         }
                         .font(.reading).lineLimit(1).padding(.leading, 15).padding(.trailing, 8).frame(height: 36 * Metrics.zoom).background(on ? Ink.terminal : .clear).environment(\.colorScheme, on ? .dark : scheme)
-                        .overlay(alignment: .trailing) { Ink.line.frame(width: 1) }.contentShape(Rectangle()).onTapGesture { model.terminals.chosen = tab.id }
+                        .overlay(alignment: .trailing) { Ink.line.frame(width: 1) }.contentShape(Rectangle()).onTapGesture { model.terminals.choose(tab.id) }
                         .accessibilityElement(children: .contain).accessibilityAddTraits(on ? .isSelected : [])
                     }
                     Menu { ForEach(possible) { server in Button(server.name) { model.terminal(on: server.name) } } } label: { Image(systemName: "plus").font(.sized(12, .medium)).frame(width: 34, height: 34).contentShape(Rectangle()) }
@@ -84,6 +111,11 @@ struct TerminalPage: View {
                 }
             }
             .scrollIndicators(.never)
+            Menu {
+                if second != nil { Button("Only One") { model.terminals.beside = nil }; Divider() }
+                ForEach(model.terminals.sessions.filter { $0.id != current.id && $0.id != second?.id }) { tab in Button("\(tab.server) (open)") { model.terminals.beside = tab.id } }
+                Section("A new session on") { ForEach(possible) { server in Button(server.name) { model.terminals.open(beside: server.name, model.client) } } }
+            } label: { Label("Side by Side", systemImage: "rectangle.split.2x1").labelStyle(.iconOnly) }.menuStyle(.button).buttonStyle(.borderless).fixedSize().help("A second terminal beside this one")
             Button { about.toggle() } label: { Text("Details") }
                 .buttonStyle(.quiet).help("About \(current.server)").accessibilityLabel("About \(current.server)")
             Button { model.openTerminal(current.server) } label: { Image(systemName: "macwindow.badge.plus").font(.sized(12.5)).frame(width: 30, height: 30).contentShape(Rectangle()) }

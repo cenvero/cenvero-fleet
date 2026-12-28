@@ -9,6 +9,8 @@ struct RootView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceMotion) private var still
+    /// The side bar was put away because the window is small.
+    @State private var tucked = false
 
     var body: some View {
         if model.setup == .ready { main } else { WelcomeView().background(Ink.ground) }
@@ -18,7 +20,7 @@ struct RootView: View {
         @Bindable var model = model
         @Bindable var jobs = model.jobs
         return NavigationSplitView(columnVisibility: $model.columns) {
-            Sidebar().navigationSplitViewColumnWidth(min: 274 * Metrics.zoom, ideal: 280 * Metrics.zoom, max: 340 * Metrics.zoom)
+            Sidebar().navigationSplitViewColumnWidth(min: 246 * Metrics.zoom, ideal: 252 * Metrics.zoom, max: 320 * Metrics.zoom)
         } detail: {
             VStack(spacing: 0) {
                 ForEach(model.features.guards.filter(\.isWaiting)) { GuardBanner(change: $0).transition(.move(edge: .top).combined(with: .opacity)) }
@@ -26,13 +28,12 @@ struct RootView: View {
                     // What was there goes at once and only the new page fades in: two
                     // pages of text through each other cannot be read. A page keeps its
                     // place while a server is open on top of it.
-                    page.transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: still ? 0 : 6)), removal: .identity)).id(model.spot)
+                    ZStack { page.arrives(y: 6).id(model.spot) }.transaction(value: model.spot) { $0.animation = nil }
                         .opacity(model.path.isEmpty ? 1 : 0).animation(model.path.isEmpty ? Motion.page.animation : nil, value: model.path.isEmpty).allowsHitTesting(model.path.isEmpty).accessibilityHidden(!model.path.isEmpty)
                     // Every server has a page of its own: nothing of the last one may stay when one follows the other.
-                    if let name = model.path.last { ServerView(name: name).id(name).background(Ink.ground).transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: still ? 0 : 12)), removal: .identity)) }
+                    ZStack { if let name = model.path.last { ServerView(name: name).background(Ink.ground).arrives(x: 12).id(name) } }.transaction(value: model.path) { $0.animation = nil }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-                .moves(.page, model.spot).moves(.slide, model.path)
+                .fitted()
                 .overlay(alignment: .bottom) { if let notice = model.notice { NoticeView(notice: notice).padding(.bottom, 14).transition(.opacity.combined(with: .offset(y: still ? 0 : 10))) } }
                 .moves(.slide, model.notice)
                 StatusBar()
@@ -41,6 +42,10 @@ struct RootView: View {
             .background(Ink.ground)
             .navigationTitle(model.path.last ?? title).navigationSubtitle(subtitle)
             .toolbar { bar }
+        }
+        // In a small window the side bar goes away by itself, and comes back when there is room.
+        .onGeometryChange(for: Bool.self) { $0.size.width < 860 } action: { small in
+            if small, model.columns == .all { (model.columns, tucked) = (.detailOnly, true) } else if !small, tucked { (model.columns, tucked) = (.all, false) }
         }
         .foregroundStyle(Ink.text)
         .sheet(isPresented: $model.addingServer) { AddServer().environment(model) }
@@ -62,7 +67,7 @@ struct RootView: View {
             if model.paletteOpen {
                 ZStack(alignment: .top) {
                     Color.black.opacity(0.28).ignoresSafeArea().onTapGesture { model.paletteOpen = false }
-                    Palette().padding(.top, 58)
+                    Palette().padding(.top, 58).padding(.horizontal, 20)
                 }
                 .transition(.opacity.combined(with: .scale(scale: still ? 1 : 0.985, anchor: .top)))
             }
@@ -76,6 +81,7 @@ struct RootView: View {
     }
     private var subtitle: String {
         guard let server = model.current else {
+            if model.page == .pair, let both = model.both { return "\(both.first) and \(both.second)" }
             guard model.page == .files, !model.files.same, let browser = model.files.active else { return "" }
             return browser.server.isEmpty ? "This Mac" : browser.server
         }
@@ -91,12 +97,26 @@ struct RootView: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 if server.hasTerminal, server.health != .offline { Button("Shell", systemImage: "terminal") { model.terminal(on: server.name) }.help("Open a shell on \(server.name)") }
                 if server.health != .offline { Button("Files", systemImage: "folder") { model.files.begin(server.name); model.show(.files) }.help("Files on \(server.name)") }
+                if model.servers.count > 1 {
+                    Menu { ForEach(model.servers.filter { $0.name != server.name }) { other in Button(other.name) { model.open(server.name, beside: other.name, model.part) } } } label: { Label("Side by Side", systemImage: "rectangle.split.2x1") }.help("Another server beside this one: both show the same page")
+                }
                 Menu("More", systemImage: "ellipsis") { ServerActions(names: [server.name]) }.menuIndicator(.hidden)
             }
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
+        if model.page == .pair, model.path.isEmpty, let both = model.both {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button("Both Terminals", systemImage: "terminal") { model.terminals(on: both.first, both.second) }.disabled(![both.first, both.second].allSatisfy { model.server($0).map { $0.hasTerminal && $0.health != .offline } ?? false }).help("A terminal on each, side by side")
+                Button("Both Folders", systemImage: "folder") { model.folders(on: both.first, both.second) }.help("Files of both, side by side: drag from one to the other")
+                Button("Change Places", systemImage: "arrow.left.arrow.right") { model.pair = [both.second, both.first] }.help("Left to right, and right to left")
+            }
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+        }
         if model.page == .files, model.path.isEmpty, !model.files.same, let browser = model.files.active {
-            ToolbarItemGroup(placement: .primaryAction) { FileTools(model: model, browser: browser, beside: true) }
+            ToolbarItemGroup(placement: .primaryAction) {
+                Toggle(isOn: Binding(get: { model.files.right != nil }, set: { model.files.two($0, model) })) { Label("Two Folders", systemImage: "rectangle.split.2x1") }.help("Two folders side by side, of two servers or of this Mac")
+                FileTools(model: model, browser: browser, beside: true)
+            }
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
         ToolbarItemGroup(placement: .primaryAction) {
@@ -122,6 +142,7 @@ struct RootView: View {
         case .approvals: ApprovalsView()
         case .terminal: TerminalPage()
         case .files: FilesPage()
+        case .pair: PairPage()
         case .tunnels: TunnelsView()
         case .automation: AutomationView()
         case .security: SecurityView()
@@ -153,8 +174,8 @@ private struct SearchButton: View {
             let shape = RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous)
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass").font(.sized(12, .medium))
-                Text("What do you want to do?")
-                Spacer(minLength: 8)
+                ViewThatFits(in: .horizontal) { Text("What do you want to do?").fixedSize(); Text("Search") }
+                Spacer(minLength: 4)
                 Text("⌘K").font(.sized(11.5)).foregroundStyle(Ink.text3)
             }
             .font(.sized(13.5)).lineLimit(1).foregroundStyle(Ink.text2).padding(.horizontal, 11).frame(height: 36 * Metrics.zoom).background(hovering ? Ink.picked : Ink.hover, in: shape).overlay { shape.strokeBorder(Ink.edge) }.contentShape(shape)
@@ -173,96 +194,99 @@ struct Split<List: View, Details: View>: View {
     var close: (() -> Void)?
     @ViewBuilder var list: List
     @ViewBuilder var details: Details
-    @State private var narrow = false
+    @State private var width: CGFloat = 1000
+    @State private var height: CGFloat = 700
+    @State private var form: CGFloat = 200
+
+    /// In a small window there is no room beside the list: they lie over it then.
+    private var over: Bool { width < 760 }
 
     var body: some View {
-        HStack(spacing: 0) {
-            list.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            if model.details, beside, !narrow {
-                Ink.line.frame(width: 1)
-                ScrollView { Parts { details }.padding(20).frame(maxWidth: .infinity, alignment: .topLeading) }
-                    .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
-                    .overlay(alignment: .topTrailing) {
-                        if let close {
-                            Button(action: close) { Image(systemName: "xmark").font(.sized(10, .bold)).foregroundStyle(Ink.text3).frame(width: 24, height: 24).background(Ink.ground.opacity(0.9), in: Circle()).contentShape(Circle()) }
-                                .buttonStyle(.plain).help("Close (Esc)").accessibilityLabel("Close the details").padding(9)
-                        }
-                    }
-                    .frame(width: Metrics.details).transition(.move(edge: .trailing).combined(with: .opacity))
+        let shows = model.details && beside, wide = min(Metrics.details, max(270, width - 60))
+        // What cannot be closed is a form, and the list its answer: one above the other then.
+        let stacked = over && shows && close == nil, layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        layout {
+            if stacked {
+                // As high as it is, as long as something is left for the answer.
+                ScrollView { Parts { details }.padding(.horizontal, Metrics.edge).padding(.vertical, 16).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { form = $0 } }
+                    .scrollBounceBehavior(.basedOnSize).frame(height: min(form, height * 0.64))
+                Ink.line.frame(height: 1)
+            }
+            list.fitted()
+            if shows, !over { panel.frame(width: wide).transition(.move(edge: .trailing).combined(with: .opacity)) }
+        }
+        .overlay(alignment: .trailing) {
+            if shows, over, !stacked {
+                panel.frame(width: wide).background(Ink.ground).compositingGroup().shadow(color: .black.opacity(0.3), radius: 22, x: -6).transition(.move(edge: .trailing))
             }
         }
-        .moves(.slide, model.details).moves(.slide, beside)
-        .onGeometryChange(for: Bool.self) { $0.size.width < 780 } action: { narrow = $0 }
+        .clipped().moves(.slide, model.details).moves(.slide, beside)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { (width, height) = ($0.width, $0.height) }
+    }
+
+    private var panel: some View {
+        HStack(spacing: 0) {
+            Ink.line.frame(width: 1)
+            ScrollView { Parts { details }.padding(20).frame(maxWidth: .infinity, alignment: .topLeading) }
+                .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
+                .overlay(alignment: .topTrailing) { if let close { Button(action: close) { Image(systemName: "xmark.circle.fill").font(.sized(17)).symbolRenderingMode(.hierarchical).foregroundStyle(Ink.text2) }.buttonStyle(.plain).help("Close (Esc)").accessibilityLabel("Close the details").padding(12) } }
+        }
+        .background(Ink.hover)
     }
 }
 
 private struct Sidebar: View {
     @Environment(AppModel.self) private var model
-    @FocusState private var focused: Bool
 
-    private enum Stop: Hashable { case home, servers, room(Room), activity }
-    private let stops: [Stop] = [.home, .servers] + Room.allCases.map(Stop.room) + [.activity]
+    private enum Stop: Hashable { case home, servers, group(String), room(Room), page(Destination), activity }
+    /// Where one is; the pages of a place stand below it.
     private var here: Stop? {
         switch model.page {
         case .home, .everything: .home
-        case .servers, .group: .servers
+        case .servers: .servers
+        case .group(let name): .group(name)
         case .activity: .activity
-        default: model.room.map(Stop.room)
+        case .room(let room): .room(room)
+        default: model.place.map(Stop.page)
         }
     }
+    private var inServers: Bool { if case .group = model.page { return true }; return model.page == .servers }
 
     var body: some View {
         VStack(spacing: 0) {
-            SearchButton().padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 16)
-            ScrollView {
-                VStack(spacing: 4) {
-                    ForEach(stops, id: \.self) { stop in
-                        row(stop)
-                        // Only the place one is in is open: that is all there is to know for getting around.
-                        if here == stop { inside(stop).transition(.opacity.combined(with: .offset(y: -6))) }
-                    }
+            SearchButton().padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 8)
+            // A list of the system, so that it looks and moves like every other side bar.
+            List(selection: Binding(get: { here }, set: { if let stop = $0 { go(stop) } })) {
+                place(.home, "house", "Home", "How everything is")
+                place(.servers, "server.rack", "Servers", servers)
+                if inServers {
+                    ForEach(model.grouped, id: \.name) { group in page(.group(group.name), group.name, "\(group.servers.count)").contextMenu { GroupActions(name: group.name) } }
+                    Button { model.newGroup() } label: { HStack(spacing: 6) { Image(systemName: "plus").font(.sized(11, .medium)); Text("New Group") }.font(.sized(13)).foregroundStyle(.secondary).padding(.leading, 32).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(.plain)
                 }
-                .padding(.horizontal, 12).padding(.bottom, 8).moves(.slide, here)
+                ForEach(Room.allCases, id: \.self) { room in
+                    place(.room(room), room.symbol, room.title, room.inside, model.asking(in: room))
+                    if model.room == room { ForEach(model.pages(of: room), id: \.self) { page(.page($0), $0.title, model.standing($0).asks ? "•" : "") } }
+                }
+                place(.activity, "waveform.path.ecg", "Activity", "What happened, and when")
             }
-            .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
-            .focusable().focused($focused).focusEffectDisabled().onMoveCommand(perform: move)
-            SettingsLink { HStack(spacing: 12) { Image(systemName: "gearshape").font(.sized(15)).frame(width: 34); Text("Settings"); Spacer() }.font(.sized(14)).foregroundStyle(Ink.text2).padding(.horizontal, 10).frame(height: 42 * Metrics.zoom).contentShape(Rectangle()) }
-                .buttonStyle(.plain).padding(.horizontal, 12).padding(.vertical, 10)
+            .listStyle(.sidebar).scrollContentBackground(.hidden).moves(.slide, model.room).moves(.slide, inServers)
+            SettingsLink { Label("Settings", systemImage: "gearshape").font(.sized(13.5)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }
+                .buttonStyle(.plain).padding(.horizontal, 24).frame(height: 40 * Metrics.zoom)
         }
     }
 
-    private func row(_ stop: Stop) -> some View {
-        Button { focused = true; go(stop) } label: {
-            switch stop {
-            case .home: PlaceLine(symbol: "house", title: "Home", inside: "How everything is", picked: here == stop)
-            case .servers: PlaceLine(symbol: "server.rack", title: "Servers", inside: servers, picked: model.page == .servers, open: here == stop)
-            case .room(let room): PlaceLine(symbol: room.symbol, title: room.title, inside: room.inside, count: model.asking(in: room), picked: model.page == .room(room), open: here == stop)
-            case .activity: PlaceLine(symbol: "waveform.path.ecg", title: "Activity", inside: "What happened, and when", picked: here == stop)
-            }
+    private func place(_ stop: Stop, _ symbol: String, _ title: String, _ inside: String, _ count: Int = 0) -> some View {
+        HStack(spacing: 11) {
+            Image(systemName: symbol).font(.sized(15)).frame(width: 21).foregroundStyle(Ink.text2)
+            VStack(alignment: .leading, spacing: 1) { Text(title).font(.sized(14, .medium)); Text(inside).font(.sized(11.5)).foregroundStyle(.secondary) }
+            Spacer(minLength: 2)
+            if count > 0 { Text("\(count)").font(.sized(11, .semibold)).monospacedDigit().foregroundStyle(.white).padding(.horizontal, 6).frame(minWidth: 18, minHeight: 18).background(Color.orange, in: Capsule()) }
         }
-        .buttonStyle(.plain).accessibilityAddTraits(here == stop ? .isSelected : [])
+        .lineLimit(1).padding(.vertical, 5).onSelection().tag(stop).accessibilityElement(children: .combine)
     }
-
-    /// The pages of a place, and the groups of the servers.
-    @ViewBuilder private func inside(_ stop: Stop) -> some View {
-        switch stop {
-        case .room(let room):
-            VStack(spacing: 1) {
-                ForEach(model.pages(of: room), id: \.self) { place in
-                    PageLine(title: place.title, state: model.standing(place).asks ? "•" : "", picked: model.place == place) { focused = true; model.visit(place) }
-                }
-            }
-            .padding(.bottom, 8)
-        case .servers:
-            VStack(spacing: 1) {
-                ForEach(model.grouped, id: \.name) { group in
-                    PageLine(title: group.name, state: "\(group.servers.count)", picked: model.page == .group(group.name)) { focused = true; model.show(.group(group.name)) }.contextMenu { GroupActions(name: group.name) }
-                }
-                PageLine(title: "New group", symbol: "plus", picked: false) { model.newGroup() }
-            }
-            .padding(.bottom, 8)
-        default: EmptyView()
-        }
+    private func page(_ stop: Stop, _ title: String, _ state: String) -> some View {
+        HStack { Text(title).font(.sized(13)); Spacer(minLength: 2); Text(state).font(.sized(12)).monospacedDigit().foregroundStyle(state == "•" ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary)) }
+            .lineLimit(1).padding(.leading, 32).padding(.vertical, 1).onSelection().tag(stop)
     }
 
     private var servers: String {
@@ -270,58 +294,14 @@ private struct Sidebar: View {
         return n == 0 ? "Add your first one" : (n == 1 ? "1 server" : "\(n) servers") + (g == 0 ? "" : g == 1 ? ", 1 group" : ", \(g) groups")
     }
     private func go(_ stop: Stop) {
-        switch stop { case .home: model.show(.home); case .servers: model.show(.servers); case .room(let room): model.show(.room(room)); case .activity: model.show(.activity) }
-    }
-    private func move(_ direction: MoveCommandDirection) {
-        guard direction == .up || direction == .down else { return }
-        let now = here.flatMap { stops.firstIndex(of: $0) } ?? 0
-        go(stops[min(stops.count - 1, max(0, now + (direction == .down ? 1 : -1)))])
-    }
-}
-
-/// A page inside a place of the side bar.
-private struct PageLine: View {
-    var title: String
-    var symbol: String?
-    var state = ""
-    var picked: Bool
-    var go: () -> Void
-    @State private var over = false
-    init(title: String, symbol: String? = nil, state: String = "", picked: Bool, go: @escaping () -> Void) { (self.title, self.symbol, self.state, self.picked, self.go) = (title, symbol, state, picked, go) }
-    var body: some View {
-        Button(action: go) {
-            HStack(spacing: 7) {
-                if let symbol { Image(systemName: symbol).font(.sized(11, .semibold)) }
-                Text(title)
-                Spacer(minLength: 4)
-                Text(state).monospacedDigit().foregroundStyle(state == "•" ? Ink.amber : Ink.text3)
-            }
-            .font(.sized(14, picked ? .semibold : .regular)).foregroundStyle(picked ? Ink.text : Ink.text2).lineLimit(1).padding(.leading, 56).padding(.trailing, 14).frame(height: 32 * Metrics.zoom)
-            .background(picked ? Ink.picked : over ? Ink.hover : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous).inset(by: 0)).contentShape(Rectangle())
+        switch stop {
+        case .home: model.show(.home)
+        case .servers: model.show(.servers)
+        case .group(let name): model.show(.group(name))
+        case .room(let room): model.show(.room(room))
+        case .page(let place): model.visit(place)
+        case .activity: model.show(.activity)
         }
-        .buttonStyle(.plain).onHover { over = $0 }.accessibilityAddTraits(picked ? .isSelected : [])
-    }
-}
-
-/// A place in the side bar: its name, and what one finds there.
-private struct PlaceLine: View {
-    var symbol, title, inside: String
-    var count = 0
-    var picked = false
-    var open = false
-    @State private var over = false
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol).font(.sized(15)).foregroundStyle(picked || open ? Ink.text : Ink.text2).frame(width: 34 * Metrics.zoom, height: 34 * Metrics.zoom).background(picked ? Ink.picked : Ink.hover, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.sized(15, .medium)).foregroundStyle(Ink.text)
-                Text(inside).font(.sized(12)).foregroundStyle(Ink.text3)
-            }
-            Spacer(minLength: 4)
-            if count > 0 { Text("\(count)").font(.sized(12, .semibold)).monospacedDigit().foregroundStyle(Ink.ground).padding(.horizontal, 7).frame(minWidth: 20, minHeight: 20).background(Ink.amber, in: Capsule()) }
-        }
-        .lineLimit(1).padding(.horizontal, 10).frame(height: 56 * Metrics.zoom)
-        .background(picked ? Ink.picked : over ? Ink.hover : .clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).contentShape(Rectangle()).onHover { over = $0 }
     }
 }
 
@@ -373,17 +353,26 @@ struct GuardBanner: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
             let now = model.isDemo ? Demo.now : timeline.date, left = max(0, Int((change.until ?? now).timeIntervalSince(now).rounded()))
-            HStack(spacing: 10) {
-                Sign(kind: .warning)
-                Text("\(change.server): \(change.title ?? "a change")").fontWeight(.medium)
-                Text(left > 0 ? "goes back by itself in \(left / 60):\(String(format: "%02d", left % 60)). Check that you can still sign in, then keep it" : "is being taken back").foregroundStyle(Ink.text2).monospacedDigit()
-                Spacer(minLength: 12)
-                Button("Open a second shell") { model.openTerminal(change.server) }.buttonStyle(.normal)
-                Button("Take back now") { model.attempt { try await model.client?.undo(change) } }.buttonStyle(.quiet)
-                Button("Keep it") { model.attempt { try await model.client?.keep(change) } }.buttonStyle(.strong).disabled(left == 0)
+            // In a small window what can be done goes below what it says.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { words(left).fixedSize(); Spacer(minLength: 12); buttons(left) }
+                VStack(alignment: .leading, spacing: 8) { words(left); HStack(spacing: 10) { buttons(left) } }
             }
-            .font(.reading).lineLimit(1).padding(.horizontal, Metrics.edge).frame(height: 40).background(Ink.amber.opacity(0.10)).overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
+            .font(.reading).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Metrics.edge).padding(.vertical, 7).background(Ink.amber.opacity(0.10)).overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
         }
+    }
+
+    private func words(_ left: Int) -> some View {
+        HStack(spacing: 10) {
+            Sign(kind: .warning)
+            Text("\(change.server): \(change.title ?? "a change")").fontWeight(.medium)
+            Text(left > 0 ? "goes back by itself in \(left / 60):\(String(format: "%02d", left % 60)). Check that you can still sign in, then keep it" : "is being taken back").foregroundStyle(Ink.text2).monospacedDigit()
+        }
+    }
+    @ViewBuilder private func buttons(_ left: Int) -> some View {
+        Button("Open a second shell") { model.openTerminal(change.server) }.buttonStyle(.normal)
+        Button("Take back now") { model.attempt { try await model.client?.undo(change) } }.buttonStyle(.quiet)
+        Button("Keep it") { model.attempt { try await model.client?.keep(change) } }.buttonStyle(.strong).disabled(left == 0)
     }
 }
 
@@ -464,5 +453,79 @@ struct MenuBarView: View {
             }
             .buttonStyle(.plain).padding(.horizontal, 8).onHover { over = $0 }
         }
+    }
+}
+
+/// Comes in softly. The page before it is gone by then: as a transition of the two,
+/// the old one could stay below the new one.
+private struct Arrives: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var here = false
+    var x: CGFloat
+    var y: CGFloat
+    func body(content: Content) -> some View {
+        content.opacity(here ? 1 : 0).offset(x: here || still ? 0 : x, y: here || still ? 0 : y).onAppear { withAnimation(Motion.page.animation) { here = true } }
+    }
+}
+extension View { func arrives(x: CGFloat = 0, y: CGFloat = 0) -> some View { modifier(Arrives(x: x, y: y)) } }
+
+/// Two servers beside each other. Both show the same page of theirs, so that what
+/// one looks at on the one stands beside it on the other, and both can be worked on.
+struct PairPage: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        if let both = model.both {
+            VStack(spacing: 0) {
+                ServerBar(parts: AppModel.Part.allCases.filter { ($0 != .health || model.features.has("health")) && ($0 != .changes || model.features.has("drift")) }.map { ($0, $0.rawValue, 0) }, whole: true)
+                GeometryReader { box in
+                    // Beside each other while there is room, otherwise one above the other.
+                    let wide = box.size.width >= 600, layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+                    layout {
+                        half(both.first, both.second) { model.pair = [$0, both.second] }
+                        Ink.line.frame(width: wide ? 1 : nil, height: wide ? nil : 1)
+                        half(both.second, both.first) { model.pair = [both.first, $0] }
+                    }
+                }
+            }
+        } else {
+            Beginning(title: "Two servers side by side", text: "Fleet needs a second server for this. Then you see the same page of both next to each other") { Button("Add a server") { model.addingServer = true }.buttonStyle(.strong) }
+        }
+    }
+
+    private func half(_ name: String, _ other: String, change: @escaping (String) -> Void) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                if let health = model.server(name)?.health { Sign(health) }
+                Menu { ForEach(model.servers.filter { $0.name != name && $0.name != other }) { server in Button(server.name) { change(server.name) } } } label: { Text(name) }
+                    .menuStyle(.button).buttonStyle(.borderless).font(.sized(15, .semibold)).foregroundStyle(Ink.text).fixedSize().help("Show another server here")
+                Text(model.server(name)?.doing ?? "").font(.reading).foregroundStyle(Ink.text2)
+                Spacer(minLength: 8)
+                Button { model.open(name, model.part) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").font(.sized(12)).frame(width: 24, height: 24).contentShape(Rectangle()) }.buttonStyle(.plain).foregroundStyle(Ink.text2).help("Only \(name)").accessibilityLabel("Only \(name)")
+            }
+            .lineLimit(1).padding(.horizontal, 18).frame(height: 44 * Metrics.zoom).background(Ink.hover).overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
+            ServerView(name: name, inPair: true).id(name).fitted()
+        }
+        .fitted()
+    }
+}
+
+extension AppModel {
+    /// A terminal on each of two servers; one that is open already is used again.
+    func terminals(on first: String, _ second: String) {
+        show(.terminal)
+        func session(_ name: String) -> UUID? {
+            if let open = terminals.sessions.last(where: { $0.server == name && $0.session.ended == nil }) { return open.id }
+            terminals.open(on: name, client)
+            return terminals.chosen
+        }
+        let one = session(first), two = session(second)
+        (terminals.beside, terminals.chosen) = (two, one)
+    }
+    /// The files of two servers.
+    func folders(on first: String, _ second: String) {
+        files.same = false
+        files.put(first, left: true); files.put(second, left: false)
+        files.isRight = false
+        show(.files)
     }
 }
