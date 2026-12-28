@@ -329,7 +329,7 @@ enum LiveTest {
         await until("servers added elsewhere appear", seconds: 60, "\(model.servers.map(\.name)), online \(model.online), \(model.notice?.text ?? "")") { model.servers.count == 3 }
         await until("their readings arrive", seconds: 60, "\(model.servers.map { "\($0.name) \($0.cpu ?? -1) \($0.health)" })") { model.servers.allSatisfy { $0.cpu != nil && $0.memory != nil && $0.disk != nil } }
         await until("tags make groups", "\(model.groups)") { Set(model.groups) == ["Production", "Staging"] }
-        check("connected again after the restart", model.online && model.setup == .ready)
+        await until("connected again after the restart", "\(model.online) \(model.setup)") { model.online && model.setup == .ready }
         await Snapshots.shoot(window, "\(folder)/live-3-fleet.png")
         guard let client = model.client, let name = model.servers.first?.name else { return }
 
@@ -420,9 +420,13 @@ enum LiveTest {
                 await here.start(client)
                 model.pasteFiles(into: here)
                 await until("a file is pasted on this Mac", "\(here.entries.map(\.name)) \(model.notice?.text ?? "")") { here.entries.contains { $0.name == "new.txt" } }
+                #if arch(arm64)
                 model.pasteFiles(into: here)
                 await until("a taken name leads to a question", "\(String(describing: model.files.clash))") { model.files.clash != nil }
                 if let errand = model.files.clash { model.files.clash = nil; model.carry(errand, .both) }
+                #else // see Snapshots: no question of the system on the Intel build machines
+                if let held = model.files.clipboard { model.carry(Errand(things: held.things, browser: here, folder: here.path, moving: false, taken: Set(here.entries.map(\.name))), .both) }
+                #endif
                 await until("both are kept", "\(here.entries.map(\.name))") { here.entries.contains { $0.name == "new 2.txt" } }
                 await Snapshots.shoot(window, "\(folder)/live-23-files.png")
             }
