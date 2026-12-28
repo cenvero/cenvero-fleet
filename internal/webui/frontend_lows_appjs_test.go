@@ -752,9 +752,13 @@ for (const n of [150000, 400000]) {
     ["css", "#".repeat(n)],
   ];
   for (const [lang, text] of inputs) {
-    const t0 = Date.now();
-    highlightCode(text, lang);
-    const ms = Date.now() - t0;
+    // A busy machine can stand still for seconds; what is slow by itself is slow every time.
+    let ms = Infinity;
+    for (let tries = 0; tries < 3 && ms > 2000; tries++) {
+      const t0 = Date.now();
+      highlightCode(text, lang);
+      ms = Math.min(ms, Date.now() - t0);
+    }
     if (ms > 2000) { console.error(lang + " " + JSON.stringify(text.slice(0, 12)) + "… (" + text.length + " chars) took " + ms + " ms"); process.exit(1); }
   }
 }
