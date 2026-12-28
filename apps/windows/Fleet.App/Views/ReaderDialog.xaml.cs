@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Input;
 namespace Fleet.App.Views;
 
 /// <summary>A text file on a server: its beginning to read, and all of it to change.</summary>
-public sealed partial class ReaderDialog : ContentDialog
+public sealed partial class ReaderDialog : ContentDialog, Controls.IDrawn
 {
     private enum Step { Read, Change, Leave, Replace }
 
@@ -14,6 +14,7 @@ public sealed partial class ReaderDialog : ContentDialog
     private readonly string server = "";
     private readonly FileEntry? entry;
     private Step step;
+    private string troubleInk = "InkText";
     private bool isBusy;
     /// <summary>The file as it was read to change it, and by what to recognise it.</summary>
     private TextEdit? edit;
@@ -61,9 +62,11 @@ public sealed partial class ReaderDialog : ContentDialog
         }
     }
 
+    public void Redraw() => Trouble.Foreground = Controls.Paint.Brush(troubleInk);
+
     private void Turn(Step now, string trouble = "", string ink = "InkText")
     {
-        step = now;
+        (step, troubleInk) = (now, ink);
         (Trouble.Text, Trouble.Foreground, Trouble.Visibility) = (trouble, Controls.Paint.Brush(ink), trouble.Length > 0 ? Visibility.Visible : Visibility.Collapsed);
         ShowStep();
         if (now == Step.Change) Words.Focus(FocusState.Programmatic);

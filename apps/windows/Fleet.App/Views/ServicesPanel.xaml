@@ -39,7 +39,7 @@
                             <c:StatusSign Margin="0,2,0,0" Health="{x:Bind Health}" />
                             <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource RowName}" Text="{x:Bind Title}" ToolTipService.ToolTip="{x:Bind Name}" />
                         </Grid>
-                        <TextBlock VerticalAlignment="Center" Foreground="{x:Bind StateInk}" Style="{StaticResource Plain}" Text="{x:Bind State}" />
+                        <TextBlock VerticalAlignment="Center" Foreground="{x:Bind StateInk, Mode=OneWay}" Style="{StaticResource Plain}" Text="{x:Bind State}" />
                         <TextBlock VerticalAlignment="Center" Foreground="{ThemeResource InkText2}" Style="{StaticResource Plain}" Text="{x:Bind About}" ToolTipService.ToolTip="{x:Bind About}" />
                         <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal" Spacing="2">
                             <Button Click="{x:Bind Restart}" Content="Restart" Visibility="{x:Bind Offers}" AutomationProperties.Name="{x:Bind RestartName}" />

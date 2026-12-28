@@ -15,21 +15,27 @@ internal static class FileClip
 {
     public sealed record Held(string Server, IReadOnlyList<FileEntry> Files, bool IsCut);
 
-    private const string Mark = "Fleet.Files";
-    private sealed record Filled(string Id, Held Held);
-    private static Filled? kept, dragged;
+    /// <summary>
+    /// Only this app marks something so, while it runs. So whatever has it is what was put there last,
+    /// and nothing has to be read from the clipboard to know what it is.
+    /// </summary>
+    internal static string Mark { get; } = $"Fleet.Files.{Environment.ProcessId}";
+    private static Held? kept, dragged;
 
     /// <summary>Something else can be pasted now, or nothing.</summary>
     public static event Action? Changed;
     static FileClip() => Clipboard.ContentChanged += (_, _) => Changed?.Invoke();
 
     /// <summary>What goes along with the pointer.</summary>
-    public static void Drag(DataPackage data, Held held) => dragged = Fill(data, held);
-
-    private static Filled Fill(DataPackage data, Held held)
+    public static void Drag(DataPackage data, Held held)
     {
-        var id = Guid.NewGuid().ToString("N");
-        data.SetData(Mark, id);
+        dragged = held;
+        Fill(data, held);
+    }
+
+    private static void Fill(DataPackage data, Held held)
+    {
+        data.SetData(Mark, "1");
         // Another program must not think that it can take a file away from a server.
         data.RequestedOperation = held is { IsCut: true, Server.Length: 0 } ? DataPackageOperation.Move : DataPackageOperation.Copy;
         var model = MainWindow.Current.Model;
@@ -46,7 +52,6 @@ internal static class FileClip
                 finally { wait.Complete(); }
             })) wait.Complete();
         });
-        return new(id, held);
     }
 
     private static async Task<List<IStorageItem>> Items(AppModel model, Held held)
@@ -60,8 +65,11 @@ internal static class FileClip
     public static void Put(Held held)
     {
         var data = new DataPackage();
-        kept = Fill(data, held);
-        Set(data);
+        Fill(data, held);
+        var before = kept;
+        kept = held;
+        // What was there is still there when nothing else could be put in its place.
+        if (!Set(data)) kept = before;
     }
 
     public static void Text(string text)
@@ -72,13 +80,13 @@ internal static class FileClip
     }
 
     /// <summary>Another program can have the clipboard open just now.</summary>
-    private static void Set(DataPackage data)
+    private static bool Set(DataPackage data)
     {
         for (var i = 0; ; i++)
         {
-            try { Clipboard.SetContent(data); return; }
+            try { Clipboard.SetContent(data); return true; }
             catch (Exception problem) when (problem is System.Runtime.InteropServices.COMException && i < 5) { Thread.Sleep(20 << i); }
-            catch (Exception problem) { MainWindow.Current.Model.Report(problem); return; }
+            catch (Exception problem) { MainWindow.Current.Model.Report(problem); return false; }
         }
     }
 
@@ -88,14 +96,13 @@ internal static class FileClip
     public static bool IsThere { get { try { return Now is { } view && (view.Contains(Mark) && kept is not null || view.Contains(StandardDataFormats.StorageItems)); } catch (System.Runtime.InteropServices.COMException) { return false; } } }
 
     /// <summary>What was cut here and not pasted yet, to show it as such.</summary>
-    public static Held? Cut => kept is { Held: { IsCut: true } held } && Now is { } view && view.Contains(Mark) ? held : null;
+    public static Held? Cut => kept is { IsCut: true } held && Now is { } view && view.Contains(Mark) ? held : null;
 
-    public static Task<Held?> Take() => Now is { } view ? Take(view) : Task.FromResult<Held?>(null);
+    /// <summary>What can be pasted now: something of this app, or files of this PC from another program.</summary>
+    public static async Task<Held?> Take() => Now is not { } view ? null : view.Contains(Mark) ? kept : await Foreign(view);
 
-    /// <summary>What a package has in it: something of this app, or files of this PC from another program.</summary>
-    public static async Task<Held?> Take(DataPackageView view)
+    private static async Task<Held?> Foreign(DataPackageView view)
     {
-        if (view.Contains(Mark) && await view.GetDataAsync(Mark) is string id && (kept?.Id == id ? kept : dragged?.Id == id ? dragged : null) is { } own) return own.Held;
         if (!view.Contains(StandardDataFormats.StorageItems)) return null;
         var files = FileWork.Of((await view.GetStorageItemsAsync()).Select(i => i.Path).Where(p => p.Length > 0));
         return files.Count > 0 ? new("", files, view.RequestedOperation == DataPackageOperation.Move) : null;
@@ -103,7 +110,7 @@ internal static class FileClip
 
     public static bool Has(DataPackageView view) => view.Contains(Mark) || view.Contains(StandardDataFormats.StorageItems);
     /// <summary>What is dragged now, when it is something of this app.</summary>
-    public static Held? Dragged(DataPackageView view) => view.Contains(Mark) ? dragged?.Held : null;
+    public static Held? Dragged(DataPackageView view) => view.Contains(Mark) ? dragged : null;
 
     /// <summary>
     /// What a drop would do: within a place it moves and between two it copies, unless Ctrl or Shift
@@ -144,17 +151,19 @@ internal static class FileClip
         var model = MainWindow.Current.Model;
         Held? held = null;
         var wait = args.GetDeferral();
-        try { held = await Take(args.DataView); }
+        try { held = Dragged(args.DataView) ?? await Foreign(args.DataView); }
         catch (Exception problem) { model.Report(problem); }
         finally { wait.Complete(); }
         if (held is not null) await model.Moving.Bring(held.Server, held.Files, server, folder, way == DataPackageOperation.Move);
     }
 
-    /// <summary>What was cut has been moved, so it cannot be pasted again.</summary>
-    public static void Done()
+    /// <summary>What was cut has been moved, so it cannot be pasted again. What somebody has copied or cut meanwhile, here or elsewhere, stays.</summary>
+    public static void Done(Held moved)
     {
+        if (!ReferenceEquals(kept, moved)) return;
+        var isThere = Now is { } view && view.Contains(Mark);
         kept = null;
-        try { Clipboard.Clear(); } catch (System.Runtime.InteropServices.COMException) { /* somebody else has it now */ }
+        if (isThere) try { Clipboard.Clear(); } catch (System.Runtime.InteropServices.COMException) { /* somebody else has it now */ }
         Changed?.Invoke();
     }
 }

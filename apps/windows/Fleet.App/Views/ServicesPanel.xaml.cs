@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Media;
 
 namespace Fleet.App.Views;
 
-public sealed partial class ServiceRow(Api.Service service, Columns columns, bool canAct, Action<string, string> act, Action<string> openLog)
+public sealed partial class ServiceRow(Api.Service service, Columns columns, bool canAct, Action<string, string> act, Action<string> openLog) : Observable
 {
     public Columns Columns => columns;
     public bool CanAct => canAct;
@@ -20,6 +20,8 @@ public sealed partial class ServiceRow(Api.Service service, Columns columns, boo
     public bool Offers => canAct && Failed;
     public string State => service.StateWords;
     public Brush StateInk => Paint.Brush(service.Failed ? "InkRed" : "InkText3");
+    /// <summary>In the colors that hold now.</summary>
+    public void Repaint() => Tell(nameof(StateInk));
     public string Sentence => $"{Title}, {State}, {About}";
     public string MenuName => $"More for {Title}";
     public string RestartName => $"Restart {Title}";
@@ -38,7 +40,7 @@ public sealed partial class ServiceRow(Api.Service service, Columns columns, boo
 }
 
 /// <summary>What runs on a server, with the failed ones first.</summary>
-public sealed partial class ServicesPanel : UserControl
+public sealed partial class ServicesPanel : UserControl, IDrawn
 {
     private readonly MainWindow main = MainWindow.Current;
     private readonly string server;
@@ -59,6 +61,9 @@ public sealed partial class ServicesPanel : UserControl
         Loaded += (_, _) => main.Model.Jobs.PropertyChanged += Changed;
         Unloaded += (_, _) => main.Model.Jobs.PropertyChanged -= Changed;
     }
+
+    /// <summary>The lines stay, and with them what is chosen and how far one has scrolled.</summary>
+    public void Redraw() { foreach (var row in List.ItemsSource as List<ServiceRow> ?? []) row.Repaint(); }
 
     private int going;
 

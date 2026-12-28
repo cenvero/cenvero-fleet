@@ -36,6 +36,8 @@ public sealed partial class FilesPanel : UserControl
     private Stop now;
     private string? wanted;
     private bool started, isRead, filling;
+    /// <summary>Counts what somebody does here to choose files.</summary>
+    private int picks;
     /// <summary>Counts what was asked for, so that a late answer to an earlier question is not shown.</summary>
     private int asked;
     private readonly AddressBar address = new();
@@ -343,7 +345,7 @@ public sealed partial class FilesPanel : UserControl
         Told?.Invoke();
     }
 
-    private void Selected(object sender, SelectionChangedEventArgs args) { if (!filling && ReferenceEquals(sender, Now)) Told?.Invoke(); }
+    private void Selected(object sender, SelectionChangedEventArgs args) { if (filling || !ReferenceEquals(sender, Now)) return; picks++; Told?.Invoke(); }
 
     /// <summary>What was cut is only half there until it is pasted.</summary>
     private void Fade()
@@ -631,15 +633,19 @@ public sealed partial class FilesPanel : UserControl
     private async Task Paste(string folder)
     {
         if (IsTop) return;
-        var server = Server;
+        var (server, picked) = (Server, picks);
         try
         {
             if (await FileClip.Take() is not { } held) return;
             var names = held.Files.Select(f => f.Name).ToHashSet();
-            var isOwn = held.IsCut && FileClip.Cut is not null;
             if (!await Work.Bring(held.Server, held.Files, server, folder, held.IsCut)) return;
-            if (isOwn) FileClip.Done();
-            if (server == Server && folder == Folder && !(held.Server == server && !held.IsCut)) { await Refresh(); Choose(names); KeepKeys(); }
+            if (held.IsCut) FileClip.Done(held);
+            if (server != Server || folder != Folder || held.Server == server && !held.IsCut) return;
+            await Refresh();
+            // It can have taken long. Whoever has chosen something else meanwhile is at work with that.
+            if (picked != picks) return;
+            Choose(names);
+            KeepKeys();
         }
         catch (Exception problem) { main.Model.Report(problem); }
     }
@@ -818,6 +824,8 @@ public sealed partial class FilesPanel : UserControl
             if (point.Properties.IsXButton1Pressed) Back(); else Ahead();
             return;
         }
+        // Also on what is chosen already.
+        picks++;
         if (args.Pointer.PointerDeviceType == PointerDeviceType.Touch || !point.Properties.IsLeftButtonPressed) return;
         for (var item = args.OriginalSource as DependencyObject; item is not null && !ReferenceEquals(item, Room); item = VisualTreeHelper.GetParent(item)) if (item is FrameworkElement { Tag: "drag" } or Microsoft.UI.Xaml.Controls.Primitives.ScrollBar or TextBox or Button or TeachingTip) return;
         if (Scroller is not { } scroller) return;

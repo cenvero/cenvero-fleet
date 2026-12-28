@@ -178,9 +178,10 @@ public sealed partial class FineLine : Grid, IDrawn
     {
         double width = ActualWidth, height = ActualHeight;
         (line.Data, area.Data, end.Visibility) = (null, null, Visibility.Collapsed);
-        if (Series is not { Count: > 1 } series || width < 2 || height < 4) return;
+        // Also when there is no room for it now.
         var brush = Paint.Brush(Ink);
         (line.Stroke, area.Fill, end.Fill) = (brush, brush, brush);
+        if (Series is not { Count: > 1 } series || width < 2 || height < 4) return;
         var (shape, last) = Course(series, width, height, 1);
         if (shape.Length == 0) return;
         line.Data = Paint.Shape(shape);
