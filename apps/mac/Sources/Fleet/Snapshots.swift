@@ -186,16 +186,23 @@ enum Snapshots {
             model.addingServer = false
             try? await Task.sleep(for: .milliseconds(700))
             OpenShells.shared.add("nobody", FleetClient(socket: "/nowhere/fleet.sock"))
-            atexit { print("ok   window: the app quits, also when nobody answers"); fflush(stdout) }
+            atexit { Snapshots.report("window: the app quits, also when nobody answers", true); if Snapshots.failures > 0 { _exit(1) } }
             NSApp.terminate(nil)
             try? await Task.sleep(for: .seconds(6))
-            print("BAD  window: the app does not quit"); fflush(stdout)
+            report("window: the app quits", false)
             _exit(1)
         }
         exit(0) // terminate would ask an open sheet first
     }
 
     /// The file manager with the made-up files: what one does with keys and clipboard.
+    /// What went wrong in the checks; the run fails with it.
+    nonisolated(unsafe) private static var failures = 0
+    nonisolated private static func report(_ what: String, _ good: Bool, _ more: String = "") {
+        if !good { failures += 1 }
+        print("\(good ? "ok  " : "BAD ") \(what)\(good ? "" : " " + more)"); fflush(stdout)
+    }
+
     /// A floating terminal, in a window made like that of the app but out of sight.
     private static func tryFloating(_ model: AppModel, _ folder: String) async {
         let host = NSHostingController(rootView: TerminalWindow(server: "web-01").environment(model))
@@ -217,7 +224,7 @@ enum Snapshots {
         await shoot(window, "\(folder)/21-floating.png")
         model.terminals.inFront = []
         let last = await level(.normal)
-        print(first && other && front && last ? "ok   window: a floating terminal stays in front when it is told to, and only that one" : "BAD  window: floating terminal \(first) \(other) \(front) \(last)"); fflush(stdout)
+        report("window: a floating terminal stays in front when it is told to, and only that one", first && other && front && last, "\(first) \(other) \(front) \(last)")
         model.terminals.inFront = was
         window.close()
     }
@@ -225,7 +232,7 @@ enum Snapshots {
     /// Every page in windows of every size: none may want more than there is, and
     /// two servers have to be there at the same time.
     private static func tryWindow(_ model: AppModel, _ window: NSWindow) async {
-        func check(_ what: String, _ good: Bool, _ more: String = "") { print("\(good ? "ok  " : "BAD ") window: \(what)\(good ? "" : " " + more)"); fflush(stdout) }
+        func check(_ what: String, _ good: Bool, _ more: String = "") { report("window: " + what, good, more) }
         func pause(_ time: Int = 120) async { try? await Task.sleep(for: .milliseconds(time)) }
         func tables(_ view: NSView?) -> [NSTableView] { view.map { view in [(view as? NSTableView).flatMap { $0.numberOfColumns > 1 ? $0 : nil }].compactMap(\.self) + view.subviews.flatMap(tables) } ?? [] }
         let before = window.frame
@@ -272,8 +279,11 @@ enum Snapshots {
         // The place becomes narrower and the window does not: details open, or a second folder.
         cut = []
         func whole(_ what: String) async {
+            // A slow machine needs a moment longer until it is laid out.
+            func wrong() -> [NSTableView] { tables(window.contentView).filter { abs($0.columnsEnd - $0.shownWidth) > 2 || $0.frame.width > $0.shownWidth + 2 } }
             await pause(500)
-            for list in tables(window.contentView) where abs(list.columnsEnd - list.shownWidth) > 2 || list.frame.width > list.shownWidth + 2 { cut.append("\(what): \(Int(list.columnsEnd)) of \(Int(list.shownWidth)), \(Int(list.frame.width)) in all") }
+            for _ in 0..<30 where !wrong().isEmpty { await pause(50) }
+            for list in wrong() { cut.append("\(what): \(Int(list.columnsEnd)) of \(Int(list.shownWidth)), \(Int(list.frame.width)) in all") }
         }
         for _ in 0..<3 {
             model.marked = ["web-01"]; await whole("details open"); model.marked = []; await whole("details closed")
@@ -305,7 +315,7 @@ enum Snapshots {
     }
 
     private static func tryFiles(_ model: AppModel, _ window: NSWindow) async {
-        func check(_ what: String, _ good: Bool, _ more: String = "") { print("\(good ? "ok  " : "BAD ") files: \(what)\(good ? "" : " " + more)"); fflush(stdout) }
+        func check(_ what: String, _ good: Bool, _ more: String = "") { report("files: " + what, good, more) }
         func wait(_ what: String, _ more: @autoclosure () -> String = "", _ done: () -> Bool) async { for _ in 0..<60 where !done() { try? await Task.sleep(for: .milliseconds(50)) }; check(what, done(), more()) }
         let files = model.files
         (files.view, files.same) = (.list, false)
@@ -408,7 +418,7 @@ enum Snapshots {
                 try? await Task.sleep(for: .milliseconds(350))
             }
             let took = times.sorted()[1]
-            print("\(took <= limit * slow ? "ok  " : "BAD ") \(what): \(Int(took.rounded())) ms (\(times.map { String(Int($0.rounded())) }.joined(separator: ", ")))")
+            report("\(what): \(Int(took.rounded())) ms (\(times.map { String(Int($0.rounded())) }.joined(separator: ", ")))", took <= limit * slow)
             fflush(stdout)
         }
         model.addingServer = false

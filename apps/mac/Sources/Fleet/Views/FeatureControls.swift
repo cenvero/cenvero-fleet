@@ -168,6 +168,8 @@ private struct FillingColumn: NSViewRepresentable {
             // Not enough: the others give what they can.
             let others = table.tableColumns.filter { $0 !== column }, room = others.reduce(0) { $0 + max(0, $1.width - $1.minWidth) }
             if rest > 0, room > 0 { for other in others { other.width -= max(0, other.width - other.minWidth) * min(1, rest / room) } }
+            // The list itself becomes as narrow as its columns, or one could push it aside.
+            table.tile()
         }
         /// The table is not there yet.
         private var tries = 0
