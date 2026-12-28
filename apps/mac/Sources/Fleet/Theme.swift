@@ -51,22 +51,22 @@ enum Metrics {
     /// How large the person wants everything, from 0.85 to 1.4.
     static var zoom = CGFloat(UserDefaults.standard.object(forKey: "zoom") as? Double ?? 1)
     /// From the edge of a page or list to its content.
-    static let edge: CGFloat = 20
-    static let radius: CGFloat = 8
-    static var row: CGFloat { 42 * zoom }
-    static var compact: CGFloat { 30 * zoom }
-    static var tall: CGFloat { 54 * zoom }
-    static var details: CGFloat { 306 * zoom }
+    static let edge: CGFloat = 32
+    static let radius: CGFloat = 10
+    static var row: CGFloat { 54 * zoom }
+    static var compact: CGFloat { 36 * zoom }
+    static var tall: CGFloat { 66 * zoom }
+    static var details: CGFloat { 350 * zoom }
 }
 
 extension Font {
     static func sized(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .system(size: size * Metrics.zoom, weight: weight) }
-    static var title: Font { sized(16, .semibold) }
-    static var heading: Font { sized(14, .semibold) }
-    static var reading: Font { sized(14) }
-    static var quiet: Font { sized(12.5) }
+    static var title: Font { sized(18, .semibold) }
+    static var heading: Font { sized(16, .semibold) }
+    static var reading: Font { sized(15) }
+    static var quiet: Font { sized(13) }
     /// Heads of columns and groups.
-    static var label: Font { sized(12, .medium) }
+    static var label: Font { sized(12.5, .medium) }
     /// Only for what is code or an address: paths, ports, versions, commands.
     static func code(_ size: CGFloat = 12.5, _ weight: Font.Weight = .regular) -> Font { .system(size: size * Metrics.zoom, weight: weight, design: .monospaced) }
 }
@@ -232,9 +232,9 @@ struct Press: ButtonStyle {
             let shape = RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous)
             // Large ones are for the one thing to do on an otherwise empty page.
             let large = size == .large
-            configuration.label.font(.sized(large ? 14.5 : 13, .medium)).lineLimit(1).fixedSize()
+            configuration.label.font(.sized(large ? 15.5 : 14, .medium)).lineLimit(1).fixedSize()
                 .foregroundStyle(danger ? Ink.red : kind == .strong ? Ink.onStrong : kind == .quiet && !hovering ? Ink.text2 : Ink.text)
-                .padding(.horizontal, large ? 18 : kind == .quiet ? 8 : 11).frame(height: (large ? 36 : 27) * Metrics.zoom)
+                .padding(.horizontal, large ? 22 : kind == .quiet ? 10 : 15).frame(height: (large ? 44 : 33) * Metrics.zoom)
                 .background(kind == .strong ? Ink.strong : kind == .normal ? Ink.raised : hovering ? Ink.hover : .clear, in: shape)
                 .overlay { if kind == .normal { shape.strokeBorder(Ink.edge) } }
                 .opacity(!enabled ? 0.4 : configuration.isPressed ? 0.7 : 1).contentShape(shape).onHover { hovering = $0 }

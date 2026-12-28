@@ -17,7 +17,12 @@ enum Snapshots {
 
     private static let scenes: [Scene] = [
         Scene(name: "1-fleet") { $0.show(.home) },
-        Scene(name: "1b-taken") { $0.marked = ["db-01"] },
+        Scene(name: "1i-connect") { $0.show(.room(.connect)) },
+        Scene(name: "1i-automate-light", dark: false) { $0.show(.room(.automate)) },
+        Scene(name: "1i-maintain") { $0.show(.room(.maintain)) },
+        Scene(name: "1i-protect") { $0.show(.room(.protect)) },
+        Scene(name: "1j-everything") { $0.show(.everything) },
+        Scene(name: "1b-taken") { $0.show(.home) },
         Scene(name: "1c-servers") { $0.show(.servers) },
         Scene(name: "1d-several", dark: false) { $0.marked = ["web-01", "web-02", "web-03"] },
         Scene(name: "1e-group") { $0.marked = []; $0.show(.group("Production")) },
@@ -261,9 +266,12 @@ enum Snapshots {
 
     /// The top has to be on the display, or the sidebar makes room for what is
     /// cut off there; the bottom may hang out.
+    /// Higher than usual, to see all of a long page.
+    private static let tall = CGFloat(ProcessInfo.processInfo.environment["FLEET_TALL"].flatMap(Double.init) ?? 940)
+
     static func place(_ window: NSWindow) {
         let top = (window.screen ?? NSScreen.main)?.visibleFrame.maxY ?? 940
-        window.setFrame(NSRect(x: quiet ? -6000 : 0, y: top - 940, width: 1440, height: 940), display: true)
+        window.setFrame(NSRect(x: quiet ? -6000 : 0, y: top - tall, width: 1440, height: tall), display: true)
     }
 
     /// The build machine has a small display, and AppKit shrinks windows to it.

@@ -4,62 +4,6 @@
 import FleetKit
 import SwiftUI
 
-/// The places in the side bar: every feature is one of them, in plain sight.
-struct Destination: Hashable {
-    var title, symbol: String
-    var page: AppModel.Page
-    var automation: AppModel.Automation?
-    var security: AppModel.Security?
-    /// The feature the daemon has to offer for it.
-    var needs: String?
-    /// With ⌘.
-    var key: Character?
-    /// Other words for it, for the search.
-    var also = ""
-
-    struct Group: Hashable { var title: String; var places: [Destination] }
-
-    static let main = [Destination(title: "Overview", symbol: "square.grid.2x2", page: .home, key: "1"), Destination(title: "Servers", symbol: "server.rack", page: .servers, key: "2"),
-                       Destination(title: "Activity", symbol: "waveform.path.ecg", page: .activity, key: "3", also: "history events"),
-                       Destination(title: "Approvals", symbol: "checkmark.circle", page: .approvals, key: "4", also: "requests allow reject")]
-    static let sections = [
-        Group(title: "Tools", places: [
-            Destination(title: "Terminal", symbol: "terminal", page: .terminal, key: "5", also: "shell ssh"), Destination(title: "Files", symbol: "folder", page: .files, key: "6", also: "sftp upload download edit"),
-            Destination(title: "Tunnels", symbol: "point.topleft.down.to.point.bottomright.curvepath", page: .tunnels, needs: "tunnels", key: "7", also: "port forward"),
-            Destination(title: "Run a command", symbol: "chevron.right.square", page: .run, also: "exec several all"), Destination(title: "Compare", symbol: "square.split.2x1", page: .compare, also: "diff version package")]),
-        Group(title: "Maintenance", places: [
-            Destination(title: "Health", symbol: "stethoscope", page: .health, needs: "health", also: "checks doctor"), Destination(title: "Updates", symbol: "arrow.down.to.line", page: .updates, key: "8", also: "apt patch upgrade"),
-            Destination(title: "Watched files", symbol: "doc.badge.clock", page: .watched, needs: "drift", also: "drift changed configuration"), Destination(title: "Backups", symbol: "externaldrive", page: .backups, needs: "backups", also: "export restore"),
-            Destination(title: "Notifications", symbol: "bell", page: .notices, needs: "notify", also: "slack webhook chat")]),
-        Group(title: "Automation", places: [
-            Destination(title: "Playbooks", symbol: "list.bullet.rectangle", page: .automation, automation: .playbooks, key: "9", also: "ansible"),
-            Destination(title: "Schedules", symbol: "clock", page: .automation, automation: .schedules, needs: "schedules", also: "cron timer nightly"),
-            Destination(title: "Scripts", symbol: "text.alignleft", page: .automation, automation: .scripts, needs: "scripts", also: "shell"),
-            Destination(title: "Background jobs", symbol: "hourglass", page: .automation, automation: .jobs, needs: "jobs", also: "nohup long running"),
-            Destination(title: "Templates", symbol: "square.on.square", page: .automation, automation: .templates, needs: "templates"),
-            Destination(title: "AI helpers", symbol: "sparkles", page: .helpers, needs: "helpers", also: "skill agent assistant")]),
-        Group(title: "Security", places: [
-            Destination(title: "Access", symbol: "person.badge.key", page: .security, security: .access, needs: "tokens", also: "token permission agent"),
-            Destination(title: "Secrets", symbol: "lock", page: .security, security: .secrets, needs: "secrets", also: "password credentials"),
-            Destination(title: "Rules", symbol: "shield", page: .security, security: .rules, needs: "rules", also: "policy forbid deny"),
-            Destination(title: "Keys", symbol: "key", page: .security, security: .keys, needs: "keys", also: "ssh rotate post-quantum"),
-            Destination(title: "Audit log", symbol: "text.book.closed", page: .security, security: .log, needs: "log", also: "who did what")])
-    ]
-    static let all = main + sections.flatMap(\.places)
-}
-
-extension AppModel {
-    func visit(_ place: Destination) {
-        if let part = place.automation { show(automation: part) } else if let part = place.security { show(security: part) } else { show(place.page) }
-    }
-    func offers(_ place: Destination) -> Bool { isDemo || place.needs.map(features.has) ?? true }
-    /// The place in the side bar one is at.
-    var place: Destination? {
-        if case .group(let name) = page { return Destination(title: name, symbol: "folder", page: page) }
-        return Destination.all.first { $0.page == page && ($0.automation == nil || $0.automation == automation) && ($0.security == nil || $0.security == security) }
-    }
-}
-
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
@@ -74,7 +18,7 @@ struct RootView: View {
         @Bindable var model = model
         @Bindable var jobs = model.jobs
         return NavigationSplitView(columnVisibility: $model.columns) {
-            Sidebar().navigationSplitViewColumnWidth(min: 180, ideal: 212, max: 300)
+            Sidebar().navigationSplitViewColumnWidth(min: 274 * Metrics.zoom, ideal: 280 * Metrics.zoom, max: 340 * Metrics.zoom)
         } detail: {
             VStack(spacing: 0) {
                 ForEach(model.features.guards.filter(\.isWaiting)) { GuardBanner(change: $0).transition(.move(edge: .top).combined(with: .opacity)) }
@@ -82,7 +26,7 @@ struct RootView: View {
                     // What was there goes at once and only the new page fades in: two
                     // pages of text through each other cannot be read. A page keeps its
                     // place while a server is open on top of it.
-                    page.transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: still ? 0 : 6)), removal: .identity)).id(model.spot)
+                    VStack(spacing: 0) { if let room = model.room, model.page != .room(room) { RoomBar(room: room) }; page }.transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: still ? 0 : 6)), removal: .identity)).id(model.spot)
                         .opacity(model.path.isEmpty ? 1 : 0).animation(model.path.isEmpty ? Motion.page.animation : nil, value: model.path.isEmpty).allowsHitTesting(model.path.isEmpty).accessibilityHidden(!model.path.isEmpty)
                     // Every server has a page of its own: nothing of the last one may stay when one follows the other.
                     if let name = model.path.last { ServerView(name: name).id(name).background(Ink.ground).transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: still ? 0 : 12)), removal: .identity)) }
@@ -127,7 +71,8 @@ struct RootView: View {
     }
 
     private var title: String {
-        model.place?.title ?? "Fleet"
+        // A page that has its name in large does not say it twice.
+        switch model.page { case .home, .everything, .room: ""; default: model.place?.title ?? "Fleet" }
     }
     private var subtitle: String {
         guard let server = model.current else { return "" }
@@ -175,6 +120,8 @@ struct RootView: View {
         case .security: SecurityView()
         case .compare: CompareView()
         case .run: RunView()
+        case .room(let room): RoomPage(room: room)
+        case .everything: EverythingPage()
         case .health: HealthPage()
         case .watched: WatchedPage()
         case .backups: SettingsPage(text: "What Fleet itself knows: your servers, keys, settings and playbooks. Not what is on the servers") { BackupSettings() }
@@ -199,11 +146,11 @@ private struct SearchButton: View {
             let shape = RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous)
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass").font(.sized(12, .medium))
-                Text("Search or run")
+                Text("What do you want to do?")
                 Spacer(minLength: 8)
                 Text("⌘K").font(.sized(11.5)).foregroundStyle(Ink.text3)
             }
-            .font(.reading).lineLimit(1).foregroundStyle(Ink.text2).padding(.horizontal, 9).frame(height: 29 * Metrics.zoom).background(hovering ? Ink.picked : Ink.hover, in: shape).overlay { shape.strokeBorder(Ink.edge) }.contentShape(shape)
+            .font(.sized(13.5)).lineLimit(1).foregroundStyle(Ink.text2).padding(.horizontal, 11).frame(height: 36 * Metrics.zoom).background(hovering ? Ink.picked : Ink.hover, in: shape).overlay { shape.strokeBorder(Ink.edge) }.contentShape(shape)
         }
         .buttonStyle(.plain).onHover { hovering = $0 }.help("Find a server or something to do (⌘K)").accessibilityLabel("Search or run")
     }
@@ -244,99 +191,76 @@ struct Split<List: View, Details: View>: View {
 
 private struct Sidebar: View {
     @Environment(AppModel.self) private var model
-    /// The sections somebody has folded; all are open at first.
-    @AppStorage("folded") private var folded = ""
     @FocusState private var focused: Bool
 
-    private func isOpen(_ title: String) -> Bool { !folded.split(separator: ",").contains { $0 == title } }
-    private func fold(_ title: String) {
-        let names = folded.split(separator: ",").map(String.init)
-        folded = (names.contains(title) ? names.filter { $0 != title } : names + [title]).joined(separator: ",")
+    private enum Stop: Hashable { case home, servers, room(Room), activity }
+    private let stops: [Stop] = [.home, .servers] + Room.allCases.map(Stop.room) + [.activity]
+    private var here: Stop? {
+        switch model.page {
+        case .home, .everything: .home
+        case .servers, .group: .servers
+        case .activity: .activity
+        default: model.room.map(Stop.room)
+        }
     }
-    private var groups: [Destination] { model.grouped.map { Destination(title: $0.name, symbol: "folder", page: .group($0.name)) } }
 
     var body: some View {
         VStack(spacing: 0) {
-            SearchButton().padding(.horizontal, 10).padding(.top, 4).padding(.bottom, 8)
-            ScrollViewReader { reader in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Destination.main, id: \.self) { row($0) }
-                        header("Groups")
-                        if isOpen("Groups") {
-                            ForEach(groups, id: \.self) { group in row(group).contextMenu { GroupActions(name: group.title) } }
-                            Button { model.newGroup() } label: { PlaceLine(symbol: "plus", title: "New group", quiet: true) }.buttonStyle(.plain).help("Put servers together that belong together (⇧⌘N)")
-                        }
-                        ForEach(Destination.sections, id: \.title) { section in
-                            let places = section.places.filter(model.offers)
-                            if !places.isEmpty { header(section.title); if isOpen(section.title) { ForEach(places, id: \.self) { row($0) } } }
-                        }
-                    }
-                    .padding(.horizontal, 10).padding(.bottom, 8)
-                }
-                .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
-                .focusable().focused($focused).focusEffectDisabled().onMoveCommand(perform: move)
-                .onChange(of: model.place) { _, now in if let now { reader.scrollTo(now) } }
+            SearchButton().padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 16)
+            ScrollView {
+                VStack(spacing: 4) { ForEach(stops, id: \.self) { row($0) } }.padding(.horizontal, 12)
             }
-            .moves(.slide, folded).moves(.slide, model.grouped.map(\.name))
-            Ink.line.frame(height: 1)
-            SettingsLink { PlaceLine(symbol: "gearshape", title: "Settings", quiet: true) }.buttonStyle(.plain).padding(.horizontal, 10).padding(.vertical, 5)
+            .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
+            .focusable().focused($focused).focusEffectDisabled().onMoveCommand(perform: move)
+            SettingsLink { HStack(spacing: 12) { Image(systemName: "gearshape").font(.sized(15)).frame(width: 34); Text("Settings"); Spacer() }.font(.sized(14)).foregroundStyle(Ink.text2).padding(.horizontal, 10).frame(height: 42 * Metrics.zoom).contentShape(Rectangle()) }
+                .buttonStyle(.plain).padding(.horizontal, 12).padding(.vertical, 10)
         }
     }
 
-    private func header(_ title: String) -> some View {
-        Button { fold(title) } label: {
-            HStack(spacing: 5) {
-                Text(title)
-                Image(systemName: "chevron.right").font(.sized(8, .bold)).rotationEffect(.degrees(isOpen(title) ? 90 : 0)).opacity(isOpen(title) ? 0.45 : 1)
-                Spacer(minLength: 0)
+    private func row(_ stop: Stop) -> some View {
+        Button { focused = true; go(stop) } label: {
+            switch stop {
+            case .home: PlaceLine(symbol: "house", title: "Home", inside: "How everything is", picked: here == stop)
+            case .servers: PlaceLine(symbol: "server.rack", title: "Servers", inside: servers, picked: here == stop)
+            case .room(let room): PlaceLine(symbol: room.symbol, title: room.title, inside: room.inside, count: model.asking(in: room), picked: here == stop)
+            case .activity: PlaceLine(symbol: "waveform.path.ecg", title: "Activity", inside: "What happened, and when", picked: here == stop)
             }
-            .font(.sized(11, .semibold)).foregroundStyle(Ink.text3).padding(.horizontal, 8).padding(.bottom, 3).frame(height: 27 * Metrics.zoom, alignment: .bottomLeading).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).accessibilityAddTraits(.isHeader).accessibilityValue(isOpen(title) ? "Open" : "Folded")
+        .buttonStyle(.plain).accessibilityAddTraits(here == stop ? .isSelected : [])
     }
 
-    private func row(_ place: Destination) -> some View {
-        let here = model.place == place
-        return Button { focused = true; model.visit(place) } label: { PlaceLine(symbol: place.symbol, title: place.title, count: count(place), picked: here) }
-            .buttonStyle(.plain).id(place).accessibilityAddTraits(here ? .isSelected : [])
+    private var servers: String {
+        let n = model.servers.count, g = model.grouped.count
+        return n == 0 ? "Add your first one" : (n == 1 ? "1 server" : "\(n) servers") + (g == 0 ? "" : g == 1 ? ", 1 group" : ", \(g) groups")
     }
-
-    /// The arrow keys go through what is shown.
+    private func go(_ stop: Stop) {
+        switch stop { case .home: model.show(.home); case .servers: model.show(.servers); case .room(let room): model.show(.room(room)); case .activity: model.show(.activity) }
+    }
     private func move(_ direction: MoveCommandDirection) {
         guard direction == .up || direction == .down else { return }
-        let all = Destination.main + (isOpen("Groups") ? groups : []) + Destination.sections.filter { isOpen($0.title) }.flatMap(\.places).filter(model.offers)
-        let now = model.place.flatMap { all.firstIndex(of: $0) } ?? 0
-        model.visit(all[min(all.count - 1, max(0, now + (direction == .down ? 1 : -1)))])
-    }
-
-    /// A number only where it asks for something, and how large a group is.
-    private func count(_ place: Destination) -> Int {
-        switch place.page {
-        case .approvals: model.approvals.count { $0.status == "pending" }
-        case .terminal: model.terminals.sessions.count
-        case .group(let name): model.servers.count { $0.group == name }
-        default: 0
-        }
+        let now = here.flatMap { stops.firstIndex(of: $0) } ?? 0
+        go(stops[min(stops.count - 1, max(0, now + (direction == .down ? 1 : -1)))])
     }
 }
 
-/// One line of the side bar.
+/// A place in the side bar: its name, and what one finds there.
 private struct PlaceLine: View {
-    var symbol, title: String
+    var symbol, title, inside: String
     var count = 0
     var picked = false
-    var quiet = false
     @State private var over = false
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: symbol).font(.sized(12)).foregroundStyle(picked ? Ink.text : Ink.text2).frame(width: 18)
-            Text(title).fontWeight(picked ? .medium : .regular).foregroundStyle(quiet ? Ink.text2 : Ink.text)
-            Spacer(minLength: 6)
-            if count > 0 { Text("\(count)").font(.sized(11.5)).foregroundStyle(Ink.text3).monospacedDigit() }
+        HStack(spacing: 12) {
+            Image(systemName: symbol).font(.sized(15)).foregroundStyle(picked ? Ink.text : Ink.text2).frame(width: 34 * Metrics.zoom, height: 34 * Metrics.zoom).background(picked ? Ink.picked : Ink.hover, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.sized(15, .medium)).foregroundStyle(Ink.text)
+                Text(inside).font(.sized(12)).foregroundStyle(Ink.text3)
+            }
+            Spacer(minLength: 4)
+            if count > 0 { Text("\(count)").font(.sized(12, .semibold)).monospacedDigit().foregroundStyle(Ink.ground).padding(.horizontal, 7).frame(minWidth: 20, minHeight: 20).background(Ink.amber, in: Capsule()) }
         }
-        .font(.sized(13)).lineLimit(1).padding(.horizontal, 8).frame(height: 23 * Metrics.zoom)
-        .background(picked ? Ink.picked : over ? Ink.hover : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous)).contentShape(Rectangle()).onHover { over = $0 }
+        .lineLimit(1).padding(.horizontal, 10).frame(height: 56 * Metrics.zoom)
+        .background(picked ? Ink.picked : over ? Ink.hover : .clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).contentShape(Rectangle()).onHover { over = $0 }
     }
 }
 

@@ -24,7 +24,7 @@ struct ServerView: View {
     var body: some View {
         if let server = model.server(name) {
             VStack(spacing: 0) {
-                Tabs(options: parts, chosen: Binding(get: { model.part }, set: { model.part = $0 }))
+                if model.part != .overview { ServerBar(parts: parts) }
                 switch model.part {
                 case .overview: summary(server)
                 case .services: ServicesPanel(server: name)
@@ -75,14 +75,21 @@ struct ServerView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(insight?.words ?? (server.health == .offline ? "It does not answer" : server.health == .pending ? "Waits for its first reading" : "It is fine")).font(.sized(23, .semibold)).tracking(-0.2).foregroundStyle(insight == nil && server.health != .offline ? Ink.text : server.health == .offline ? Ink.red : Ink.amber)
+                        Text(insight?.words ?? (server.health == .offline ? "It does not answer" : server.health == .pending ? "Waits for its first reading" : "It is fine")).font(.sized(30, .semibold)).tracking(-0.4).foregroundStyle(insight == nil && server.health != .offline ? Ink.text : server.health == .offline ? Ink.red : Ink.amber)
                         if let insight {
                             Text(insight.detail).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true)
                             if let advice = Advice(insight.kind) { Text(advice.helps).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true) }
                             HStack(spacing: 6) { ForEach(Array(insight.actions.filter { $0.title != "Open \(name)" }.prefix(2).enumerated()), id: \.element) { index, action in Button(action.title) { model.act(insight, action) }.buttonStyle(Press(kind: index == 0 ? .strong : .quiet)) } }.padding(.top, 9)
                         } else { Text([server.doing, server.uptime.isEmpty || server.health == .offline ? "" : "runs for \(server.uptime)"].filter { !$0.isEmpty }.joined(separator: ", ")).foregroundStyle(Ink.text2) }
                     }
-                    .font(.reading).lineSpacing(2).frame(maxWidth: 620, alignment: .leading).padding(.horizontal, Metrics.edge).padding(.top, 26).padding(.bottom, 24)
+                    .font(.reading).lineSpacing(2).frame(maxWidth: 680, alignment: .leading).padding(.horizontal, Metrics.edge).padding(.top, 38).padding(.bottom, 32)
+                    if !failed.isEmpty {
+                        Head(text: failed.count == 1 ? "One service has failed" : "\(Wording.spelled(failed.count)) services have failed") { Button("All services") { model.part = .services }.buttonStyle(.quiet) }
+                        Ink.line.frame(height: 1)
+                        ForEach(failed) { ServiceLine(server: name, service: $0) }
+                    }
+                    tiles(server).padding(.top, failed.isEmpty ? 0 : 26)
+                    Text("The last 24 hours").font(.heading).padding(.horizontal, Metrics.edge).padding(.top, 34).padding(.bottom, 4)
                     // Always in this order, so that the eye finds them without reading.
                     HStack(spacing: 0) {
                         Reading(title: "CPU", value: server.cpu, about: Course.processor.words(cpu.compactMap(\.self)), series: cpu, limit: model.features.limits.cpu)
@@ -90,11 +97,6 @@ struct ServerView: View {
                         Reading(title: "Disk", value: server.disk, about: amount(metrics?.diskUsedBytes, metrics?.diskTotalBytes) ?? "", series: disk, limit: model.features.limits.disk)
                     }
                     .fixedSize(horizontal: false, vertical: true)
-                    if !failed.isEmpty {
-                        Head(text: failed.count == 1 ? "One service has failed" : "\(Wording.spelled(failed.count)) services have failed") { Button("All services") { model.part = .services }.buttonStyle(.quiet) }
-                        Ink.line.frame(height: 1)
-                        ForEach(failed) { ServiceLine(server: name, service: $0) }
-                    }
                     HStack(spacing: 4) {
                         if failed.isEmpty, !shown.isEmpty { Button(shown.count == 1 ? "One service runs" : "All \(shown.count) services run") { model.part = .services }.buttonStyle(.quiet) }
                         if !more { Button("More about this server") { more = true }.buttonStyle(.quiet) }
@@ -104,6 +106,44 @@ struct ServerView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         } details: { beside(server, metrics) }
+    }
+
+    /// Everything one can do here.
+    private func tiles(_ server: Server) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 196 * Metrics.zoom), spacing: 12, alignment: .top)], spacing: 12) {
+            if server.hasTerminal { Small(symbol: "terminal", title: "Terminal", state: "") { model.terminal(on: name) }.disabled(server.health == .offline) }
+            ForEach(parts.filter { $0.value != .overview }, id: \.value) { part in
+                Small(symbol: Self.symbol(part.value), title: part.title, state: part.count > 0 ? Self.words(part.value, part.count) : "", asks: true) { model.part = part.value }
+            }
+            if server.hasTunnels, model.features.has("tunnels") { Small(symbol: "point.topleft.down.to.point.bottomright.curvepath", title: "Tunnel", state: "") { model.tunnelTo = name; model.show(.tunnels) } }
+            Small(symbol: "arrow.down.to.line", title: "Updates", state: model.updates(name) > 0 ? "\(model.updates(name)) ready" : "") { model.show(.updates) }
+        }
+        .padding(.horizontal, Metrics.edge)
+    }
+    private static func symbol(_ part: AppModel.Part) -> String {
+        switch part { case .overview: "house"; case .services: "gearshape.2"; case .files: "folder"; case .logs: "text.alignleft"; case .network: "network"; case .health: "stethoscope"; case .changes: "doc.badge.clock" }
+    }
+    private static func words(_ part: AppModel.Part, _ n: Int) -> String {
+        switch part { case .services: n == 1 ? "1 failed" : "\(n) failed"; case .health: "\(n) to look at"; default: "\(n) changed" }
+    }
+
+    private struct Small: View {
+        @Environment(\.isEnabled) private var enabled
+        var symbol, title, state: String
+        var asks = false
+        var go: () -> Void
+        @State private var over = false
+        var body: some View {
+            Button(action: go) {
+                HStack(spacing: 13) {
+                    Image(systemName: symbol).font(.sized(15)).frame(width: 36 * Metrics.zoom, height: 36 * Metrics.zoom).background(Ink.picked, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    VStack(alignment: .leading, spacing: 1) { Text(title).font(.sized(15, .medium)); if !state.isEmpty { Text(state).font(.quiet).foregroundStyle(asks ? Ink.amber : Ink.text3) } }
+                    Spacer(minLength: 0)
+                }
+                .lineLimit(1).padding(.horizontal, 14).frame(height: 66 * Metrics.zoom).background(over ? Ink.picked : Ink.hover, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).contentShape(Rectangle()).opacity(enabled ? 1 : 0.45)
+            }
+            .buttonStyle(.plain).onHover { over = $0 }
+        }
     }
 
     @ViewBuilder private func beside(_ server: Server, _ metrics: API.Metrics?) -> some View {
@@ -183,4 +223,26 @@ struct ServiceLine: View {
     }
 
     private func ask(_ action: String) { model.jobs.ask("service", on: [server], with: ["unit": service.name, "action": action], in: model) }
+}
+
+/// Above the pages of a server: all of them, and the way back to the first.
+private struct ServerBar: View {
+    @Environment(AppModel.self) private var model
+    var parts: [(value: AppModel.Part, title: String, count: Int)]
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                ForEach(parts, id: \.value) { part in
+                    let here = part.value == model.part
+                    Button { model.part = part.value } label: {
+                        HStack(spacing: 7) { if part.value == .overview { Image(systemName: "chevron.left").font(.sized(11, .semibold)) }; Text(part.title); if part.count > 0 { Text("\(part.count)").foregroundStyle(Ink.amber) } }
+                            .font(.sized(14, here ? .semibold : .regular)).foregroundStyle(here ? Ink.text : Ink.text2).padding(.horizontal, 14).frame(height: 34 * Metrics.zoom).background(here ? Ink.picked : .clear, in: Capsule()).contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain).accessibilityAddTraits(here ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, Metrics.edge - 6).padding(.vertical, 12)
+        }
+        .scrollIndicators(.never).overlay(alignment: .bottom) { Ink.line.frame(height: 1) }
+    }
 }

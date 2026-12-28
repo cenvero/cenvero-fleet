@@ -68,7 +68,7 @@ struct Notice: Identifiable, Equatable {
 
 @Observable
 final class AppModel {
-    enum Page: Hashable { case home, servers, activity, updates, approvals, terminal, files, tunnels, automation, security, compare, run, health, watched, backups, notices, helpers, group(String) }
+    enum Page: Hashable { case home, servers, activity, updates, approvals, terminal, files, tunnels, automation, security, compare, run, health, watched, backups, notices, helpers, group(String), room(Room), everything }
     /// The parts of a server's page.
     enum Part: String, CaseIterable { case overview = "Summary", services = "Services", files = "Files", logs = "Logs", network = "Network", health = "Health", changes = "Changed files" }
 

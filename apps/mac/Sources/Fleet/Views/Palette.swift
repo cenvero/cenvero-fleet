@@ -46,8 +46,8 @@ struct Palette: View {
 
     private var things: [Entry] {
         var all = Destination.main.map { place in Entry(group: "Pages", symbol: place.symbol, title: place.title, also: place.also) { model.visit(place) } }
-        for section in Destination.sections {
-            for place in section.places where model.offers(place) { all.append(Entry(group: "Pages", symbol: place.symbol, title: place.title, about: section.title, also: place.also) { model.visit(place) }) }
+        for room in Room.allCases {
+            for place in model.pages(of: room) { all.append(Entry(group: "Pages", symbol: place.symbol, title: place.title, about: room.title, also: "\(place.also) \(place.about)") { model.visit(place) }) }
         }
         for group in model.grouped { all.append(Entry(group: "Pages", symbol: "folder", title: group.name, about: group.servers.count == 1 ? "group with 1 server" : "group with \(group.servers.count) servers", also: group.tag.expression) { model.show(.group(group.name)) }) }
         all.append(Entry(group: "Do", symbol: "plus", title: "Add a server", keys: "⌘N", also: "new host enroll") { model.addingServer = true })

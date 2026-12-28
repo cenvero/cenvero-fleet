@@ -41,7 +41,7 @@ struct ServersView: View {
                     if case .group(let name) = model.page { Button("Change group") { model.editGroup(name) }.buttonStyle(.normal) } else { Button("New group") { model.newGroup(with: model.marked.sorted()) }.buttonStyle(.normal) }
                     look
                 }
-                .padding(.horizontal, Metrics.edge).frame(height: 54)
+                .padding(.horizontal, Metrics.edge).frame(height: 72)
                 if fitting.isEmpty {
                     Beginning(title: all.isEmpty ? "No servers here" : "Nothing fits", text: all.isEmpty ? "Fleet needs an address and a way to sign in once." : "No server has this in its name, role or system.") {
                         if all.isEmpty { Button("Add a server") { model.addingServer = true }.buttonStyle(.strong) } else { Button("Show all") { words = ""; only = .all }.buttonStyle(.normal) }
@@ -156,7 +156,7 @@ private struct ServerLine: View {
     var body: some View {
         let picked = model.marked.contains(server.name), updates = model.updates(server.name)
         let limits = model.features.limits, insight = model.insight(for: server.name)
-        Line(picked: picked, height: whole ? Metrics.row : 46 * Metrics.zoom, glide: glide) {
+        Line(picked: picked, height: whole ? Metrics.row : 64 * Metrics.zoom, glide: glide) {
             Sign(server.health).padding(.trailing, 9)
             Text(server.name).fontWeight(.medium).frame(width: 140 * Metrics.zoom, alignment: .leading)
             Text(insight?.words ?? server.doing).foregroundStyle(server.health == .offline ? Ink.red : insight == nil ? Ink.text2 : Ink.amber)

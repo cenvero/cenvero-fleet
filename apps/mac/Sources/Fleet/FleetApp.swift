@@ -43,8 +43,15 @@ struct FleetApp: App {
                 Button("Back") { model.goBack() }.keyboardShortcut("[").disabled(!model.canGoBack)
                 Button("Forward") { model.goForward() }.keyboardShortcut("]").disabled(!model.canGoForward)
                 Divider()
-                ForEach(Destination.main, id: \.self) { MenuPlace(place: $0).environment(model) }
-                ForEach(Destination.sections, id: \.title) { section in Section(section.title) { ForEach(section.places, id: \.self) { MenuPlace(place: $0).environment(model) } } }
+                Button("Home") { model.show(.home) }.keyboardShortcut("1")
+                Button("Servers") { model.show(.servers) }.keyboardShortcut("2")
+                ForEach(Array(Room.allCases.enumerated()), id: \.element) { index, room in
+                    Button(room.title) { model.show(.room(room)) }.keyboardShortcut(KeyEquivalent(Character("\(index + 3)")))
+                }
+                Button("Activity") { model.show(.activity) }.keyboardShortcut("7")
+                Divider()
+                ForEach(Room.allCases, id: \.self) { room in Menu("In \(room.title)") { ForEach(room.pages, id: \.self) { MenuPlace(place: $0).environment(model) } } }
+                Button("Everything Fleet Can Do") { model.show(.everything) }
             }
             CommandMenu("Server") {
                 // The open server, or the marked ones.
@@ -90,6 +97,6 @@ private struct MenuPlace: View {
     @Environment(AppModel.self) private var model
     var place: Destination
     var body: some View {
-        Button(place.title) { model.visit(place) }.keyboardShortcut(place.key.map { KeyboardShortcut(KeyEquivalent($0)) }).disabled(!model.offers(place))
+        Button(place.title) { model.visit(place) }.disabled(!model.offers(place))
     }
 }
