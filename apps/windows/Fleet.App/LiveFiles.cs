@@ -133,6 +133,21 @@ internal static partial class LiveTest
         await Hit((byte)'V', CtrlKey);
         await Until("a copy beside its original has another name", () => File.Exists(Here("b2 - Copy.txt")), Folders);
 
+        // A move can take long. Whatever somebody copies meanwhile is what is pasted next, and the move takes what was cut.
+        await Pick(left, "b2 - Copy.txt");
+        left.Cut();
+        await Pick(left, "b2.txt");
+        right.Paste();
+        left.Copy();
+        await Until("something else can be copied while files are moved", () => File.Exists(There("b2 - Copy.txt")) && !File.Exists(Here("b2 - Copy.txt")) && model.Moving.Jobs.Count == 0, Folders);
+        await Task.Delay(500);
+        var next = await FileClip.Take();
+        Check("and is there to be pasted when they have arrived", next is { IsCut: false, Files: [{ Name: "b2.txt" }] } && next.Server == left.Server, $"{next?.Server} {next?.IsCut} {string.Join(' ', next?.Files.Select(f => f.Name) ?? [])}, {Folders()}");
+        await Pick(right, "b2 - Copy.txt");
+        right.Cut();
+        left.Paste();
+        await Until("and it can go back", () => File.Exists(Here("b2 - Copy.txt")) && !File.Exists(There("b2 - Copy.txt")) && left.Names.Contains("b2 - Copy.txt") && !right.Names.Contains("b2 - Copy.txt"), Folders);
+
         await RightClick(window, () => Line(left, "b10.txt"), "a file nobody has chosen", "Move to this PC");
         Check("“Unpack here” is only there for an archive", Entry(window, "Unpack here") is null);
         await Look(window, "30f-menu-of-a-file");
