@@ -219,6 +219,23 @@ func (f *fixture) run(text string, req Request, state string) runs.Detail {
 	return f.wait(f.start(f.plan(text, req), nil), state)
 }
 
+// runQuiet is run for playbooks that restart a server. A restart is refused while
+// anything is being installed on the machine, and that can be a stand-in of another
+// test that runs at the same time. Then it is tried again.
+func (f *fixture) runQuiet(text string, req Request, state string) runs.Detail {
+	f.t.Helper()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
+		active := f.start(f.plan(text, req), nil)
+		d, err := f.engine.Detail(active.Wait().ID)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		if !strings.Contains(table(d), "Something is being installed there right now") || time.Now().After(deadline) {
+			return f.wait(active, state)
+		}
+	}
+}
+
 func (f *fixture) wait(active *runs.ActiveRun, state string) runs.Detail {
 	f.t.Helper()
 	run := active.Wait()

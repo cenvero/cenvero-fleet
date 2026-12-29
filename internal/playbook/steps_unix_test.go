@@ -423,7 +423,7 @@ func TestRestart(t *testing.T) {
 		t.Skip("the commands are those for Linux")
 	}
 	f := newFixture(t)
-	d := f.run("- {name: r, restart: always}\n- {name: after, apply: 'cat /x/boot_id'}\n", Request{}, runs.StateSucceeded)
+	d := f.runQuiet("- {name: r, restart: always}\n- {name: after, apply: 'cat /x/boot_id'}\n", Request{}, runs.StateSucceeded)
 	if r := result(t, d, "web-01", 1); r.Status != runs.StatusChanged || !strings.HasPrefix(r.Message, "Back after ") {
 		t.Errorf("%+v", r)
 	}
@@ -436,7 +436,7 @@ func TestRestart(t *testing.T) {
 	}
 	f.put("hangs", "x")
 	f.engine.times.RestartLimit = f.engine.times.RestartPoll
-	expect(t, f.run("- {name: r, restart: always}\n", Request{}, runs.StateFailed), "web-01", "failed It did not restart")
+	expect(t, f.runQuiet("- {name: r, restart: always}\n", Request{}, runs.StateFailed), "web-01", "failed It did not restart")
 }
 
 func TestWait(t *testing.T) {
