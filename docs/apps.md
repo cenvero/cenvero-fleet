@@ -62,7 +62,7 @@ This is the usual way, for a rented server for example.
 1. Enter the address your provider shows, such as `203.0.113.10`, and a name, such as `web-01`.
 2. Say how to sign in: the user (often `root`), the SSH port (usually 22), and a key file or a password. If the
    user is not `root`, turn on *Use sudo to install the agent*.
-3. Choose a **group** if you like, or *New group…* to make one right there. A server needs no group.
+3. Choose a **group** if you like, or *New group…* to make one right there. Without a choice it goes into no group; below the field stands where it goes.
 4. **Add server.** You see four steps: signing in, installing the agent, starting it, and its first answer.
 
 **Behind it:** Fleet signs in with SSH once and installs its **agent**, a small program that does on the

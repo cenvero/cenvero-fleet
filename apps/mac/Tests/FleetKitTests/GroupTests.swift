@@ -6,6 +6,13 @@ import Foundation
 import Testing
 
 struct GroupTests {
+    @Test func itIsSaidWhereAServerGoes() {
+        #expect(GroupTag.place(nil, has: 0) == "It goes into no group. You find it under All")
+        #expect(GroupTag.place("Production", has: 6) == "It goes into Production, with 6 other servers")
+        #expect(GroupTag.place("Storage", has: 1) == "It goes into Storage, with 1 other server")
+        #expect(GroupTag.place("shop", has: nil) == "It goes into Shop, a new group" && GroupTag.place("", has: nil) == "Give the new group a name")
+    }
+
     @Test func aNameSaysOneThing() {
         #expect(GroupTag.problem("Shop", others: ["Mail"]) == nil && GroupTag.problem("", others: []) == nil)
         for taken in ["mail", "Shop, mail", "no group", "All", "prod"] { #expect(GroupTag.problem(taken, others: ["Mail", "Production"]) != nil) }

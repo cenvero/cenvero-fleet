@@ -32,6 +32,15 @@ public struct GroupTag: Hashable, Sendable {
         return !name.isEmpty && others.contains(one) ? "There is a group with this name already" : nil
     }
 
+    /// Where a server goes, in words: into the group with this name, which has so many
+    /// servers now, or into none without a name. Nil: the group is still to be made.
+    public static func place(_ name: String?, has servers: Int?) -> String {
+        guard let name else { return "It goes into no group. You find it under All" }
+        if name.isEmpty { return "Give the new group a name" }
+        guard let servers else { return "It goes into \(GroupTag(value: name).name), a new group" }
+        return "It goes into \(name), \(servers == 1 ? "with 1 other server" : "with \(servers) other servers")"
+    }
+
     /// Which tags have to change so that this group has these servers and no
     /// others. A tag without a value is taken away. `was` is the group's name so far.
     public func changes(in servers: [Server], was: String?, members: Set<String>) -> [String: [String: String]] {

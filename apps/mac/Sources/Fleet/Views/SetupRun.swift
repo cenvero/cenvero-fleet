@@ -106,10 +106,13 @@ extension AppModel {
         }
     }
     func problem(with joining: Joining) -> String? { joining.pick == .new ? GroupTag.problem(joining.typed, others: groups) : nil }
-    /// The group of the page one comes from.
-    var groupHere: Joining {
-        if case .group(let name) = page, grouped.contains(where: { $0.name == name }) { return Joining(pick: .known(name)) }
-        return Joining()
+    /// Says where a server goes, so that nobody has to guess.
+    func words(for joining: Joining) -> String {
+        switch joining.pick {
+        case .none: GroupTag.place(nil, has: 0)
+        case .known(let name): GroupTag.place(name, has: servers.count { $0.group == name })
+        case .new: GroupTag.place(joining.typed, has: nil)
+        }
     }
 
     /// Puts a server that was just added into its group. That it is there counts more than that.
@@ -123,6 +126,8 @@ extension AppModel {
 struct GroupChoice: View {
     @Environment(AppModel.self) private var model
     @Binding var joining: Joining
+    /// Says below it where a new server goes.
+    var tells = false
     @FocusState private var naming: Bool
 
     var body: some View {
@@ -131,7 +136,7 @@ struct GroupChoice: View {
                 Choice("Group", [(.none, Server.withoutGroup)] + model.grouped.map { (.known($0.name), $0.name) } + [(.new, "New group…")], $joining.pick)
                 if joining.pick == .new { TextField("Name of the new group", text: $joining.name, prompt: Text("Name, such as Shop")).typed().focused($naming).onAppear { naming = true } }
             }
-            if let problem = model.problem(with: joining) { Text(problem).font(.quiet).foregroundStyle(Ink.amber) }
+            if let problem = model.problem(with: joining) { Text(problem).font(.quiet).foregroundStyle(Ink.amber) } else if tells { Text(model.words(for: joining)).font(.quiet).foregroundStyle(Ink.text3) }
         }
     }
 }

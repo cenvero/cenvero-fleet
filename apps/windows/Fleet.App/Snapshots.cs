@@ -672,8 +672,10 @@ internal static class Snapshots
         }
         if (await Dialog("group:Staging") is { } first)
         {
-            Check(first.Group.Group == "Staging", $"from the page of a group a new server goes into {first.Group.Group}");
+            Check(first.Group.Group is null && first.Group.Said.Contains("no group", StringComparison.Ordinal), $"without a choice a new server goes into {first.Group.Group}: {first.Group.Said}");
             Check(first.Group.Choices.SequenceEqual(["No group", "Production", "Staging", "Storage", "New group…"]), $"its groups are {string.Join(", ", first.Group.Choices)}");
+            first.Group.Pretend("Staging");
+            Check(first.Group.Said == "It goes into Staging, with 3 other servers", $"about the group it says “{first.Group.Said}”");
             Check(first.AsksForPort, "the port of the agent cannot be chosen");
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var (reached, problem) = await first.Try("shop-02", "shop-02.example.com", 22, "example");

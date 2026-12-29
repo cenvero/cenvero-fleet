@@ -1209,7 +1209,7 @@ public sealed partial class MainWindow : Window
         busyDialog = true;
         try
         {
-            var dialog = new AddServerDialog(shown.StartsWith("group:", StringComparison.Ordinal) ? shown[6..] : null) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme };
+            var dialog = new AddServerDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme };
             await Show(dialog);
             if (dialog.Apart is { } apart) Model.Notice = new(apart, IsProblem: true);
             if (dialog.Added is not { } name) return;

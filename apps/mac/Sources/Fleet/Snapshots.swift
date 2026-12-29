@@ -323,10 +323,9 @@ enum Snapshots {
         func check(_ what: String, _ good: Bool, _ more: String = "") { report("servers: " + what, good, more) }
         let before = model.servers
         check("those without a group come last, and are in the list of all", model.groups.last == Server.withoutGroup && model.ungrouped == 1 && !model.grouped.contains { $0.name == Server.withoutGroup }, "\(model.groups)")
-        model.show(.group("Storage"))
-        check("a new one goes into the group one looks at", model.groupHere.pick == .known("Storage") && model.tag(for: model.groupHere)?.expression == "group=Storage")
-        model.show(.group(Server.withoutGroup))
-        check("or into none", model.groupHere.pick == .none && model.tag(for: model.groupHere) == nil)
+        check("a new one goes into no group unless somebody chooses one", Joining().pick == .none && model.tag(for: Joining()) == nil)
+        let storage = Joining(pick: .known("Storage"))
+        check("it is said where it goes", model.tag(for: storage)?.expression == "group=Storage" && model.words(for: storage).contains("Storage, with 2 other") && model.words(for: Joining()).contains("no group"), model.words(for: storage))
         model.show(.servers)
         check("a name that is taken is refused", model.problem(with: Joining(pick: .new, name: "storage")) != nil && model.problem(with: Joining(pick: .new, name: "no group")) != nil && model.problem(with: Joining(pick: .new, name: "Shop")) == nil)
         let run = SetupRun(), order = FleetClient.NewServer(name: "shop-02", address: "shop-02.example.com", port: 22, user: "root", key: nil, password: nil, sudo: false, agentPort: 2300)

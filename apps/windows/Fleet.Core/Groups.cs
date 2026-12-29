@@ -36,6 +36,19 @@ public sealed record GroupTag(string Key, string Value)
         : new[] { Without, GroupChoice.All }.Contains(name.Trim(), StringComparer.OrdinalIgnoreCase) ? "This name says something else already"
         : name.Trim().Length > 0 && others.Contains(new GroupTag(name.Trim()).Name) ? "There is a group with this name already" : null;
 
+    /// <summary>
+    /// Where a server goes, in words: into the group with this name, which has so many servers now,
+    /// or into none without a name. Null: the group is still to be made.
+    /// </summary>
+    public static string Place(string? name, int? servers) => (name, servers) switch
+    {
+        (null, _) => "It goes into no group. You find it under All",
+        ("", _) => "Give the new group a name",
+        (_, null) => $"It goes into {new GroupTag(name).Name}, a new group",
+        (_, 1) => $"It goes into {name}, with 1 other server",
+        _ => $"It goes into {name}, with {servers} other servers",
+    };
+
     public static GroupTag? Of(IReadOnlyDictionary<string, string> tags) =>
         Keys.FirstOrDefault(k => Has(tags, k)) is { } key ? new(key, tags[key]) : null;
 

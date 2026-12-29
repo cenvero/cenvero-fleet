@@ -15,14 +15,13 @@ public sealed partial class AddServerDialog : ContentDialog
     private readonly SetupSteps progress = new();
     private readonly Note words = new(isQuiet: true);
 
-    /// <summary>Into is the group it goes into when nobody chooses another one.</summary>
-    public AddServerDialog(string? into = null)
+    public AddServerDialog()
     {
         InitializeComponent();
         var ssh = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
         var file = new[] { "id_ed25519", "id_ecdsa", "id_rsa" }.Select(n => Path.Combine(ssh, n)).FirstOrDefault(File.Exists) ?? "";
         WithPlace.Content = with = new(main.Model.IsDemo ? @"C:\Users\ada\.ssh\id_ed25519" : file, "Fleet’s own key");
-        GroupPlace.Content = group = new(into);
+        GroupPlace.Content = group = new(null, tells: true);
         Progress.Content = progress;
         AgentWords.Content = words;
         with.Changed += Check;

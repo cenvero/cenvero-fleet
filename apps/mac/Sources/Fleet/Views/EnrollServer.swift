@@ -46,7 +46,7 @@ struct EnrollServer: View {
             if let others = model.features.enrolling?.addresses, others.count > 1 {
                 Flow(spacing: 6) { ForEach(others.prefix(5), id: \.self) { one in Button { address = one } label: { Text(verbatim: one) }.buttonStyle(.quiet) } }
             }
-            Field(title: "Group") { GroupChoice(joining: $joining) }
+            Field(title: "Group") { GroupChoice(joining: $joining, tells: true) }
             if model.features.enrolling?.listening == false {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Sign(kind: .warning)

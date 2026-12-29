@@ -12,13 +12,15 @@ internal sealed partial class GroupField : UserControl
     private readonly MainWindow main = MainWindow.Current;
     private readonly ComboBox list;
     private readonly TextBox name;
-    private readonly Note problem = new(ink: "InkAmber", above: 5, isQuiet: true);
+    private readonly Note problem = new(ink: "InkAmber", above: 5, isQuiet: true), place = new(above: 5, isQuiet: true);
+    private readonly bool tells;
     private readonly string first;
     private string id;
 
-    /// <summary>Now is the group that is chosen at first, or null for none.</summary>
-    public GroupField(string? now)
+    /// <summary>Now is the group that a server is in, or null for none. Tells: below it is said where a new server goes.</summary>
+    public GroupField(string? now, bool tells = false)
     {
+        this.tells = tells;
         first = id = now is not null && main.Model.Grouped.Any(g => g.Name == now) ? now : "";
         list = Fields.List(GroupChoice.For(main.Model.Servers), id, Choose, "Group");
         list.HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -26,7 +28,8 @@ internal sealed partial class GroupField : UserControl
         name.Visibility = Visibility.Collapsed;
         Grid.SetColumn(name, 1);
         IsTabStop = false;
-        Content = new StackPanel { Children = { new Grid { ColumnSpacing = 12, ColumnDefinitions = { new(), new() }, Children = { list, name } }, problem } };
+        Content = new StackPanel { Children = { new Grid { ColumnSpacing = 12, ColumnDefinitions = { new(), new() }, Children = { list, name } }, problem, place } };
+        Say();
     }
 
     public event Action? Changed;
@@ -48,8 +51,14 @@ internal sealed partial class GroupField : UserControl
 
     private void Tell()
     {
-        problem.Text = Wrong ?? "";
+        Say();
         Changed?.Invoke();
+    }
+
+    private void Say()
+    {
+        problem.Text = Wrong ?? "";
+        place.Text = !tells || Wrong is not null ? "" : GroupTag.Place(Group, id == GroupChoice.New ? null : main.Model.Servers.Count(s => s.Group == id));
     }
 
     /// <summary>For the test and the pictures: chooses as a person does.</summary>
@@ -58,7 +67,8 @@ internal sealed partial class GroupField : UserControl
         list.SelectedItem = list.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == group);
         name.Text = called;
     }
-    /// <summary>For the test: what there is to choose.</summary>
+    /// <summary>For the test: what it says about where a server goes, and what there is to choose.</summary>
+    internal string Said => place.Text;
     internal IEnumerable<string> Choices => list.Items.OfType<ComboBoxItem>().Select(i => (string)i.Content);
 }
 

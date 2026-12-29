@@ -21,6 +21,7 @@ struct AddServer: View {
     @State private var agentPort = ""
     @State private var more = false
     @State private var run = SetupRun()
+    /// For the pictures. Nobody else chooses a group beforehand.
     private let first: Joining?
 
     init(joining: Joining? = nil, more: Bool = false) { (first, _more) = (joining, State(initialValue: more)) }
@@ -51,7 +52,7 @@ struct AddServer: View {
             }
         }
         .font(.reading).monospacedDigit().tint(Ink.text2).padding(Metrics.edge).frame(width: 520 * Metrics.zoom).background(Ink.ground)
-        .onAppear { joining = first ?? model.groupHere; if model.isDemo, address.isEmpty { example() } }
+        .onAppear { if let first { joining = first }; if model.isDemo, address.isEmpty { example() } }
     }
 
     private var form: some View {
@@ -67,7 +68,7 @@ struct AddServer: View {
                 Field(title: "Port") { TextField("SSH port", text: $port).font(.code()).typed() }.frame(width: 82 * Metrics.zoom)
             }
             SignInWith(way: $way, key: $key, password: $password)
-            Field(title: "Group") { GroupChoice(joining: $joining) }
+            Field(title: "Group") { GroupChoice(joining: $joining, tells: true) }
             DisclosureGroup("More options", isExpanded: $more) {
                 VStack(alignment: .leading, spacing: 12) {
                     if model.features.has("connection") {

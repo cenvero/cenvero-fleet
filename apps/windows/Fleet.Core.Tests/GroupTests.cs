@@ -108,6 +108,16 @@ public sealed class GroupTests
         Assert.Empty(Tagging.Blank("new").Into(null, all));
     }
 
+    [Fact]
+    public void ItIsSaidWhereAServerGoes()
+    {
+        Assert.Equal("It goes into no group. You find it under All", GroupTag.Place(null, 0));
+        Assert.Equal("It goes into Production, with 6 other servers", GroupTag.Place("Production", 6));
+        Assert.Equal("It goes into Storage, with 1 other server", GroupTag.Place("Storage", 1));
+        Assert.Equal("It goes into Shop, a new group", GroupTag.Place("shop", null));
+        Assert.Equal("Give the new group a name", GroupTag.Place("", null));
+    }
+
     [Theory]
     [InlineData("Shop", true)]
     [InlineData("Shop, mail", false)]
