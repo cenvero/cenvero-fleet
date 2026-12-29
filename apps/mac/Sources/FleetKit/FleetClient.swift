@@ -95,8 +95,10 @@ public struct FleetClient: Sendable {
         public var port: Int
         public var key, password: String?
         public var sudo: Bool
-        public init(name: String, address: String, port: Int, user: String, key: String?, password: String?, sudo: Bool) {
-            self.name = name; self.address = address; self.port = port; self.user = user; self.key = key; self.password = password; self.sudo = sudo
+        /// Where the agent will listen; nil for the port all others use.
+        public var agentPort: Int?
+        public init(name: String, address: String, port: Int, user: String, key: String?, password: String?, sudo: Bool, agentPort: Int? = nil) {
+            self.name = name; self.address = address; self.port = port; self.user = user; self.key = key; self.password = password; self.sudo = sudo; self.agentPort = agentPort
         }
     }
     public func add(_ server: NewServer) async throws -> String {

@@ -11,41 +11,47 @@ struct AddServer: View {
     @State private var address = ""
     @State private var user = "root"
     @State private var port = "22"
-    @State private var way = Way.key
+    @State private var way = SignInWith.Way.key
     /// The server connects to Fleet instead of the other way round.
     @State private var callsHome = false
     @State private var key = "~/.ssh/id_ed25519"
     @State private var password = ""
     @State private var sudo = false
-    @State private var working = false
-    @State private var steps: [Step] = []
-    @State private var details: String?
-    @State private var problem: String?
+    @State private var joining = Joining()
+    @State private var agentPort = ""
+    @State private var more = false
+    @State private var run = SetupRun()
+    private let first: Joining?
 
-    private enum Way: String, CaseIterable { case key = "SSH key", password = "Password" }
+    init(joining: Joining? = nil, more: Bool = false) { (first, _more) = (joining, State(initialValue: more)) }
+
+    /// The port that new agents get, which is a setting.
+    private var usual: String { if case .number(let port) = model.features.settings.first(where: { $0.key == "agent-port" })?.value { String(Int(port)) } else { "2222" } }
 
     private var ready: Bool {
-        !address.isEmpty && !name.isEmpty && !name.hasPrefix("-") && !address.hasPrefix("-") && !user.isEmpty && Int(port).map { (1...65535).contains($0) } == true && (way == .key ? !key.isEmpty : !password.isEmpty)
+        func isPort(_ text: String) -> Bool { Int(text).map { (1...65535).contains($0) } == true }
+        return !address.isEmpty && !name.isEmpty && !name.hasPrefix("-") && !address.hasPrefix("-") && !user.isEmpty && isPort(port) && (agentPort.isEmpty || isPort(agentPort) && agentPort != port)
+            && (way == .key || !password.isEmpty) && (joining.pick != .new || !joining.typed.isEmpty) && model.problem(with: joining) == nil
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(working || !steps.isEmpty ? name : "Add a server").font(.title).accessibilityAddTraits(.isHeader)
-            Text(working || !steps.isEmpty ? "This takes about a minute" : "Fleet signs in and puts a small agent on the server. After that they talk to each other directly").font(.reading).foregroundStyle(Ink.text2).lineSpacing(2).fixedSize(horizontal: false, vertical: true).padding(.top, 4).padding(.bottom, 18)
-            if !working, steps.isEmpty, model.features.has("enroll") { Switcher(options: [(false, "Fleet can reach it"), (true, "It is behind a firewall")], chosen: $callsHome).padding(.bottom, 16) }
-            if callsHome { EnrollServer() } else {
-            if working || !steps.isEmpty { progress } else { form }
-            if let problem { Text(problem).font(.reading).foregroundStyle(Ink.red).lineLimit(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(.top, 22) }
-            HStack(spacing: 12) {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.quiet)
-                if problem != nil && !steps.isEmpty { Button("Change the details") { steps = []; problem = nil; details = nil }.buttonStyle(.normal) }
-                Button(working ? "Adding" : "Add server") { add() }.buttonStyle(.strong).keyboardShortcut(.defaultAction).disabled(!ready || working)
-            }
-            .padding(.top, 18)
+            Text(run.shown ? name : "New server").font(.title).accessibilityAddTraits(.isHeader)
+            Text(run.shown ? "This takes about a minute" : "Fleet signs in and puts a small agent on the server. After that they talk to each other directly").font(.reading).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true).padding(.top, 4).padding(.bottom, 18)
+            if !run.shown, model.features.has("enroll") { Switcher(options: [(false, "Fleet can reach it"), (true, "It is behind a firewall")], chosen: $callsHome).padding(.bottom, 16) }
+            if callsHome { EnrollServer(joining: $joining) } else {
+                if run.shown { SetupSteps(run: run) } else { form }
+                HStack(spacing: 12) {
+                    Spacer()
+                    Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.quiet)
+                    if run.problem != nil { Button("Change the details") { run.again() }.buttonStyle(.normal) }
+                    Button(run.working ? "Adding" : "Add server") { add() }.buttonStyle(.strong).keyboardShortcut(.defaultAction).disabled(!ready || run.working)
+                }
+                .padding(.top, 18)
             }
         }
         .font(.reading).monospacedDigit().tint(Ink.text2).padding(Metrics.edge).frame(width: 520 * Metrics.zoom).background(Ink.ground)
+        .onAppear { joining = first ?? model.groupHere; if model.isDemo, address.isEmpty { example() } }
     }
 
     private var form: some View {
@@ -55,38 +61,27 @@ struct AddServer: View {
                     .onChange(of: address) { old, new in if name == Self.suggested(old) { name = Self.suggested(new) } }
             }
             Text("Your provider shows it beside the server, for example 203.0.113.10").font(.quiet).foregroundStyle(Ink.text3).padding(.top, -6)
-            HStack(spacing: 18) {
+            HStack(alignment: .top, spacing: 18) {
                 Field(title: "Name") { TextField("Name", text: $name, prompt: Text("web-01")).typed() }
                 Field(title: "Sign in as") { TextField("Sign in as", text: $user).typed() }.frame(width: 130 * Metrics.zoom)
                 Field(title: "Port") { TextField("SSH port", text: $port).font(.code()).typed() }.frame(width: 82 * Metrics.zoom)
             }
-            Field(title: "With") {
-                HStack(spacing: 14) {
-                    Switcher(options: Way.allCases.map { ($0, $0.rawValue) }, chosen: $way)
-                    if way == .key { TextField("Key file", text: $key).font(.code()).typed() } else { SecureField("Password", text: $password).typed() }
-                }
-            }
-            if user != "root" { Toggle("Use sudo to install the agent", isOn: $sudo).toggleStyle(.switch).font(.reading) }
-        }
-    }
-
-    private static let stages = [("connect", "Signing in"), ("install", "Installing the agent"), ("start", "Starting the agent"), ("answer", "Waiting for its first answer")]
-
-    private var progress: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            ForEach(Self.stages, id: \.0) { stage, title in
-                let step = steps.first { $0.stage == stage }
-                HStack(alignment: .top, spacing: 18) {
-                    Sign(kind: step?.state == .failed ? .failed : step?.state == .done ? .done : step?.state == .running ? .running : .waiting)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(.reading).foregroundStyle(step == nil ? Ink.text3 : Ink.text)
-                        if let summary = step?.summary, !summary.isEmpty { Text(summary).font(.reading).foregroundStyle(step?.state == .failed ? Ink.red : Ink.text2).fixedSize(horizontal: false, vertical: true) }
+            SignInWith(way: $way, key: $key, password: $password)
+            Field(title: "Group") { GroupChoice(joining: $joining) }
+            DisclosureGroup("More options", isExpanded: $more) {
+                VStack(alignment: .leading, spacing: 12) {
+                    if model.features.has("connection") {
+                        HStack(alignment: .bottom, spacing: 14) {
+                            Field(title: "Port of the agent") { TextField("Port of the agent", text: $agentPort, prompt: Text(verbatim: usual)).font(.code()).typed() }.frame(width: 120 * Metrics.zoom)
+                            Text("Where Fleet reaches it from then on. Its firewall has to allow it").font(.quiet).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true).padding(.bottom, 7)
+                        }
                     }
+                    Toggle("Use sudo to install the agent", isOn: $sudo).toggleStyle(.switch).disabled(user == "root")
                 }
+                .padding(.top, 10).frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let details { DisclosureGroup("Details") { Text(verbatim: details).font(.code()).textSelection(.enabled).padding(.top, 8) }.font(.reading) }
+            .foregroundStyle(Ink.text2)
         }
-        .frame(maxWidth: .infinity, minHeight: 236, alignment: .topLeading)
     }
 
     /// The first part of a host name; an address of numbers suggests nothing.
@@ -95,26 +90,23 @@ struct AddServer: View {
         return first.contains { $0.isLetter } && !address.contains(":") ? first : ""
     }
 
+    /// So that one can try it with the made-up servers at once.
+    private func example() { (address, name) = ("shop-02.example.com", "shop-02") }
+
     private func add() {
-        guard let client = model.client else { return dismiss() }
-        let server = FleetClient.NewServer(name: name, address: address, port: Int(port) ?? 22, user: user, key: way == .key ? NSString(string: key).expandingTildeInPath : nil,
-                                           password: way == .password ? password : nil, sudo: sudo && user != "root")
-        (working, problem, details, steps) = (true, nil, nil, [Step(stage: "connect", state: .running)])
-        Task {
-            defer { working = false }
-            do {
-                let id = try await client.add(server)
-                try await client.stages("/api/app/servers/add/stream", id) { step in
-                    if let i = steps.firstIndex(where: { $0.stage == step.stage }) { steps[i] = step } else { steps.append(step) }
-                }
-                password = ""
-                model.say("\(name) is part of the fleet")
-                dismiss()
-                model.open(name)
-            } catch {
-                (problem, details) = (error.localizedDescription, (error as? FleetError)?.hint)
-                if let i = steps.lastIndex(where: { $0.state == .running }) { steps[i] = Step(stage: steps[i].stage, state: .failed, summary: steps[i].summary) }
-            }
+        let server = FleetClient.NewServer(name: name, address: address, port: Int(port) ?? 22, user: user, key: way == .key && !key.isEmpty ? NSString(string: key).expandingTildeInPath : nil,
+                                           password: way == .password ? password : nil, sudo: sudo && user != "root", agentPort: Int(agentPort))
+        run.start(model) { client in
+            let id = try await client.add(server)
+            // It is on the list from now on, so it can have its group.
+            await model.put(server.name, into: joining, client)
+            return id
+        } done: {
+            password = ""
+            if model.isDemo { model.addDemo(server, model.tag(for: joining)) }
+            model.say("\(server.name) is part of the fleet")
+            dismiss()
+            model.open(server.name)
         }
     }
 }

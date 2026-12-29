@@ -80,14 +80,15 @@ struct WorkStatus: View {
 extension AppModel {
     var primary: Press { features.guards.contains(where: \.isWaiting) ? .normal : .strong }
     func target(_ name: String) -> String {
-        guard let group = server(name)?.group, !group.isEmpty else { return name }
+        guard let group = server(name)?.group, !group.isEmpty, group != Server.withoutGroup else { return name }
         return "\(name) · \(group)"
     }
+    private func named(_ server: String) -> String { self.server(server).map { $0.group == Server.withoutGroup ? "" : $0.group } ?? "" }
     func targets(_ names: [String]) -> String {
         // By group: "web-01, web-02 (Production), stage-01 (Staging)".
-        let shown = names.prefix(12), groups = shown.reduce(into: [String]()) { let group = server($1)?.group ?? ""; if !$0.contains(group) { $0.append(group) } }
+        let shown = names.prefix(12), groups = shown.reduce(into: [String]()) { let group = named($1); if !$0.contains(group) { $0.append(group) } }
         return groups.map { group in
-            shown.filter { (server($0)?.group ?? "") == group }.joined(separator: ", ") + (group.isEmpty ? "" : " (\(group))")
+            shown.filter { named($0) == group }.joined(separator: ", ") + (group.isEmpty ? "" : " (\(group))")
         }.joined(separator: ", ") + (names.count > 12 ? " and \(names.count - 12) more" : "")
     }
 }

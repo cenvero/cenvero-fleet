@@ -607,7 +607,7 @@ on it as `install-failed`, and the same request with the same name and address t
 ### POST /api/app/servers/setup
 
 Sets the agent up again on a server of the list, over SSH: after its firewall or its disk was changed, or to move the agent to another port. The fields are those of
-`servers/add` without `address`, and the answer is followed in the same way, under `/api/app/servers/add/stream?id=ID`. What is left out stays as it was at the last time.
+`servers/add` without `address`, and the answer is followed in the same way, under `/api/app/servers/add/stream?id=ID`. What is left out stays as it was at the last time; an empty `key` is Fleet's own.
 
 With another `agent_port` Fleet looks for the agent there afterwards. When it does not answer there but still does at the port from before, that one stays, and the failure says so.
 

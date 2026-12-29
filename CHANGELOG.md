@@ -70,6 +70,9 @@ or older. If something is missing afterwards, restore the backup from step 1.
   interface only: the controller on the same computer does the work, under the same rules and audit log. Without fleet
   they offer to install it. They have versions and updates of their own. The Mac app needs macOS 26, the Windows app
   Windows 10 version 2004; it has an installer that needs no administrator. See [the guide](docs/apps.md).
+- **The configuration of a server can be changed in the apps:** its address, the agent's port, its group, how Fleet signs in
+  to set it up, and how files are copied. Fleet connects to a new address before it saves it, and refuses
+  another server than the one it knows. The agent can be set up again, also on another port.
 - **The terminal of the web console and of the apps** works on a Windows controller too.
 - **The local endpoint for the Mac and Windows apps.** The daemon serves them on a Unix domain socket
   in the config directory that only your own user can connect to, without a network port. `fleet app connect`

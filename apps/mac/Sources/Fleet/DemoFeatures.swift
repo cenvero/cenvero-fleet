@@ -135,6 +135,11 @@ struct DemoFeatures {
     let agents: Feature.Agents = decoded(#"{"version":"v3.0.0","agents":[{"server":"web-01","state":"current","version":"v3.0.0"},{"server":"backup-02","state":"old","version":"v2.7.0"}]}"#)
     let rounds: Feature.AgentRounds = decoded(#"{"enabled":true,"updates":true,"running":false,"last":{"at":"\#(at(-9))","updated":2,"current":9,"failed":0,"left":0,"failed_on":[]}}"#)
     let enrolling: Feature.Enrolling = decoded(#"{"servers":[],"listening":true,"port":9443,"addresses":["192.168.1.20","fleet.example.com"]}"#)
+    func enrollment(_ name: String, _ address: String) -> Feature.Enrollment {
+        let known: [String: String] = ["server": name, "code": "K7QF-2M9D-XH4T-8RWC", "controller": "\(address):9443", "fingerprint": "SHA256:uGgBGiGYYd0xg0FSIkaXqG7pZ2n3Wf0cVtRkq4mYb1E", "until": Self.at(24),
+                                       "by_hand": "sudo fleet-agent reverse", "line": "f=$(mktemp) && echo H4sIAAAAAAAA | base64 -d | gzip -d >\"$f\" && $(command -v sudo) sh \"$f\"; rm -f \"$f\""]
+        return Self.decoded(String(decoding: (try? JSONEncoder().encode(known)) ?? Data(), as: UTF8.self))
+    }
     let helpers: [Feature.Helper] = decoded(#"""
     [{"id":"claude","name":"Claude Code","found":true,"state":"current","files":[]},{"id":"codex","name":"Codex","found":true,"state":"none","files":[]},{"id":"agents","name":"Programs that read AGENTS.md","found":false,"state":"none","files":[]}]
     """#)

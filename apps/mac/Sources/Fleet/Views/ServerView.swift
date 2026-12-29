@@ -121,6 +121,7 @@ struct ServerView: View {
             }
             if server.hasTunnels, model.features.has("tunnels") { Small(symbol: "point.topleft.down.to.point.bottomright.curvepath", title: "Tunnel", state: "") { model.tunnelTo = name; model.show(.tunnels) } }
             if !inPair, let other = model.partner(of: name) { Small(symbol: "rectangle.split.2x1", title: "Side by side", state: "with \(other)") { model.open(name, beside: other) } }
+            if model.features.has("connection") { Small(symbol: "slider.horizontal.3", title: "Configuration", state: "") { model.configuring = server } }
             Small(symbol: "arrow.down.to.line", title: "Updates", state: model.updates(name) > 0 ? "\(model.updates(name)) ready" : "") { model.show(.updates) }
         }
         .padding(.horizontal, Metrics.edge)

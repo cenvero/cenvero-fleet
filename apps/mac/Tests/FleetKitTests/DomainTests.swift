@@ -112,7 +112,7 @@ import Testing
         let web = try server(#"{"name":"w","status":"online","mode":"direct","os":"linux","arch":"arm64","tags":{"env":"prod","role":"web"},"metrics":{"cpu_percent":12.5,"disk_percent":40,"uptime_seconds":180000},\#(alerts)}"#)
         #expect(web.group == "Production" && web.doing == "web" && web.cpu == 0.125 && web.memory == nil && web.uptime == "2 days" && web.health == .ok)
         let gone = try server(#"{"name":"g","status":"offline","mode":"direct","metrics":{"cpu_percent":12.5},\#(alerts)}"#)
-        #expect(gone.group == "Servers" && gone.health == .offline && gone.cpu == nil && gone.doing == "No answer")
+        #expect(gone.group == Server.withoutGroup && gone.health == .offline && gone.cpu == nil && gone.doing == "No answer")
     }
 }
 

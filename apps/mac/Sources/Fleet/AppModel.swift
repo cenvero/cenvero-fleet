@@ -133,6 +133,10 @@ final class AppModel {
     var settingsTab: Int?
     var query = ""
     var addingServer = false
+    /// The server whose configuration is open.
+    var configuring: Server?
+    /// How the made-up servers are reached, as far as somebody has changed it.
+    @ObservationIgnored var demoPlaces: [String: Feature.Connection] = [:]
     /// The server that is about to be removed, after a question.
     var removing: Removal?
     var notice: Notice?
@@ -179,7 +183,12 @@ final class AppModel {
 
     // MARK: What is shown
 
-    var groups: [String] { servers.reduce(into: []) { if !$0.contains($1.group) { $0.append($1.group) } } }
+    /// Those somebody has made in the order of the servers, and last the servers without one.
+    var groups: [String] { Self.groups(of: servers) }
+    static func groups(of servers: [Server]) -> [String] {
+        let all = servers.reduce(into: [String]()) { if !$0.contains($1.group) { $0.append($1.group) } }
+        return all.filter { $0 != Server.withoutGroup } + all.filter { $0 == Server.withoutGroup }
+    }
 
     /// The updates a server waits for, as far as is known.
     private func found(_ name: String) -> Job.Value? {

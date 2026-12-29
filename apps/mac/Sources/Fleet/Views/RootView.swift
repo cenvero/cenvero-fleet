@@ -51,6 +51,7 @@ struct RootView: View {
         .sheet(isPresented: $model.addingServer) { AddServer().environment(model) }
         .sheet(item: $model.grouping) { GroupEditor(draft: $0).id($0.id).environment(model) }
         .sheet(item: $model.tagging) { TagEditor(server: $0).environment(model) }
+        .sheet(item: $model.configuring) { ServerConfiguration(server: $0).id($0.name).environment(model) }
         .sheet(item: $jobs.question) { JobQuestion(question: $0).environment(model) }
         .alert(model.removing.map { $0.problem == nil ? "Remove \($0.server) from Fleet?" : "The agent on \($0.server) could not be removed" } ?? "",
                isPresented: Binding(get: { model.removing != nil }, set: { if !$0 { model.removing = nil } }), presenting: model.removing) { removal in
@@ -239,13 +240,15 @@ struct Split<List: View, Details: View>: View {
 private struct Sidebar: View {
     @Environment(AppModel.self) private var model
 
-    private enum Stop: Hashable { case home, servers, group(String), room(Room), page(Destination), activity }
+    private enum Stop: Hashable { case home, servers, all, group(String), room(Room), page(Destination), activity }
     /// Where one is; the pages of a place stand below it.
     private var here: Stop? {
         switch model.page {
         case .home, .everything: .home
-        case .servers: .servers
-        case .group(let name): .group(name)
+        // All of them are the first of the groups.
+        case .servers: model.servers.isEmpty ? .servers : .all
+        // A server of another group can be opened from everywhere.
+        case .group(let name): model.current.map { $0.group == name } ?? true ? .group(name) : .all
         case .activity: .activity
         case .room(let room): .room(room)
         default: model.place.map(Stop.page)
@@ -261,8 +264,11 @@ private struct Sidebar: View {
                 place(.home, "house", "Home", "How everything is")
                 place(.servers, "server.rack", "Servers", servers)
                 if inServers {
+                    if !model.servers.isEmpty { page(.all, "All", "\(model.servers.count)") }
                     ForEach(model.grouped, id: \.name) { group in page(.group(group.name), group.name, "\(group.servers.count)").contextMenu { GroupActions(name: group.name) } }
-                    Button { model.newGroup() } label: { HStack(spacing: 6) { Image(systemName: "plus").font(.sized(11, .medium)); Text("New Group") }.font(.sized(13)).foregroundStyle(Ink.text2).padding(.leading, 32).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(.plain)
+                    if model.ungrouped > 0, !model.grouped.isEmpty { page(.group(Server.withoutGroup), Server.withoutGroup, "\(model.ungrouped)") }
+                    make("New Server") { model.addingServer = true }
+if !model.servers.isEmpty { make("New Group") { model.newGroup() } }
                 }
                 ForEach(Room.allCases, id: \.self) { room in
                     place(.room(room), room.symbol, room.title, room.inside, model.asking(in: room))
@@ -286,6 +292,9 @@ private struct Sidebar: View {
         }
         .lineLimit(1).padding(.vertical, 5).tag(stop).accessibilityElement(children: .combine)
     }
+    private func make(_ title: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { HStack(spacing: 6) { Image(systemName: "plus").font(.sized(11, .medium)); Text(title) }.font(.sized(13)).foregroundStyle(Ink.text2).padding(.leading, 32).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(.plain)
+    }
     private func page(_ stop: Stop, _ title: String, _ state: String) -> some View {
         HStack { Text(title).font(.sized(13)); Spacer(minLength: 2); Text(state).font(.sized(12)).monospacedDigit().foregroundStyle(state == "•" ? AnyShapeStyle(Ink.amber) : AnyShapeStyle(Ink.text2)) }
             .lineLimit(1).padding(.leading, 32).padding(.vertical, 1).tag(stop)
@@ -298,7 +307,7 @@ private struct Sidebar: View {
     private func go(_ stop: Stop) {
         switch stop {
         case .home: model.show(.home)
-        case .servers: model.show(.servers)
+        case .servers, .all: model.show(.servers)
         case .group(let name): model.show(.group(name))
         case .room(let room): model.show(.room(room))
         case .page(let place): model.visit(place)

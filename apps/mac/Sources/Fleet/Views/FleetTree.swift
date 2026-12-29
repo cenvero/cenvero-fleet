@@ -118,6 +118,7 @@ private struct Plan {
     struct Leaf: Identifiable { var id: String; var server: Server?; var at: CGPoint; var from: CGPoint }
 
     static let height: CGFloat = 286
+    static let all = "Servers"
     static let middle: CGFloat = 124
     private static let top: CGFloat = 42, bottom: CGFloat = 216, edge: CGFloat = 26, gap: CGFloat = 24
     var origin = CGPoint.zero
@@ -128,7 +129,7 @@ private struct Plan {
 
     init(servers: [Server], width: CGFloat) {
         origin = CGPoint(x: width / 2, y: Self.top)
-        let names = servers.reduce(into: [String]()) { if !$0.contains($1.group) { $0.append($1.group) } }
+        let names = AppModel.groups(of: servers)
         guard !names.isEmpty else { return }
         let whole = servers.count <= FleetTree.most, count = whole ? servers.count : names.count
         step = (width - 2 * Self.edge - Self.gap * CGFloat(names.count - 1)) / CGFloat(count)
@@ -136,7 +137,8 @@ private struct Plan {
         for name in names {
             let members = servers.filter { $0.group == name }, wide = step * CGFloat(whole ? members.count : 1), at = CGPoint(x: x + wide / 2, y: Self.middle)
             let worst: Health = members.contains { $0.health == .offline } ? .offline : members.contains { $0.health == .attention } ? .attention : .ok
-            groups.append(Branch(name: name, count: members.count, worst: worst, at: at, lost: members.allSatisfy { $0.health == .offline }))
+            // Without any group they are simply the servers.
+            groups.append(Branch(name: names == [Server.withoutGroup] ? Self.all : name, count: members.count, worst: worst, at: at, lost: members.allSatisfy { $0.health == .offline }))
             if whole { for (i, server) in members.enumerated() { leaves.append(Leaf(id: server.name, server: server, at: CGPoint(x: x + step * (CGFloat(i) + 0.5), y: Self.bottom), from: at)) } }
             x += wide + Self.gap
         }
@@ -177,7 +179,7 @@ private struct GroupMark: View {
     @State private var hovering = false
 
     var body: some View {
-        Button { model.show(.group(group.name)) } label: {
+        Button { model.show(group.name == Plan.all && !model.groups.contains(group.name) ? .servers : .group(group.name)) } label: {
             HStack(spacing: 6) {
                 if group.worst != .ok && model.servers.count > FleetTree.most { Sign(group.worst) }
                 Text(group.name).fontWeight(.medium)

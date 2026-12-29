@@ -9,6 +9,7 @@ import SwiftUI
 struct EnrollServer: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Binding var joining: Joining
     @State private var name = ""
     @State private var address = ""
     @State private var enrollment: Feature.Enrollment?
@@ -27,7 +28,7 @@ struct EnrollServer: View {
                     if arrived { Button("Open \(enrollment.server)") { dismiss(); model.open(enrollment.server) }.buttonStyle(.strong).keyboardShortcut(.defaultAction) } else { Button("Close") { dismiss() }.buttonStyle(.normal).keyboardShortcut(.cancelAction).help("The code stays good until it ends") }
                 } else {
                     Button("Cancel") { dismiss() }.buttonStyle(.normal).keyboardShortcut(.cancelAction)
-                    Button("Make the code", action: make).buttonStyle(.strong).keyboardShortcut(.defaultAction).disabled(name.isEmpty || address.isEmpty || request.busy)
+                    Button("Make the code", action: make).buttonStyle(.strong).keyboardShortcut(.defaultAction).disabled(name.isEmpty || address.isEmpty || request.busy || joining.pick == .new && joining.typed.isEmpty || model.problem(with: joining) != nil)
                 }
             }
             .padding(.top, 4)
@@ -45,6 +46,7 @@ struct EnrollServer: View {
             if let others = model.features.enrolling?.addresses, others.count > 1 {
                 Flow(spacing: 6) { ForEach(others.prefix(5), id: \.self) { one in Button { address = one } label: { Text(verbatim: one) }.buttonStyle(.quiet) } }
             }
+            Field(title: "Group") { GroupChoice(joining: $joining) }
             if model.features.enrolling?.listening == false {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Sign(kind: .warning)
@@ -84,8 +86,10 @@ struct EnrollServer: View {
 
     private func make() {
         let title = name.trimmingCharacters(in: .whitespaces), place = address.trimmingCharacters(in: .whitespaces)
+        if model.isDemo { return enrollment = DemoFeatures().enrollment(title, place) }
         request.send(model) { client, confirmed in
             enrollment = try await client.enroll(title, address: place, confirmed: confirmed)
+            await model.put(title, into: joining, client)
             try await model.features.refresh(["enroll"])
         }
     }

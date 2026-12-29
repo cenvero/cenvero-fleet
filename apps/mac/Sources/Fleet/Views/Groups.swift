@@ -21,6 +21,8 @@ extension AppModel {
         }
     }
 
+    var ungrouped: Int { servers.count { $0.group == Server.withoutGroup } }
+
     func newGroup(with servers: [String] = []) { grouping = GroupDraft(servers: Set(servers)) }
     func editGroup(_ name: String) { grouping = GroupDraft(was: name, servers: Set(servers.filter { $0.group == name }.map(\.name))) }
 
@@ -75,9 +77,7 @@ struct GroupEditor: View {
     private var tag: GroupTag? { draft.was.flatMap { was in model.grouped.first { $0.name == was }?.tag } }
     private var typed: String { name.trimmingCharacters(in: .whitespaces) }
     private var problem: String? {
-        if typed.contains(where: { $0 == "," || $0.isNewline }) { return "A name cannot have a comma" }
-        let other = GroupTag(value: typed).name
-        return !typed.isEmpty && other != draft.was && model.groups.contains(other) ? "There is a group with this name already" : nil
+        GroupTag.problem(typed, others: model.groups.filter { $0 != draft.was })
     }
 
     var body: some View {

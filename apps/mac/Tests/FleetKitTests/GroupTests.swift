@@ -6,6 +6,11 @@ import Foundation
 import Testing
 
 struct GroupTests {
+    @Test func aNameSaysOneThing() {
+        #expect(GroupTag.problem("Shop", others: ["Mail"]) == nil && GroupTag.problem("", others: []) == nil)
+        for taken in ["mail", "Shop, mail", "no group", "All", "prod"] { #expect(GroupTag.problem(taken, others: ["Mail", "Production"]) != nil) }
+    }
+
     private func server(_ name: String, _ tags: [String: String]) -> Server {
         var server = Server(name: name, group: "", system: "", doing: "", cpu: nil, memory: nil, disk: nil, uptime: "")
         server.retag(tags)

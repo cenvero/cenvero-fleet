@@ -39,6 +39,7 @@ struct Palette: View {
             if model.features.has("health") { all.append(Entry(group: group, symbol: "checklist", title: "Check it thoroughly", also: "health doctor") { model.open(server.name, .health) }) }
             if model.features.has("drift") { all.append(Entry(group: group, symbol: "doc.badge.clock", title: "Watch files on it", also: "drift changed configuration") { model.open(server.name, .changes) }) }
             if model.features.has("guards") { all.append(Entry(group: group, symbol: "arrow.uturn.backward", title: "Try something risky", about: "goes back by itself", also: "guard undo dead man") { model.guardedServer = server.name }) }
+            if model.features.has("connection") { all.append(Entry(group: group, symbol: "slider.horizontal.3", title: "Configuration", about: "address, port, group", also: "settings config ssh key move") { model.configuring = server }) }
             if jobs.can("install-updates", [server]) { all.append(Entry(group: group, symbol: "arrow.down.to.line", title: updates > 0 ? "Install \(updates) updates" : "Install updates", about: "asks first") { jobs.ask("install-updates", on: [server.name], in: model) }) }
             if jobs.can("restart", [server]) { all.append(Entry(group: group, symbol: "power", title: "Restart", about: "asks first", keys: "⇧⌘R") { jobs.ask("restart", on: [server.name], in: model) }) }
         }
@@ -51,8 +52,8 @@ struct Palette: View {
             for place in model.pages(of: room) { all.append(Entry(group: "Pages", symbol: place.symbol, title: place.title, about: room.title, also: "\(place.also) \(place.about)") { model.visit(place) }) }
         }
         for group in model.grouped { all.append(Entry(group: "Pages", symbol: "folder", title: group.name, about: group.servers.count == 1 ? "group with 1 server" : "group with \(group.servers.count) servers", also: group.tag.expression) { model.show(.group(group.name)) }) }
-        all.append(Entry(group: "Do", symbol: "plus", title: "Add a server", keys: "⌘N", also: "new host enroll") { model.addingServer = true })
-        all.append(Entry(group: "Do", symbol: "folder.badge.plus", title: "Make a group", keys: "⇧⌘N", also: "new group tag servers together") { model.newGroup() })
+        all.append(Entry(group: "Do", symbol: "plus", title: "New server", keys: "⌘N", also: "add host enroll") { model.addingServer = true })
+        all.append(Entry(group: "Do", symbol: "folder.badge.plus", title: "New group", keys: "⇧⌘N", also: "make tag servers together") { model.newGroup() })
         all.append(Entry(group: "Do", symbol: "square.stack", title: "Run a command on several servers", also: "exec ssh all") { model.show(.run) })
         all.append(Entry(group: "Do", symbol: "square.split.2x1", title: "Compare servers", also: "diff version package") { model.show(.compare) })
         all.append(Entry(group: "Do", symbol: "arrow.down.to.line", title: "Look for updates on all servers", also: "apt patch upgrade") { model.show(.updates); model.jobs.ask("check-updates", on: model.servers.filter { $0.health != .offline }.map(\.name), in: model) })

@@ -24,6 +24,14 @@ public struct GroupTag: Hashable, Sendable {
         return known[value.lowercased()] ?? value.prefix(1).uppercased() + value.dropFirst()
     }
 
+    /// What is wrong with a name for a group; `others` are the names that are taken.
+    public static func problem(_ name: String, others: [String]) -> String? {
+        if name.contains(where: { $0 == "," || $0.isNewline }) { return "A name cannot have a comma" }
+        let one = GroupTag(value: name).name
+        if [Server.withoutGroup, "All"].contains(where: { $0.lowercased() == one.lowercased() }) { return "This name says something else already" }
+        return !name.isEmpty && others.contains(one) ? "There is a group with this name already" : nil
+    }
+
     /// Which tags have to change so that this group has these servers and no
     /// others. A tag without a value is taken away. `was` is the group's name so far.
     public func changes(in servers: [Server], was: String?, members: Set<String>) -> [String: [String: String]] {
@@ -49,7 +57,7 @@ public extension Server {
         for (key, value) in change { tags[key] = value.isEmpty ? nil : value }
         group = GroupTag(tags)?.name ?? Self.withoutGroup
     }
-    static let withoutGroup = "Servers"
+    static let withoutGroup = "No group"
 }
 
 public extension FleetClient {

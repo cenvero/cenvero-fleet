@@ -12,6 +12,8 @@ enum Snapshots {
         var name: String
         var dark = true
         var settings: Int?
+        /// Something shown by itself instead of the window.
+        var sheet: (@MainActor () -> AnyView)?
         var prepare: @MainActor (AppModel) -> Void
     }
 
@@ -26,11 +28,14 @@ enum Snapshots {
         Scene(name: "1c-servers") { $0.show(.servers) },
         Scene(name: "1d-several", dark: false) { $0.marked = ["web-01", "web-02", "web-03"] },
         Scene(name: "1e-group") { $0.marked = []; $0.show(.group("Production")) },
+        Scene(name: "1k-no-group") { $0.show(.group(Server.withoutGroup)) },
         Scene(name: "1f-new-group") { $0.newGroup(with: ["web-01", "web-02"]) },
         Scene(name: "1f-new-group-light", dark: false) { _ in },
         Scene(name: "1g-change-group") { $0.grouping = nil; $0.editGroup("Production") },
         Scene(name: "1h-tags") { $0.grouping = nil; $0.tagging = $0.server("web-01") },
-        Scene(name: "2-server") { $0.tagging = nil;  $0.open("db-01") },
+        Scene(name: "1l-configuration") { $0.tagging = nil; $0.configuring = $0.server("web-01") },
+        Scene(name: "1l-configuration-light", dark: false) { _ in },
+        Scene(name: "2-server") { $0.configuring = nil; $0.tagging = nil; $0.open("db-01") },
         Scene(name: "2o-pair") { $0.open("web-01", beside: "web-02") },
         Scene(name: "2o-pair-logs") { $0.part = .logs },
         Scene(name: "2o-pair-files") { $0.part = .files },
@@ -125,7 +130,9 @@ enum Snapshots {
         Scene(name: "11-installing") { $0.setup = .installing(step: 1) },
         Scene(name: "13-after-welcome") { $0.setup = .ready; $0.show(.activity) },
         Scene(name: "14-add-server") { $0.show(.home); $0.addingServer = true },
-        Scene(name: "14-add-server-light", dark: false) { $0.addingServer = true }
+        Scene(name: "14-add-server-light", dark: false) { $0.addingServer = true },
+        Scene(name: "14b-new-group", sheet: { AnyView(AddServer(joining: Joining(pick: .new, name: "Shop"), more: true)) }) { $0.addingServer = false },
+        Scene(name: "14b-new-group-light", dark: false, sheet: { AnyView(AddServer(joining: Joining(pick: .new, name: "Staging"), more: true)) }) { $0.addingServer = false }
     ]
 
     static func takeIfAsked(_ model: AppModel) async {
@@ -145,7 +152,7 @@ enum Snapshots {
         saveIcon("\(folder)/0-icon.png")
         #endif
         model.features.show(DemoFeatures(), withGuards: false)
-        if !quiet || ProcessInfo.processInfo.environment["FLEET_TRY"] != nil { tryColours(); await trySelection(model, window); await tryWindow(model, window); await tryFloating(model, folder); await tryFiles(model, window) }
+        if !quiet || ProcessInfo.processInfo.environment["FLEET_TRY"] != nil { tryColours(); await trySelection(model, window); await tryNewServer(model); await tryWindow(model, window); await tryFloating(model, folder); await tryFiles(model, window) }
         let wanted = ProcessInfo.processInfo.environment["FLEET_SCENES"]?.split(separator: ",").map(String.init)
         for scene in scenes {
             if quiet, let wanted, !wanted.contains(scene.name) { scene.prepare(model); continue }
@@ -159,6 +166,13 @@ enum Snapshots {
                 settings.makeKeyAndOrderFront(nil)
                 await shoot(settings, "\(folder)/\(scene.name).png")
                 settings.orderOut(nil)
+                continue
+            }
+            if let sheet = scene.sheet {
+                let alone = NSWindow(contentViewController: NSHostingController(rootView: sheet().environment(model)))
+                alone.makeKeyAndOrderFront(nil)
+                await shoot(alone, "\(folder)/\(scene.name).png")
+                alone.orderOut(nil)
                 continue
             }
             window.makeKeyAndOrderFront(nil)
@@ -251,9 +265,24 @@ enum Snapshots {
             try? await Task.sleep(for: .milliseconds(350))
             guard let list = giveKeys(window, sideBar: sideBar) else { return weak.append("\(what): nothing is picked") }
             try? await Task.sleep(for: .milliseconds(250))
-            guard let picture = picture(of: window) else { return weak.append("\(what): no picture") }
+            var rows = measure(list)
+            // Rows fade in, and later on a busy machine. What counts is how they are once nothing changes any more.
+            var steady = false
+            for _ in 0..<20 where !steady {
+                try? await Task.sleep(for: .milliseconds(200))
+                let again = measure(list)
+                steady = again.count == rows.count && zip(again, rows).allSatisfy { $0.row == $1.row && abs($0.best - $1.best) < 0.05 && $0.best > 1.1 }
+                rows = again
+            }
+            if rows.isEmpty { weak.append("\(what): no picture") }
+            seen += rows.count
+            for (row, best) in rows where best < 4.5 { weak.append("\(what), row \(row): \((best * 10).rounded() / 10)") }
+        }
+        /// How well the text of each picked row can be read.
+        func measure(_ list: NSTableView) -> [(row: Int, best: Double)] {
+            guard let picture = picture(of: window) else { return [] }
             let scale = CGFloat(picture.pixelsWide) / window.frame.width
-            for row in list.selectedRowIndexes where list.visibleRect.intersects(list.rect(ofRow: row)) {
+            return list.selectedRowIndexes.filter { list.visibleRect.intersects(list.rect(ofRow: $0)) }.compactMap { row in
                 let place = list.convert(list.rect(ofRow: row).intersection(list.visibleRect), to: nil).insetBy(dx: 16, dy: 6)
                 // What is most of it is the ground; what is farthest from that has to be a text.
                 var counts: [Int: Int] = [:], colours: [Int: NSColor] = [:]
@@ -264,10 +293,8 @@ enum Snapshots {
                         counts[key, default: 0] += 1; colours[key] = c
                     }
                 }
-                guard let ground = counts.max(by: { $0.value < $1.value }).flatMap({ colours[$0.key] }) else { continue }
-                seen += 1
-                let best = counts.filter { $0.value > 6 }.compactMap { colours[$0.key] }.map { contrast($0, ground) }.max() ?? 0
-                if best < 4.5 { weak.append("\(what), row \(row): \((best * 10).rounded() / 10)") }
+                guard let ground = counts.max(by: { $0.value < $1.value }).flatMap({ colours[$0.key] }) else { return nil }
+                return (row, counts.filter { $0.value > 6 }.compactMap { colours[$0.key] }.map { contrast($0, ground) }.max() ?? 0)
             }
         }
         for dark in [false, true] {
@@ -289,6 +316,25 @@ enum Snapshots {
     nonisolated private static func report(_ what: String, _ good: Bool, _ more: String = "") {
         if !good { failures += 1 }
         print("\(good ? "ok  " : "BAD ") \(what)\(good ? "" : " " + more)"); fflush(stdout)
+    }
+
+    /// A new server with a group on the way, and how the groups are listed.
+    private static func tryNewServer(_ model: AppModel) async {
+        func check(_ what: String, _ good: Bool, _ more: String = "") { report("servers: " + what, good, more) }
+        let before = model.servers
+        check("those without a group come last, and are in the list of all", model.groups.last == Server.withoutGroup && model.ungrouped == 1 && !model.grouped.contains { $0.name == Server.withoutGroup }, "\(model.groups)")
+        model.show(.group("Storage"))
+        check("a new one goes into the group one looks at", model.groupHere.pick == .known("Storage") && model.tag(for: model.groupHere)?.expression == "group=Storage")
+        model.show(.group(Server.withoutGroup))
+        check("or into none", model.groupHere.pick == .none && model.tag(for: model.groupHere) == nil)
+        model.show(.servers)
+        check("a name that is taken is refused", model.problem(with: Joining(pick: .new, name: "storage")) != nil && model.problem(with: Joining(pick: .new, name: "no group")) != nil && model.problem(with: Joining(pick: .new, name: "Shop")) == nil)
+        let run = SetupRun(), order = FleetClient.NewServer(name: "shop-02", address: "shop-02.example.com", port: 22, user: "root", key: nil, password: nil, sudo: false, agentPort: 2300)
+        run.start(model) { _ in "" } done: { model.addDemo(order, model.tag(for: Joining(pick: .new, name: "Shop"))) }
+        for _ in 0..<80 where run.working { try? await Task.sleep(for: .milliseconds(50)) }
+        check("a new one comes with a new group", model.server("shop-02")?.group == "Shop" && model.grouped.contains { $0.name == "Shop" } && run.steps.count == 4 && run.steps.allSatisfy { $0.state == .done }, "\(model.groups) \(run.steps)")
+        if let server = model.server("shop-02") { check("and with its own port", model.demoPlace(server).port == 2300 && model.demoPlace(server).problem == nil) }
+        (model.servers, model.demoPlaces) = (before, [:])
     }
 
     /// A floating terminal, in a window made like that of the app but out of sight.

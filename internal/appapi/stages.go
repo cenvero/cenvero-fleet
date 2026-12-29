@@ -347,10 +347,14 @@ func (a *API) handleServerAdd(w http.ResponseWriter, r *http.Request) {
 
 // handleServerSetup sets up the agent of a server that is on the list again.
 func (a *API) handleServerSetup(w http.ResponseWriter, r *http.Request) {
-	var req addRequest
-	if !ReadJSON(w, r, &req) {
+	var body struct {
+		addRequest
+		Key *string `json:"key"` // empty: fleet's own, left out: that of the last time
+	}
+	if !ReadJSON(w, r, &body) {
 		return
 	}
+	req := body.addRequest
 	server, ok := a.findServer(w, req.Name)
 	if !ok {
 		return
@@ -366,7 +370,9 @@ func (a *API) handleServerSetup(w http.ResponseWriter, r *http.Request) {
 	last := server.Agent
 	req.Address, req.User = server.Address, cmp.Or(strings.TrimSpace(req.User), last.LoginUser, "root")
 	req.Port, req.AgentPort = cmp.Or(req.Port, last.LoginPort, 22), cmp.Or(req.AgentPort, server.Place().Port)
-	if req.Key == "" && req.Password == "" {
+	if body.Key != nil {
+		req.Key = *body.Key
+	} else if req.Password == "" {
 		req.Key = last.LoginKey
 	}
 	if req.Sudo == nil {

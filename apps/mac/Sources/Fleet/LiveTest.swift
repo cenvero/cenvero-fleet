@@ -450,6 +450,7 @@ enum LiveTest {
         do { try await client.delete(base + "/nothing", isFolder: false, server: name); check("a mistake is reported", false) } catch let error as FleetError { check("a mistake is reported", !error.message.isEmpty && error.code != "internal", "\(error)") }
 
         try await groups(model, window)
+        try await configuration(model, client, name)
 
         model.show(.activity)
         await until("what happened is in the history", "\(model.history.events.map(\.title))") { model.history.events.contains { $0.kind == .exec } }
@@ -467,6 +468,35 @@ enum LiveTest {
             await until("and it comes first", "\(model.headline) \(model.insights)") { model.visibleInsights.first?.kind == .offline }
             await Snapshots.shoot(window, "\(folder)/live-7-offline.png")
         } else { check("the agents' process ids are known", false) }
+    }
+
+    /// What can be set about one server. Afterwards it is as it was.
+    private static func configuration(_ model: AppModel, _ client: FleetClient, _ name: String) async throws {
+        guard model.features.has("connection") else { return check("a server can be configured", false, "\(model.hello?.features ?? [])") }
+        let before = try await client.connection(name)
+        check("one sees how a server is reached", !before.address.isEmpty && before.problem == nil && !before.identity.isEmpty, "\(before)")
+        var now = before
+        now.transfer = .init(folder: "/tmp", streams: 3)
+        guard let change = now.change(from: before) else { return check("a change is sent", false) }
+        let saved = try await client.save(change, confirmed: false)
+        check("only what was changed is saved", saved == now, "\(saved)")
+        if let back = before.change(from: saved) { check("and can be changed back", try await client.save(back, confirmed: false) == before) }
+        now = before
+        now.port = 9 // where nobody answers
+        if let away = now.change(from: before) {
+            do { _ = try await client.save(away, confirmed: false); check("where nobody answers it asks first", false) } catch let error as FleetError { check("where nobody answers it asks first", error.code == "confirm-required", "\(error)") }
+        }
+        // The other servers are at the same address, each with an agent of its own.
+        for other in model.servers where other.name != name {
+            let place = try await client.connection(other.name)
+            guard !place.callsHome, (place.address, place.port) != (before.address, before.port), place.identity != before.identity else { continue }
+            now = before
+            (now.address, now.port) = (place.address, place.port)
+            guard let wrong = now.change(from: before) else { continue }
+            do { _ = try await client.save(wrong, confirmed: true); check("another server is never taken for it", false) } catch let error as FleetError { check("another server is never taken for it", error.code == "another-server", "\(error)") }
+            break
+        }
+        check("the server is where it was", try await client.connection(name) == before)
     }
 
     /// Puts two servers into a group of their own, renames it, and lets it go again.

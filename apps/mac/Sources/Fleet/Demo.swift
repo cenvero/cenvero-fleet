@@ -34,7 +34,7 @@ enum Demo {
 
     static let servers: [Server] = plain.map { server in
         var server = server
-        server.tags = switch server.group { case "Production": ["env": "prod"]; case "Staging": ["env": "staging"]; default: ["group": server.group] }
+        server.tags = switch server.group { case "Production": ["env": "prod"]; case "Staging": ["env": "staging"]; case Server.withoutGroup: [:]; default: ["group": server.group] }
         return server
     }
     private static let plain: [Server] = [
@@ -44,7 +44,7 @@ enum Demo {
         Server(name: "web-03", group: "Production", system: "Ubuntu 26.04", doing: "Serving the shop", cpu: 0.41, memory: 0.55, disk: 0.43, uptime: "12 days", cpuHistory: wave(seed: 3, base: 0.40, swing: 0.09)),
         Server(name: "queue-01", group: "Production", system: "Debian 13", doing: "6 workers busy", cpu: 0.64, memory: 0.61, disk: 0.28, uptime: "31 days", cpuHistory: wave(seed: 5, base: 0.6, swing: 0.1)),
         Server(name: "cache-01", group: "Production", system: "Debian 13", doing: "Redis", cpu: 0.12, memory: 0.35, disk: 0.23, uptime: "47 days", cpuHistory: wave(seed: 6, base: 0.12, swing: 0.04)),
-        Server(name: "build-01", group: "Production", system: "Fedora 44", doing: "Building release 4.12", cpu: 0.88, memory: 0.44, disk: 0.58, uptime: "9 days", cpuHistory: wave(seed: 7, base: 0.2, swing: 0.06, bursts: [(50..<60, 0.88)])),
+        Server(name: "build-01", group: Server.withoutGroup, system: "Fedora 44", doing: "Building release 4.12", cpu: 0.88, memory: 0.44, disk: 0.58, uptime: "9 days", cpuHistory: wave(seed: 7, base: 0.2, swing: 0.06, bursts: [(50..<60, 0.88)])),
         Server(name: "stage-01", group: "Staging", system: "Ubuntu 26.04", doing: "Idle", cpu: 0.06, memory: 0.21, disk: 0.33, uptime: "18 days", cpuHistory: wave(seed: 12, base: 0.06, swing: 0.02)),
         Server(name: "stage-02", group: "Staging", system: "Ubuntu 26.04", doing: "Idle", cpu: 0.07, memory: 0.22, disk: 0.35, uptime: "18 days", cpuHistory: wave(seed: 13, base: 0.07, swing: 0.02)),
         Server(name: "stage-win", group: "Staging", system: "Windows Server 2025", doing: "IIS", cpu: 0.18, memory: 0.48, disk: 0.37, uptime: "5 days", cpuHistory: wave(seed: 14, base: 0.17, swing: 0.05), os: "windows"),

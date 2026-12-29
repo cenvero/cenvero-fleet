@@ -30,14 +30,15 @@ struct ServersView: View {
             VStack(spacing: 0) {
                 // The groups are buttons while there is room, then a menu.
                 ViewThatFits(in: .horizontal) {
-                    if model.groups.count < 5 { head(buttons: true, making: true) }
+                    if model.groups.count < 6 { head(buttons: true, making: true) }
                     head(buttons: false, making: true)
                     head(buttons: false, making: false)
+                    head(buttons: false, making: false, finding: false)
                 }
                 .padding(.horizontal, Metrics.edge).frame(height: 58)
                 if fitting.isEmpty {
-                    Beginning(title: all.isEmpty ? "No servers here" : "Nothing fits", text: all.isEmpty ? "Fleet needs an address and a way to sign in once." : "No server has this in its name, role or system.") {
-                        if all.isEmpty { Button("Add a server") { model.addingServer = true }.buttonStyle(.strong) } else { Button("Show all") { words = ""; only = .all }.buttonStyle(.normal) }
+                    Beginning(title: all.isEmpty ? "No servers here" : "Nothing fits", text: all.isEmpty ? model.servers.isEmpty ? "Fleet needs an address and a way to sign in once." : "Every server is in a group." : "No server has this in its name, role or system.") {
+                        if all.isEmpty { Button("New server") { model.addingServer = true }.buttonStyle(.strong) } else { Button("Show all") { words = ""; only = .all }.buttonStyle(.normal) }
                     }
                 } else if shown == "machines", model.features.has("inventory") { MachineTable(servers: fitting) } else { ServerTable(servers: fitting, whole: whole) }
             }
@@ -46,18 +47,19 @@ struct ServersView: View {
         }
     }
 
-    private func head(buttons: Bool, making: Bool) -> some View {
+    private func head(buttons: Bool, making: Bool, finding: Bool = true) -> some View {
         HStack(spacing: 10) {
-            FilterField(prompt: "Find a server", text: $words).frame(minWidth: 130, idealWidth: 150, maxWidth: 230)
-            if model.groups.count > 1 {
+            if finding { FilterField(prompt: "Find a server", text: $words).frame(minWidth: 130, idealWidth: 150, maxWidth: 230) }
+            if !model.grouped.isEmpty {
                 let group = Binding<String>(get: { if case .group(let name) = model.page { name } else { "" } }, set: { model.show($0.isEmpty ? .servers : .group($0)) })
-                if buttons { Switcher(options: [("", "All")] + model.groups.map { ($0, $0) }, chosen: group) } else { Choice("Group", [("", "All groups")] + model.groups.map { ($0, $0) }, group) }
+                if buttons { Switcher(options: [("", "All")] + model.groups.map { ($0, $0) }, chosen: group) } else { Choice("Group", [("", "All")] + model.groups.map { ($0, $0) }, group) }
             }
             if only != .all {
                 Button { only = .all } label: { HStack(spacing: 6) { Text(only == .problems ? "With problems" : "With updates"); Image(systemName: "xmark").font(.sized(9, .bold)) } }.buttonStyle(.normal).accessibilityLabel("Show all again")
             }
             Spacer(minLength: 0)
-            if making { if case .group(let name) = model.page { Button("Change group") { model.editGroup(name) }.buttonStyle(.normal) } else { Button("New group") { model.newGroup(with: model.marked.sorted()) }.buttonStyle(.normal) } }
+            if making { if case .group(let name) = model.page, name != Server.withoutGroup { Button("Change group") { model.editGroup(name) }.buttonStyle(.normal) } else { Button("New group") { model.newGroup(with: model.marked.sorted()) }.buttonStyle(.normal) } }
+            Button("New server") { model.addingServer = true }.buttonStyle(.strong).fixedSize()
             look
         }
     }
@@ -101,7 +103,7 @@ struct ServerTable: View {
                 Text(insight?.words ?? server.doing).foregroundStyle(server.health == .offline ? Ink.red : insight == nil ? Ink.text2 : Ink.amber)
             }
             .width(min: 120, ideal: left)
-            if width > 860 { TableColumn("Group", value: \.group) { Text($0.group).foregroundStyle(Ink.text2) }.width(min: 80, ideal: 110) }
+            if width > 860 { TableColumn("Group", value: \.group) { Text($0.group).foregroundStyle($0.group == Server.withoutGroup ? Ink.text3 : Ink.text2) }.width(min: 80, ideal: 110) }
             if width > 520 {
                 TableColumn("CPU", value: \.cpuOrder) { figure($0.cpu, limits.cpu) }.width(min: 52, ideal: 66).alignment(.trailing)
                 TableColumn("Memory", value: \.memoryOrder) { figure($0.memory, limits.memory) }.width(min: 60, ideal: 72).alignment(.trailing)
@@ -157,6 +159,7 @@ struct ServerDetails: View {
                 }
             }
             .buttonStyle(.normal).padding(.top, 14)
+            if model.features.has("connection") { Button("Configuration") { model.configuring = server }.buttonStyle(.normal).padding(.top, 6).help("Address, port, group, and how Fleet signs in") }
             if let insight { AdviceParts(insight: insight, skip: ["reconnect"]) }
             if !offline {
                 Part(title: "Load, 24 hours") { load("CPU", server.cpuHistory, server.cpu, model.features.limits.cpu); load("Memory", shares(day?.memory), server.memory, model.features.limits.memory); load("Disk", day == nil && insight?.kind == .diskFull ? insight?.series ?? [] : shares(day?.disk), server.disk, model.features.limits.disk) }

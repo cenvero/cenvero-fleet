@@ -97,6 +97,6 @@ final class FeatureModel {
         machines = demo.machines
         limits = demo.limits
         (settings, agents, rounds, enrolling, helpers) = (demo.settings, demo.agents, demo.rounds, demo.enrolling, demo.helpers)
-        offered = Set(Self.names + ["ports", "copies", "alerts"])
+        offered = Set(Self.names + ["ports", "copies", "alerts", "connection"])
     }
 }

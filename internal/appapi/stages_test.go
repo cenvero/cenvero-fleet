@@ -275,6 +275,21 @@ func TestSetUpAgain(t *testing.T) {
 		t.Errorf("%+v, %+v, port %d", end, end.Error, record().Port)
 	}
 
+	// A key that is left out is that of the last time, and an empty one is fleet's own.
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, []byte("a key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		request m
+		want    string
+	}{{m{"key": key}, key}, {m{}, key}, {m{"key": ""}, filepath.Join(daemon.ConfigDir, "keys", daemon.Config.Crypto.PrimaryKey)}} {
+		c.request["name"] = "web"
+		if end = do(setup, c.request); !end.OK || record().Agent.LoginKey != c.want {
+			t.Errorf("%v: %+v, signed in with %s", c.request, end.Error, record().Agent.LoginKey)
+		}
+	}
+
 	// What is left out is as it was the last time.
 	if end = do(setup, m{"name": "web", "password": "x", "agent_port": after}); !end.OK || record().Port != after {
 		t.Fatalf("%+v, %+v, port %d", end, end.Error, record().Port)

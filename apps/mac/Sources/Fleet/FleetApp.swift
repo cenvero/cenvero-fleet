@@ -32,7 +32,7 @@ struct FleetApp: App {
         .windowToolbarStyle(.unified).windowBackgroundDragBehavior(.enabled)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Add Server…") { model.addingServer = true }.keyboardShortcut("n")
+                Button("New Server…") { model.addingServer = true }.keyboardShortcut("n")
                 Button("New Group…") { model.newGroup(with: model.chosen) }.keyboardShortcut("n", modifiers: [.command, .shift])
             }
             SidebarCommands()

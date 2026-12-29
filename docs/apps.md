@@ -52,7 +52,7 @@ WinGet and the installers put it. If it was installed but never set up, the butt
 
 ## Adding a server
 
-Choose **Add a server** (⌘N, Ctrl+N). There are two ways, because either your computer can reach the
+Choose **New server** on the page *Servers*, or press ⌘N (Ctrl+N). There are two ways, because either your computer can reach the
 server or the server has to reach your computer.
 
 ### A server you can reach
@@ -62,14 +62,15 @@ This is the usual way, for a rented server for example.
 1. Enter the address your provider shows, such as `203.0.113.10`, and a name, such as `web-01`.
 2. Say how to sign in: the user (often `root`), the SSH port (usually 22), and a key file or a password. If the
    user is not `root`, turn on *Use sudo to install the agent*.
-3. **Add server.** You see four steps: signing in, installing the agent, starting it, and its first answer.
+3. Choose a **group** if you like, or *New group…* to make one right there. A server needs no group.
+4. **Add server.** You see four steps: signing in, installing the agent, starting it, and its first answer.
 
 **Behind it:** Fleet signs in with SSH once and installs its **agent**, a small program that does on the
 server what you ask for. The server downloads the agent itself, and Fleet checks its signatures. From then on Fleet
 talks only to the agent, on port 2222, with a key of its own. The password is used once and not stored. The
 server needs Linux with systemd; for others, install the agent [by hand](getting-started.md#direct-mode-walkthrough).
 
-If a firewall stands before the server, port 2222 has to be open for your computer.
+If a firewall stands before the server, port 2222 has to be open for your computer. *More options* has another port for the agent.
 
 ### A server behind a firewall
 
@@ -79,7 +80,7 @@ your computer instead, so nothing has to be opened in its firewall.
 1. Fleet has to accept such connections. In Settings, *Fleet*, set *Where servers that call home reach
    Fleet* to `0.0.0.0:9443`. This counts after the controller has started again: run `fleet stop`
    in a terminal, and the app starts it again by itself.
-2. Choose **Add a server**, *It is behind a firewall*. Enter a name and the address at which the server finds this
+2. Choose **New server**, *It is behind a firewall*. Enter a name and the address at which the server finds this
    computer. If it is behind a router, that is the router's address, and the router has to pass port 9443 on.
 3. **Make the code.** Copy the line into a terminal on the server. It asks for the code there. The server needs
    Linux with systemd, and root or `sudo`.
@@ -189,6 +190,19 @@ The menu of a server has *Remove from Fleet*. That removes the agent and the ent
 **Behind it:** `fleet service`, `fleet port`, `fleet firewall`, `fleet doctor` and `fleet drift`. Windows servers have fewer tabs that work: Fleet can't
 manage their firewall or check their health yet.
 
+### Configuration
+
+**What it is for:** changing how Fleet reaches a server, when it has moved to another address for example. It is a tile on the page of the server, and in its menu.
+
+| Part | What it sets |
+|---|---|
+| **Where Fleet finds it** | The address, the port of the agent, and the key for it. Before it saves this, Fleet connects there. If nothing answers, it asks. If another server answers, it saves nothing |
+| **Group** | One that is there, a new one, or none |
+| **Signing in over SSH** | User, port and key for installing the agent. *Set it up again…* installs the agent anew, also on another port |
+| **Copying files** | The folder for files without one, and how many connections one file uses |
+
+What counts for all servers is in Settings, *Fleet*.
+
 ### Two servers
 
 **What it is for:** working on two servers at the same time.
@@ -202,6 +216,8 @@ There are quicker ways to it: the tile *Side by side* on the page of a server, a
 
 **What it is for:** servers that belong together, such as those of one shop. You see them together, and can update them or run something on all of
 them at once.
+
+*All* comes first and has every server, also those without a group. Below it are your groups, and *No group* when some servers have none.
 
 Choose **New group** at the left, give it a name and tick its servers. *Change group* on its page changes its name and its servers, or
 deletes it; the servers stay in Fleet. A right-click on a server puts it into another group.
@@ -343,8 +359,8 @@ closes. Anything with consequences still asks first.
 | Mac | Windows | What it does |
 |---|---|---|
 | ⌘K | Ctrl+K | Search |
-| ⌘N | Ctrl+N | Add a server |
-| ⇧⌘N | Ctrl+Shift+N | Make a group (in files on Windows: a new folder) |
+| ⌘N | Ctrl+N | New server |
+| ⇧⌘N | Ctrl+Shift+N | New group (in files on Windows: a new folder) |
 | ⌘1 to ⌘7 | Ctrl+1 to Ctrl+7 | Home, Servers, Connect, Automate, Maintain, Protect, Activity |
 | ⌘↑ and ⌘↓ | Alt+Up and Enter | In files: to the folder above, and into the one you picked |
 | Space | Space | In files: look at the one you picked |
