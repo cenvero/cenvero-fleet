@@ -421,7 +421,7 @@ func (g localGuard) matchesLinks(chain []pathLink, tree bool) bool {
 	if tree {
 		for _, folder := range g.chosen {
 			for _, q := range chain {
-				if slices.ContainsFunc(folder, func(a pathLink) bool { return os.SameFile(q.info, a.info) && g.hasPrefix(a.rest, q.rest) }) {
+				if slices.ContainsFunc(folder, func(a pathLink) bool { return g.sameEntry(q.info, a) && g.hasPrefix(a.rest, q.rest) }) {
 					return true
 				}
 			}
@@ -430,7 +430,7 @@ func (g localGuard) matchesLinks(chain []pathLink, tree bool) bool {
 	for _, rootChain := range g.ids {
 		for _, q := range chain {
 			for _, a := range rootChain {
-				if !os.SameFile(q.info, a.info) {
+				if !g.sameEntry(q.info, a) {
 					continue
 				}
 				// q and a are the same directory entry D: p = D/q.rest and the
@@ -442,6 +442,25 @@ func (g localGuard) matchesLinks(chain []pathLink, tree bool) bool {
 		}
 	}
 	return false
+}
+
+// sameEntry reports whether info is of the entry that a was when the guard was
+// made, and a still is that one. The controller replaces and removes files all the
+// time (the folder a backup is made in, for one), and the inode number can be given
+// to an unrelated new entry at once: that is not a, though its number is the one
+// noted. identitySet.has confirms a match in the same way.
+func (g localGuard) sameEntry(info os.FileInfo, a pathLink) bool {
+	return os.SameFile(info, a.info) && g.unchanged(a)
+}
+
+// unchanged reports whether a is still where it was when the guard was made. One
+// that can't be looked at counts as unchanged, so that nothing is let through for it.
+func (g localGuard) unchanged(a pathLink) bool {
+	now, err := g.stat(a.path)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return os.SameFile(now, a.info)
 }
 
 // maxGuardPathBytes and maxGuardComponents bound the paths the guard checks:

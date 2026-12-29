@@ -8,6 +8,7 @@ package webui
 import (
 	"errors"
 	"os"
+	"slices"
 
 	"golang.org/x/sys/unix"
 )
@@ -17,14 +18,14 @@ import (
 // from the handle (".." of a folder is where it really is), so no name that
 // could have been swapped is used.
 func (g localGuard) openedInside(dir *os.Root) (bool, error) {
-	protected := map[fileID]bool{}
+	protected := map[fileID][]pathLink{}
 	for _, chain := range g.ids {
 		for _, link := range chain {
 			if len(link.rest) > 0 {
 				continue
 			}
 			if id, ok := fileIdentity(link.info); ok {
-				protected[id] = true
+				protected[id] = append(protected[id], link)
 			}
 		}
 	}
@@ -43,7 +44,7 @@ func (g localGuard) openedInside(dir *os.Root) (bool, error) {
 			return false, &os.PathError{Op: "stat", Path: dir.Name() + "/" + up, Err: err}
 		}
 		id := fileID{dev: uint64(st.Dev), ino: uint64(st.Ino)} // #nosec G115 -- Dev is a device number; only compared for equality
-		if protected[id] {
+		if slices.ContainsFunc(protected[id], g.unchanged) {
 			return true, nil
 		}
 		if n > 0 && id == last {

@@ -4,6 +4,7 @@
 package webui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -94,4 +95,82 @@ func TestIdentitySetIgnoresReusedInode(t *testing.T) {
 		}
 	}
 	t.Skip("the filesystem did not reuse the inode")
+}
+
+// The same for the protected locations themselves, which the guard notes with the
+// folders above them: known_hosts is replaced, and the folder a backup was made in
+// is removed. What gets their number then is not refused. What has the place, also
+// under another name, is.
+func TestGuardIgnoresWhatIsNoLongerThere(t *testing.T) {
+	t.Parallel()
+	top := t.TempDir()
+	file, folder := filepath.Join(top, "known_hosts"), filepath.Join(top, "staging")
+	link := filepath.Join(top, "link")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linked := os.Link(file, link) == nil
+	g := newLocalGuard(file, folder)
+	opened := func(p string) error {
+		t.Helper()
+		dir, err := os.OpenRoot(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dir.Close()
+		return g.checkOpened(dir, "new", false)
+	}
+	if (linked && g.check(link) == nil) || g.check(filepath.Join(folder, "new")) == nil || opened(folder) == nil {
+		t.Fatal("what is protected is let through")
+	}
+	// Moving them away stands for removing them and a new entry with their number.
+	formerFile, formerFolder := filepath.Join(top, "former-file"), filepath.Join(top, "former-folder")
+	if err := os.Rename(folder, formerFolder); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(g.check(filepath.Join(formerFolder, "new")), opened(formerFolder)); err != nil {
+		t.Errorf("a folder with the number of one that is gone: %v", err)
+	}
+	if err := os.Rename(file, formerFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("y"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.check(formerFile); err != nil {
+		t.Errorf("a file with the number of one that was replaced: %v", err)
+	}
+	if g.check(file) == nil {
+		t.Error("the file that is there now is let through")
+	}
+}
+
+// And a new file that really gets the number of one that was replaced.
+func TestGuardIgnoresReusedInode(t *testing.T) {
+	t.Parallel()
+	top := t.TempDir()
+	place := filepath.Join(top, "known_hosts")
+	if err := os.WriteFile(place, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := newLocalGuard(place)
+	for i := range 200 {
+		tmp := filepath.Join(top, "tmp")
+		if err := os.WriteFile(tmp, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, place); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(top, fmt.Sprintf("new-%d", i))
+		if err := os.WriteFile(p, []byte("y"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.check(p); err != nil {
+			t.Fatalf("new file %d: %v", i, err)
+		}
+	}
 }
