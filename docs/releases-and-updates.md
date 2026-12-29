@@ -285,7 +285,7 @@ A stable Mac app must be signed with a Developer ID and notarized by Apple, or m
 
 People download the disk image and the installers (`Fleet-1.2.3.dmg`, `Fleet-1.2.3-setup-x64.exe`, `Fleet-1.2.3-setup-arm64.exe`). The apps update themselves with the zip archives, so only those have the project's two signatures and are in the manifest; all of them have a build provenance record.
 
-Release fleet before the first app: *Install Fleet* in an app installs the newest stable fleet, and that one has to know the command `fleet app`, which v2.7.0 and older do not.
+Release fleet before the first app: *Install Fleet CLI* in an app installs the newest stable fleet, and that one has to know the command `fleet app`, which v2.7.0 and older do not.
 
 ## Practical Release Sequence
 

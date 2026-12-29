@@ -9,18 +9,33 @@ struct WelcomeView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        // A small window leaves out the picture first, then it scrolls.
+        ViewThatFits(in: .vertical) {
+            VStack(spacing: 0) {
+                Spacer(minLength: 24)
+                Sprout(grown: grown).padding(.bottom, 30)
+                message
+                Spacer(minLength: 34)
+                Logo().padding(.bottom, 14)
+            }
+            message
+            ScrollView { message.frame(maxWidth: .infinity) }
+        }
+        .multilineTextAlignment(.center).padding(Metrics.edge).frame(maxWidth: .infinity, maxHeight: .infinity).foregroundStyle(Ink.text).fitted().moves(.page, model.setup.title)
+    }
+
+    private var message: some View {
         VStack(spacing: 0) {
-            Sprout(grown: grown).padding(.bottom, 30)
-            Text(title).font(.sized(26, .semibold)).accessibilityAddTraits(.isHeader)
+            Text(model.setup.title).font(.sized(26, .semibold)).accessibilityAddTraits(.isHeader)
             Text(model.setup.text).font(.sized(15)).foregroundStyle(Ink.text2).lineSpacing(3).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 440).padding(.top, 9)
             Group {
                 switch model.setup {
                 case .looking, .ready: ProgressView().controlSize(.small)
                 case .installing(let step): steps(step)
-                case .missing, .untrusted: Button("Install Fleet") { model.install() }
+                case .missing, .untrusted: Button("Install Fleet CLI") { model.install() }
                 case .tooOld(let command?):
                     VStack(spacing: 18) {
-                        HStack(spacing: 8) { Text(verbatim: command).font(.code()).textSelection(.enabled); CopyValue(text: command, label: "Copy the command") }.padding(.horizontal, 12).padding(.vertical, 8).background(Ink.picked, in: .rect(cornerRadius: 7))
+                        line(command)
                         Button("Look again") { model.tryAgain() }
                     }
                 case .tooOld: Button("Update Fleet") { model.install() }
@@ -29,14 +44,39 @@ struct WelcomeView: View {
                 }
             }
             .buttonStyle(.strong).controlSize(.large).keyboardShortcut(.defaultAction).padding(.top, 24)
-            if model.setup == .missing {
-                Text("Fleet runs on this Mac. There is no account to make").font(.quiet).foregroundStyle(Ink.text3).padding(.top, 16)
-            }
+            if model.setup == .missing { whatItDoes.padding(.top, 30) }
         }
-        .multilineTextAlignment(.center).padding(Metrics.edge).frame(maxWidth: .infinity, maxHeight: .infinity).overlay(alignment: .bottom) { Logo().padding(.bottom, 34) }.foregroundStyle(Ink.text).moves(.page, model.setup.title)
     }
 
-    private var title: String { model.setup == .missing ? "All your servers, in one place" : model.setup.title }
+    /// Before anything is put on the Mac: what, from where, to where. And the same by hand.
+    private var whatItDoes: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 18, verticalSpacing: 10) {
+                fact("This Mac", "\(Installer.processor). You get the version for it")
+                fact("Checked", "Both signatures, before it is installed")
+                fact("Goes to", "\(Installer.place()). No administrator needed")
+                fact("Then", "The command fleet also works in new terminal windows")
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Or run this in Terminal. The app goes on by itself").font(.quiet).foregroundStyle(Ink.text3)
+                line(Installer.command)
+            }
+        }
+        .multilineTextAlignment(.leading).padding(20).frame(maxWidth: 500).background(Ink.raised, in: .rect(cornerRadius: 12)).overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line) }
+    }
+
+    private func fact(_ name: String, _ text: String) -> some View {
+        GridRow {
+            Text(name).foregroundStyle(Ink.text3)
+            Text(text).foregroundStyle(Ink.text).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.reading).accessibilityElement(children: .combine)
+    }
+
+    /// A command to take to a terminal.
+    private func line(_ command: String) -> some View {
+        HStack(spacing: 8) { Text(verbatim: command).font(.code()).textSelection(.enabled); CopyValue(text: command, label: "Copy the command") }.padding(.horizontal, 12).padding(.vertical, 8).background(Ink.picked, in: .rect(cornerRadius: 7))
+    }
 
     private var grown: Double {
         switch model.setup {

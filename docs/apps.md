@@ -29,10 +29,16 @@ You need macOS 26 or newer (Apple or Intel processor), or Windows 10 version 200
      you, needs no administrator, and brings all it needs. Fleet is in the Start menu afterwards. The app is not
      signed with a certificate for Windows yet, so Windows can say that it protected your PC. Then choose
      **More info**, **Run anyway**, if you have the file from the page above.
-2. If the controller is not on the computer yet, the app offers **Install Fleet**. It downloads the
-   current release, checks both of its signatures (proof that the project made it), and puts it into
-   `/usr/local/bin` if you may write there, otherwise into `.local/bin` in your home folder. It never asks for
-   an administrator.
+2. If the Fleet CLI, the command `fleet`, is not on the computer yet, the app says so and offers **Install Fleet
+   CLI**. One click downloads the current release for your system and processor, checks both of its signatures
+   (proof that the project made it), and puts it into `/usr/local/bin` if you may write there, otherwise into
+   `.local/bin` in your home folder. It never asks for an administrator. So that new terminal windows find
+   `fleet`, that folder is added to your PATH: on a Mac with a marked line in the file your shell reads
+   (`~/.zprofile` for zsh), which `fleet self-uninstall` takes out again.
+
+   The page also shows the command for a terminal that installs the same release. If you run that instead, the app
+   notices it and goes on by itself. The command needs `jq` and `minisign` on a Mac and offers to install them; it
+   may also ask for your password, to put `fleet` into `/usr/local/bin`.
 3. The app creates the controller's keys and settings, starts it and connects. That takes about a
    minute and changes nothing on any server.
 

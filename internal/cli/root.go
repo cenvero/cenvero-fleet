@@ -38,6 +38,7 @@ import (
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/tui"
 	"github.com/cenvero/fleet/internal/update"
+	"github.com/cenvero/fleet/internal/userpath"
 	"github.com/cenvero/fleet/internal/version"
 	"github.com/cenvero/fleet/internal/webui"
 	"github.com/cenvero/fleet/pkg/proto"
@@ -4154,6 +4155,11 @@ Run 'fleet server remove <name>' first if you want to tear those down.`,
 				}
 			}
 			fmt.Fprintf(out, "Removed binary: %s\n", binaryPath)
+			if file, backup, err := userpath.Remove(filepath.Dir(binaryPath)); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not take the line for fleet out of your shell's file: %v\n", err)
+			} else if file != "" {
+				fmt.Fprintf(out, "Removed the line for fleet from %s (a copy of the file as it was: %s)\n", file, backup)
+			}
 			fmt.Fprintln(out, "Fleet uninstalled.")
 			return nil
 		},

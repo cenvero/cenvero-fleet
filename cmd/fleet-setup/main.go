@@ -6,7 +6,7 @@
 // prints one JSON object per line: the stage it is in, then the result or an
 // error.
 //
-//	fleet-setup install [--dir FOLDER] [--for VERSION] [--channel stable|beta]
+//	fleet-setup install [--dir FOLDER] [--for VERSION] [--channel stable|beta] [--terminal]
 //	fleet-setup app-check --current VERSION --state FOLDER [--channel ...]
 //	fleet-setup app-update --current VERSION --state FOLDER --app PATH [--channel ...]
 //	fleet-setup app-ready --app PATH --state FOLDER
@@ -14,6 +14,9 @@
 //
 // Without --channel a stable version looks for stable ones only, and a trial
 // version (1.2.0-beta.1, given with --current or --for) for the newest of both.
+//
+// With --terminal new terminals find the command fleet: its folder is added to the
+// file that the shell reads, or to the user's PATH on Windows.
 //
 // app-update leaves the new version ready. On macOS it is in place at once; on
 // Windows app-finish, started from a copy outside the app's folder, puts it
@@ -30,10 +33,12 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 
 	"github.com/cenvero/fleet/internal/appswap"
 	"github.com/cenvero/fleet/internal/update"
+	"github.com/cenvero/fleet/internal/userpath"
 )
 
 type line struct {
@@ -74,10 +79,17 @@ func install(ctx context.Context, args []string, say func(line)) (line, error) {
 	dir := flags.String("dir", "", "folder for the program (default: /usr/local/bin if you may write there, else ~/.local/bin)")
 	app := flags.String("for", "", "version of the app that needs fleet")
 	channel := flags.String("channel", "", "release channel (default: what the version follows)")
+	terminal := flags.Bool("terminal", false, "have new terminals find the command fleet")
 	if err := flags.Parse(args); err != nil {
 		return line{}, err
 	}
 	result, err := update.Install(ctx, update.InstallOptions{Dir: *dir, Channel: *channel, For: *app, Stage: func(stage string) { say(line{Stage: stage}) }})
+	if err == nil && *terminal {
+		var problem error
+		if result.Terminal, problem = userpath.Add(filepath.Dir(result.Path)); problem != nil {
+			result.TerminalError = problem.Error() // fleet is there, and the app finds it
+		}
+	}
 	return line{Result: &result}, err
 }
 

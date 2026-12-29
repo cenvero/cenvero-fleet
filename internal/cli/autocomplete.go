@@ -142,7 +142,7 @@ func installZshCompletion(cmd *cobra.Command, script []byte) error {
 	if needFpathLine {
 		// The fallback dir isn't on the default $fpath; add it (before a compinit)
 		// so the new _fleet is found. Brew/site-functions dirs skip this.
-		if _, err := appendOnce(rc, "cenvero-fleet:fpath",
+		if _, err := userfile.AppendOnce(rc, "cenvero-fleet:fpath",
 			"# cenvero-fleet:fpath\nfpath=(\""+dir+"\" $fpath)\nautoload -Uz compinit && compinit\n"); err != nil {
 			return fmt.Errorf("wrote %s, but could not add its folder to $fpath in %s: %w", target, rc, err)
 		}
@@ -204,7 +204,7 @@ func installBashCompletion(cmd *cobra.Command, script []byte) error {
 	if err != nil {
 		return fmt.Errorf("wrote %s, but could not remove the old live-loading line from %s: %w", target, rc, err)
 	}
-	added, err := appendOnce(rc, "cenvero-fleet:completion-file",
+	added, err := userfile.AppendOnce(rc, "cenvero-fleet:completion-file",
 		"# cenvero-fleet:completion-file\n[ -f \""+target+"\" ] && source \""+target+"\"\n")
 	if err != nil {
 		return err

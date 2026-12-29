@@ -18,12 +18,12 @@ enum Setup: Equatable {
     case failed(String)
     case ready
 
-    static let steps = ["Downloading Fleet", "Checking both signatures", "Installing", "Starting the controller"]
+    static let steps = ["Downloading the Fleet CLI", "Checking both signatures", "Installing", "Starting the controller"]
 
     var title: String {
         switch self {
         case .looking: "Looking for Fleet"
-        case .missing: "Fleet isn’t on this Mac yet"
+        case .missing: "Install the Fleet CLI"
         case .installing: "Getting Fleet ready"
         case .fresh: "Ready for your first server"
         case .untrusted: "This copy of Fleet can’t be trusted"
@@ -36,7 +36,7 @@ enum Setup: Equatable {
     var text: String {
         switch self {
         case .looking, .ready: " "
-        case .missing: "This app shows and controls your servers. The work is done by the Fleet controller, which runs quietly in the background."
+        case .missing: "This app shows your servers. The Fleet CLI does the work, and it isn’t on this Mac yet. One click installs it."
         case .installing: "This takes about a minute. Nothing on your servers changes."
         case .fresh: "Fleet is installed. One click creates its keys and settings on this Mac, and you can start."
         case .untrusted(let path): "Other users of this Mac can change \(path). Repair its permissions or install Fleet again."
@@ -350,7 +350,12 @@ final class AppModel {
         }
         while !Task.isCancelled {
             do {
-                guard let controller = try Controller.find() else { setup = .missing; return }
+                guard let controller = try Controller.find() else {
+                    // Whoever installs it in a terminal does not have to come back and click.
+                    setup = .missing
+                    try await Task.sleep(for: .seconds(2))
+                    continue
+                }
                 let state = try await controller.connect()
                 switch state.status {
                 case "ready":
@@ -460,14 +465,16 @@ final class AppModel {
     /// Installs fleet, or updates one from before the app, sets it up and connects.
     func install() {
         let old = if case .tooOld = setup { true } else { false }
+        connecting?.cancel() // it looks for fleet, too
         setup = .installing(step: 0)
         Task {
+            var installed: Installer.Installed?
             do {
                 if old, let controller = try Controller.find() {
                     try await controller.update()
                 } else {
                     guard let installer = Installer.bundled else { throw Controller.Problem.failed("This copy of the app has no installer. Download the app again.") }
-                    _ = try await installer.install(for: self.updater.current) { stage in
+                    installed = try await installer.install(for: self.updater.current) { stage in
                         await MainActor.run { self.setup = .installing(step: stage == .download ? 0 : stage == .verify ? 1 : 2) }
                     }
                 }
@@ -475,12 +482,18 @@ final class AppModel {
                 guard let controller = try Controller.find() else { throw Controller.Problem.failed("Fleet was installed, but this app cannot find it.") }
                 let state = try await controller.connect()
                 if state.status == "not-initialized", try await controller.setUp().status == "error" { throw Controller.Problem.failed("Fleet could not create its settings.") }
+                if let installed { tell(installed) }
                 await stayConnected()
             } catch Controller.Problem.failed(let message) { setup = .failed(message)
             } catch Controller.Problem.tooOld(let path) { setup = .failed("\(path) is still a version from before the app. Update it the way you installed it, then try again.")
             } catch Controller.Problem.untrusted(let path) { setup = .untrusted(path)
             } catch { setup = .failed(error.localizedDescription) }
         }
+    }
+
+    private func tell(_ installed: Installer.Installed) {
+        guard installed.terminalError == nil else { say("The Fleet CLI is installed. It is at \(installed.path)"); return }
+        say("The Fleet CLI is installed. New terminal windows know the command fleet")
     }
 
     // MARK: Doing things

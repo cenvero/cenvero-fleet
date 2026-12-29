@@ -35,8 +35,12 @@ type InstallOptions struct {
 type InstallResult struct {
 	Version string `json:"version"`
 	Path    string `json:"path"`
-	// InPath reports whether a terminal finds the program without its path.
+	// InPath reports whether the PATH of this process has the folder.
 	InPath bool `json:"in_path"`
+	// Terminal is what fleet-setup has changed so that new terminals find the
+	// program, and TerminalError why it could not.
+	Terminal      string `json:"terminal,omitempty"`
+	TerminalError string `json:"terminal_error,omitempty"`
 }
 
 // DefaultInstallDir is where fleet goes without administrator rights:

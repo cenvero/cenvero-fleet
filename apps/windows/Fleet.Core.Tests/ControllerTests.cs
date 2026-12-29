@@ -140,9 +140,9 @@ public sealed class ControllerTests : IDisposable
             {"stage":"download"}
             something else
             {"stage":"verify"}
-            {"result":{"version":"v3.0.0","path":"C:\\f\\fleet.exe","in_path":false}}
+            {"result":{"version":"v3.0.0","path":"C:\\f\\fleet.exe","in_path":false,"terminal_error":"no"}}
             """), stages.Add, default);
-        Assert.Equal(@"C:\f\fleet.exe", done.Result!.Path);
+        Assert.Equal((@"C:\f\fleet.exe", null, "no"), (done.Result!.Path, done.Result.Terminal, done.Result.TerminalError));
         Assert.Equal(["download", "verify"], stages);
         var refused = await Assert.ThrowsAsync<ControllerProblem>(() => Installer.Follow(new StringReader("""{"error":"bad signature"}"""), stages.Add, default));
         Assert.Equal("bad signature", refused.Message);
@@ -159,6 +159,9 @@ const string yes = """(echo {"app":{"version":"v1.1.0","available":true}})""", n
         Assert.True(Directory.Exists(state));
         await Assert.ThrowsAsync<ControllerProblem>(() => helper.CheckApp("2.0.0", state));
         await Assert.ThrowsAsync<ControllerProblem>(() => new Installer(Script("silent.cmd", "")).Install("1.0.0", _ => { }));
+        const string there = """(echo {"result":{"path":"fleet.exe","terminal":"PATH"}})""";
+        var installed = await new Installer(Script("install.cmd", $"if \"%*\"==\"install --terminal --for 1.0.0\" {there} else {no}")).Install("1.0.0", _ => { });
+        Assert.Equal(("fleet.exe", "PATH"), (installed.Path, installed.Terminal));
     }
 
     [Fact]

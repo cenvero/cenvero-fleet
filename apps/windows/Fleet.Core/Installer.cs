@@ -4,6 +4,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Fleet.Core;
@@ -20,6 +21,9 @@ public sealed class InstallerLine
 public sealed class InstallerResult
 {
     public string Path { get; set => field = value ?? ""; } = "";
+    /// <summary>What was changed so that new terminals find it, or why that was not possible.</summary>
+    public string? Terminal { get; set; }
+    public string? TerminalError { get; set; }
 }
 
 /// <summary>The newest version of this app.</summary>
@@ -37,6 +41,12 @@ public sealed class AppRelease
 public sealed class Installer(string program)
 {
     public const string FileName = "fleet-setup.exe";
+    /// <summary>The same by hand, in PowerShell. It finds out by itself which processor there is.</summary>
+    public const string Command = "irm https://fleet.cenvero.org/install.ps1 | iex";
+    /// <summary>Where Install and the command put it, as PowerShell writes it.</summary>
+    public const string Place = @"~\.local\bin\fleet.exe";
+    /// <summary>Which of the versions for Windows is fetched.</summary>
+    public static string Processor => RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "ARM processor" : "x64 processor";
 
     /// <summary>The one that comes with the app, or null.</summary>
     public static Installer? Bundled(string folder)
@@ -48,9 +58,9 @@ public sealed class Installer(string program)
     /// <summary>The step a stage belongs to: download, verify, install.</summary>
     public static int Step(string stage) => stage switch { "download" => 0, "verify" => 1, _ => 2 };
 
-    /// <summary>Installs the release of fleet that fits this version of the app and returns where it is.</summary>
-    public async Task<string> Install(string app, Action<string> stage, CancellationToken stop = default) =>
-        (await Run(["install", "--for", app], stage, stop)).Result?.Path ?? throw new ControllerProblem(ProblemKind.Failed, "The installation ended without a result.");
+    /// <summary>Installs the release of fleet that fits this version of the app, and has new terminals find it.</summary>
+    public async Task<InstallerResult> Install(string app, Action<string> stage, CancellationToken stop = default) =>
+        (await Run(["install", "--terminal", "--for", app], stage, stop)).Result ?? throw new ControllerProblem(ProblemKind.Failed, "The installation ended without a result.");
 
     /// <summary>Whether there is a newer version of this app. State is a private folder that remembers the newest list of releases seen.</summary>
     public Task<AppRelease> CheckApp(string current, string state, CancellationToken stop = default) =>

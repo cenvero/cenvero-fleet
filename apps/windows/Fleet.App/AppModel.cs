@@ -14,12 +14,12 @@ public enum SetupKind
 
 public sealed record Setup(SetupKind Kind, string Detail = "", int Step = 0)
 {
-    public static readonly string[] Steps = ["Downloading Fleet", "Checking both signatures", "Installing", "Starting the controller"];
+    public static readonly string[] Steps = ["Downloading the Fleet CLI", "Checking both signatures", "Installing", "Starting the controller"];
 
     public string Title => Kind switch
     {
         SetupKind.Looking => "Looking for Fleet",
-        SetupKind.Missing => "All your servers, in one place",
+        SetupKind.Missing => "Install the Fleet CLI",
         SetupKind.Installing => "Getting Fleet ready",
         SetupKind.Fresh => "Ready for your first server",
         SetupKind.Untrusted => "This copy of Fleet can’t be trusted",
@@ -31,7 +31,7 @@ public sealed record Setup(SetupKind Kind, string Detail = "", int Step = 0)
 
     public string Text => Kind switch
     {
-        SetupKind.Missing => "This app shows and controls your servers. The work is done by the Fleet controller, which runs quietly in the background.",
+        SetupKind.Missing => "This app shows your servers. The Fleet CLI does the work, and it isn’t on this PC yet. One click installs it.",
         SetupKind.Installing => "This takes about a minute. Nothing on your servers changes.",
         SetupKind.Fresh => "Fleet is installed. One click creates its keys and settings on this PC, and you can start.",
         SetupKind.Untrusted => $"Other users of this PC can change {Detail}. Repair its permissions or install Fleet again.",
@@ -49,7 +49,7 @@ public sealed record Setup(SetupKind Kind, string Detail = "", int Step = 0)
     public string? Button => Kind switch
     {
         SetupKind.Looking or SetupKind.Installing or SetupKind.Ready => null,
-        SetupKind.Missing or SetupKind.Untrusted => "Install Fleet",
+        SetupKind.Missing or SetupKind.Untrusted => "Install Fleet CLI",
         SetupKind.TooOld => Command is null ? "Update Fleet" : "Look again",
         SetupKind.Fresh => "Set up Fleet",
         _ => "Try again",
@@ -172,7 +172,15 @@ public sealed partial class AppModel : Observable
         {
             try
             {
-                if (await Task.Run(() => Controller.Find(), stop) is not { } controller) { Setup = new(SetupKind.Missing); return; }
+                var controller = await Task.Run(() => Controller.Find(), stop);
+                stop.ThrowIfCancellationRequested();
+                if (controller is null)
+                {
+                    // Whoever installs it in a terminal does not have to come back and click.
+                    Setup = new(SetupKind.Missing);
+                    await Task.Delay(2000, stop);
+                    continue;
+                }
                 var state = await controller.Connect(stop);
                 switch (state.Status)
                 {
@@ -325,12 +333,14 @@ public sealed partial class AppModel : Observable
     /// <summary>Installs fleet, or updates one from before the app, and sets it up.</summary>
     private async Task Install(bool update)
     {
+        await connecting.CancelAsync(); // it looks for fleet, too
         Setup = new(SetupKind.Installing);
+        InstallerResult? installed = null;
         if (update && Controller.Find() is { } old) await old.Update();
         else
         {
             var installer = Installer.Bundled(AppContext.BaseDirectory) ?? throw new ControllerProblem(ProblemKind.Failed, "This copy of the app has no installer. Download the app again.");
-            try { await installer.Install(Updater.Current, stage => Setup = new(SetupKind.Installing, "", Installer.Step(stage))); }
+            try { installed = await installer.Install(Updater.Current, stage => Setup = new(SetupKind.Installing, "", Installer.Step(stage))); }
             catch (ControllerProblem problem)
             {
                 Log.Write("install", problem);
@@ -341,6 +351,7 @@ public sealed partial class AppModel : Observable
         var controller = Controller.Find() ?? throw new ControllerProblem(ProblemKind.Failed, "Fleet was installed, but this app cannot find it.");
         if (await controller.Connect() is { Status: "not-initialized" } && await controller.SetUp() is { Status: "error" } refused)
             throw new ControllerProblem(ProblemKind.Failed, refused.Message ?? "Fleet could not create its settings.");
+        if (installed is not null) Notice = new(installed.TerminalError is null ? "The Fleet CLI is installed. New terminal windows know the command fleet" : $"The Fleet CLI is installed. It is at {installed.Path}");
     }
 
     // Doing things

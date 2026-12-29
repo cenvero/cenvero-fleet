@@ -69,7 +69,8 @@ and the old one is gone from the servers.
   firewall, playbooks, schedules, background jobs, access, secrets, rules, keys and the audit log. Servers can be put
   into groups, and text files changed right on a server. The apps are user
   interface only: the controller on the same computer does the work, under the same rules and audit log. Without fleet
-  they offer to install it. They have versions and updates of their own. The Mac app needs macOS 26, the Windows app
+  they install it with one click, after saying what is installed and where, and new terminal windows then know the
+  command `fleet`; or they show the command that does it. They have versions and updates of their own. The Mac app needs macOS 26, the Windows app
   Windows 10 version 2004; it has an installer that needs no administrator. See [the guide](docs/apps.md).
 - **The configuration of a server can be changed in the apps:** its address, the agent's port, its group, how Fleet signs in
   to set it up, and how files are copied. Fleet connects to a new address before it saves it, and refuses

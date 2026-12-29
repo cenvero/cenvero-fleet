@@ -59,7 +59,7 @@ func newShellInitCommand() *cobra.Command {
 					return nil
 				}
 			}
-			added, err := appendOnce(rc, shellInitMarker(name), snippet)
+			added, err := userfile.AppendOnce(rc, shellInitMarker(name), snippet)
 			if err != nil {
 				return err
 			}
@@ -151,41 +151,4 @@ func shellRCPathFor(sh string) (string, error) {
 	default:
 		return filepath.Join(home, ".profile"), nil
 	}
-}
-
-// hasMarkerLine reports whether text has marker on a line of its own, in one
-// of the forms Fleet writes. Names may be prefixes of each other ("web" and
-// "web2"), so the whole line has to match.
-func hasMarkerLine(text, marker string) bool {
-	for _, line := range strings.Split(text, "\n") {
-		if l := strings.TrimSpace(line); l == "# "+marker || l == "# >>> "+marker+" >>>" {
-			return true
-		}
-	}
-	return false
-}
-
-// appendOnce appends content to path if marker isn't already present. Returns
-// whether it added anything.
-func appendOnce(path, marker, content string) (bool, error) {
-	existing, err := os.ReadFile(path) // #nosec G304 -- the operator's own shell rc file
-	if err != nil && !os.IsNotExist(err) {
-		return false, err
-	}
-	if hasMarkerLine(string(existing), marker) {
-		return false, nil
-	}
-	// Create any missing parent directory owner-only (0700): it may sit under the
-	// controller's config tree and hold automation data. The rc file itself is
-	// only appended to, never created with broadened perms.
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return false, err
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- the operator's own shell rc file
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	_, err = f.WriteString("\n" + content)
-	return err == nil, err
 }

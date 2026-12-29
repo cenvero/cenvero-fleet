@@ -19,18 +19,41 @@ public struct Installer: Sendable {
 
     public struct AppRelease: Decodable, Sendable, Equatable { public var version: String; public var available: Bool }
 
+    /// Where fleet is now, and what was changed so that new terminals find it.
+    public struct Installed: Decodable, Sendable, Equatable {
+        public var path: String
+        public var terminal, terminalError: String?
+        enum CodingKeys: String, CodingKey { case path, terminal, terminalError = "terminal_error" }
+    }
+
     private struct Line: Decodable {
-        struct Result: Decodable { var path: String }
         var stage: String?
-        var result: Result?
+        var result: Installed?
         var app: AppRelease?
         var error: String?
     }
 
-    /// Installs the release that fits this version of the app and returns where it is.
-    public func install(for app: String, stage: @escaping @Sendable (Stage) async -> Void) async throws -> URL {
-        guard let path = try await run(["install", "--for", app], stage).result?.path else { throw Controller.Problem.failed("The installation ended without a result.") }
-        return URL(filePath: path)
+    /// Installs the release that fits this version of the app, and has new terminals find it.
+    public func install(for app: String, stage: @escaping @Sendable (Stage) async -> Void) async throws -> Installed {
+        guard let result = try await run(["install", "--terminal", "--for", app], stage).result else { throw Controller.Problem.failed("The installation ended without a result.") }
+        return result
+    }
+
+    /// The same by hand. It finds out by itself which system and processor there is.
+    public static let command = "curl -fsSL https://fleet.cenvero.org/install | sh"
+
+    /// The place `install` takes: one that every user has only where this one may write there.
+    public static func place(shared: Bool = FileManager.default.isWritableFile(atPath: "/usr/local/bin")) -> String {
+        shared ? "/usr/local/bin/fleet" : "~/.local/bin/fleet"
+    }
+
+    /// Which of the two versions for the Mac is fetched.
+    public static var processor: String {
+        #if arch(arm64)
+        "Apple processor"
+        #else
+        "Intel processor"
+        #endif
     }
 
     /// Whether there is a newer version of this app. state is a private folder
