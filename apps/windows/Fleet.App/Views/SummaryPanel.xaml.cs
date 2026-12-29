@@ -103,7 +103,7 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
         var model = main.Model;
         (Part Part, string Glyph, string Title)[] parts = [(Part.Services, "\uE9F5", "Services"), (Part.Files, "\uE8B7", "Files"), (Part.Logs, "\uE8E4", "Logs"), (Part.Network, "\uE968", "Network"), (Part.Health, "\uE95E", "Health"), (Part.Changes, "\uE7B3", "Changed files")];
         var partner = isHalf ? null : Pairs.Partner(model.Servers, name, main.Preferences.Pair);
-        var now = $"{model.HasTerminal(name)} {model.HasTunnels(name)} {partner} {string.Join(' ', parts.Select(p => stands(p.Part).IsThere))}";
+        var now = $"{model.HasTerminal(name)} {model.HasTunnels(name)} {model.Has("connection")} {partner} {string.Join(' ', parts.Select(p => stands(p.Part).IsThere))}";
         if (now != offered)
         {
             offered = now;
@@ -114,6 +114,7 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
             foreach (var (part, glyph, title) in parts) if (stands(part).IsThere) Add($"{part}", glyph, title, () => openPart(part));
             if (model.HasTunnels(name)) Add("tunnel", "\uE71B", "Tunnel", () => main.Go("tunnel:" + name));
             if (partner is not null) Add("beside", "\uF57C", "Side by side", () => main.OpenBoth(name, partner));
+            if (model.Has("connection")) Add("configuration", ServerMenu.Gear, ServerMenu.Configuration, () => main.Configure(name));
             Add("updates", "\uE896", "Updates", () => main.Go("updates"));
         }
         foreach (var (part, _, _) in parts)

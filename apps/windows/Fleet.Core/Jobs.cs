@@ -248,8 +248,26 @@ public sealed class NewServer
     public string? Key { get; init; }
     public string? Password { get; init; }
     public bool Sudo { get; init; }
+    /// <summary>Where the agent will listen; null is the usual port.</summary>
+    public int? AgentPort { get; init; }
     /// <summary>Without the password, so that no log can ever have it.</summary>
     public override string ToString() => $"{Name} at {Address}";
+}
+
+/// <summary>A server of the list whose agent is set up again. What is null stays as it was the last time.</summary>
+public sealed class ServerSetup
+{
+    public required string Name { get; init; }
+    public int? Port { get; init; }
+    public string? User { get; init; }
+    /// <summary>Empty for Fleet's own.</summary>
+    public string? Key { get; init; }
+    public string? Password { get; init; }
+    public bool? Sudo { get; init; }
+    /// <summary>Another port than now moves the agent there.</summary>
+    public int? AgentPort { get; init; }
+    /// <summary>Without the password, so that no log can ever have it.</summary>
+    public override string ToString() => Name;
 }
 
 public static class Jobs

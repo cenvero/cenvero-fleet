@@ -54,7 +54,23 @@ internal static class Snapshots
                 ("1o-change-group-light", false, async () => { await Closed(window); window.EditGroup("Storage"); }),
                 ("1p-tags", true, async () => { await Closed(window); window.EditTags("db-01"); }),
                 ("1q-group-of-a-server", true, async () => { await Closed(window); ServerMenu.For(window, ["db-01"]).ShowAt(window.Page); }),
-                ("1r-things", true, () => Do(() => { Hidden(window); window.Go("home"); (window.Page as OverviewPage)?.ShowRest(null, null); })),
+                ("1u-no-group", true, () => Do(() => { Hidden(window); window.Go("group:" + GroupTag.Without); })),
+                ("1u2-new-server", true, () => Do(() => { window.Go("group:Staging"); window.AddServer(); })),
+                ("1u3-new-server-new-group", true, () => Do(() => { var dialog = window.open as AddServerDialog; dialog?.Fill("mail-01", "mail-01.example.com"); dialog?.Group.Pretend(GroupChoice.New, "Mail"); dialog?.Unfold(); })),
+                ("1u4-new-server-new-group-light", false, () => Do(() => { })),
+                ("1u5-new-server-smallest", true, () => Do(() => Stand(window, 560, 490))),
+                ("1v-configuration", true, async () => { await Closed(window); Full(); window.Go("servers"); window.Configure("web-01"); }),
+                ("1v2-configuration-light", false, () => Do(() => { })),
+                ("1v3-no-answer", true, async () => { if (window.open is ConfigurationDialog dialog) { await dialog.Pretend(port: 2300); await dialog.Press(); } }),
+                ("1v4-another-server", true, async () => { if (window.open is ConfigurationDialog dialog) { await dialog.Pretend(Demo.Address("web-02"), 2222); await dialog.Press(); } }),
+                ("1v5-configuration-smallest", true, async () => { await Closed(window); Stand(window, 560, 490); window.Configure("web-01"); }),
+                ("1v6-set-up-again", true, async () => { Full(); await Renew(window); }),
+                ("1v7-set-up-again-light", false, () => Do(() => (window.open as SetupDialog)?.Pretend(2300))),
+                ("1v8-calls-home", true, async () => { await Closed(window); model.Pretend([.. Demo.Servers.Select(s => s.Name == "stage-01" ? s with { CallsHome = true } : s)]); window.Configure("stage-01"); }),
+                ("1w-servers-smallest", true, async () => { await Closed(window); model.Pretend(Demo.Servers); Stand(window, 560, 490); window.Go("servers"); }),
+                ("1w2-servers-smallest-light", false, () => Do(() => { })),
+                ("1w3-server-smallest", true, () => Server(window, "web-01")),
+                ("1r-things", true, () => Do(() => { Full(); window.Go("home"); (window.Page as OverviewPage)?.ShowRest(null, null); })),
                 ("1s-connect", true, () => Do(() => { (window.Page as OverviewPage)?.ShowRest(null, null); window.Go("connect"); })),
                 ("1s2-protect", true, () => Do(() => window.Go("protect"))),
                 ("1s3-automate-light", false, () => Do(() => window.Go("automate"))),
@@ -249,7 +265,7 @@ internal static class Snapshots
             if (again is not null)
             {
                 Stand(window, 1240, 690);
-                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1a-overview-else" or "1b-overview-picked" or "1d0-server-picked" or "1l-group" or "1s-connect" or "1t-two-servers" or "1t3-two-files" or "1s4-everything" or "1s6-only-signs" or "1k-there" or "1m-new-group" or "1n-change-group" or "1p-tags" or "2b3-change-a-file" or "4a1-health" or "4a2-watched" or "4a3-backups" or "2a-server-more" or "4a-update-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "4e-files" or "4e2-files-preview" or "4e3-files-rename" or "4f3-files-icons" or "4f4-files-list" or "4h4-files-both-light" or "4d-answers" or "5-books" or "5d-asking" or "5e-run" or "5g-step" or "12b-approvals" or "13-settings" or "30-tunnels" or "31-schedules" or "32-access" or "33c-rules" or "34-guard" or "35-network" or "35d-changed" or "37-scripts" or "37d-template-plan" or "38-notifications" or "38b-new-place" or "38c-warnings" or "38d-backup" or "38g-fleet" or "39-firewall" or "39b-code" or "39d-agents" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
+                scenes = [.. scenes.Where(s => s.Name is "1-overview" or "1a-overview-else" or "1b-overview-picked" or "1d0-server-picked" or "1l-group" or "1s-connect" or "1t-two-servers" or "1t3-two-files" or "1s4-everything" or "1s6-only-signs" or "1k-there" or "1m-new-group" or "1u2-new-server" or "1v-configuration" or "1v5-configuration-smallest" or "1w-servers-smallest" or "1n-change-group" or "1p-tags" or "2b3-change-a-file" or "4a1-health" or "4a2-watched" or "4a3-backups" or "2a-server-more" or "4a-update-picked" or "1d-servers" or "2-server" or "2b-files" or "2d-services" or "3-activity" or "4-updates" or "4b-compare" or "4e-files" or "4e2-files-preview" or "4e3-files-rename" or "4f3-files-icons" or "4f4-files-list" or "4h4-files-both-light" or "4d-answers" or "5-books" or "5d-asking" or "5e-run" or "5g-step" or "12b-approvals" or "13-settings" or "30-tunnels" or "31-schedules" or "32-access" or "33c-rules" or "34-guard" or "35-network" or "35d-changed" or "37-scripts" or "37d-template-plan" or "38-notifications" or "38b-new-place" or "38c-warnings" or "38d-backup" or "38g-fleet" or "39-firewall" or "39b-code" or "39d-agents" or "7-overview-light" or "8b-marked" or "8c-question" or "9-server-light")];
             }
             // The parts of it can be made side by side. Each begins with a scene that needs none before it.
             var part = Environment.GetEnvironmentVariable("FLEET_SNAPSHOTS_PART") ?? "";
@@ -289,7 +305,7 @@ internal static class Snapshots
             }
             window.open?.Hide();
             await Task.Delay(600);
-            if (part is "" or "use") await Alive(window, silent);
+            if (part is "" or "use") { await Alive(window, silent); await Registered(window, silent); }
             if (part is "" or "sizes") if (!Controls.Paint.HighContrast) await Sizes(window, silent, again is null ? folder : null);
             if (part is "" or "use") if (!Controls.Paint.HighContrast) await Evening(window, silent);
             Console.WriteLine($"note {RowsInSight.Seen} lines of lists were looked at in the pictures");
@@ -500,7 +516,7 @@ internal static class Snapshots
             Check(window.ChosenEntry == room.Id, $"one click does not lead to {room.Title}, but to {window.ChosenEntry}");
             Check(window.Entries.Where(e => seven.Contains(e)).SequenceEqual(seven), $"at {room.Title} a place is gone: {string.Join(' ', window.Entries)}");
             var below = window.Entries.Except(seven).ToList();
-            List<string> pages = room.Id == "servers" ? [.. model.Grouped.Select(g => "group:" + g.Name), "new-group"] : [.. room.Pages.Select(p => p.Id)];
+            List<string> pages = room.Id == "servers" ? ["all", .. model.Grouped.Select(g => "group:" + g.Name), "group:" + GroupTag.Without, "new-server", "new-group"] : [.. room.Pages.Select(p => p.Id)];
             Check(below.SequenceEqual(pages), $"below {room.Title} stand {string.Join(' ', below)}");
             foreach (var page in room.Pages)
             {
@@ -619,6 +635,142 @@ internal static class Snapshots
         }
     }
 
+    /// <summary>A new server with its group, and what can be set for one, as a person does it with the made-up fleet.</summary>
+    private static async Task Registered(MainWindow window, SortedSet<string> wrong)
+    {
+        void Check(bool right, string what) { if (!right) { wrong.Add(what); Console.WriteLine($"BAD  {what}"); } }
+        async Task Until(Func<bool> done, string what) { for (var i = 0; i < 100 && !done(); i++) await Task.Delay(50); Check(done(), what); }
+        var model = window.Model;
+        Button? On(string name) => Shown<Button>(window.Page, b => b.ActualWidth > 0 && (FrameworkElementAutomationPeer.CreatePeerForElement(b)?.GetName() ?? "") == name);
+        Scene = "with new servers and their groups";
+        window.Go("servers");
+        foreach (var width in new[] { 1440, 1100, 900, 700, 560 })
+        {
+            Stand(window, width, 700);
+            await Task.Delay(500);
+            // Nothing that can be chosen is cut off.
+            Check(Shown<ComboBox>(window.Page, b => AutomationProperties.GetName(b) == "Group") is not null || Shown<SelectorBarItem>(window.Page, i => i.Text == GroupTag.Without) is { } last && last.TransformToVisual(window.Page).TransformBounds(new(0, 0, last.ActualWidth, 1)).Right < window.Page!.ActualWidth, $"at {width} not all groups can be chosen");
+            Check(On("New server") is not null, $"at {width} there is no button for a new server");
+            // It has its button or its place in the menu, but not both.
+            var (hasButton, isInMenu) = (On("New group") is not null, (window.Page as ServersPage)?.Looks.Contains("New group…") == true);
+            Check(hasButton != isInMenu && (hasButton || window.Page!.ActualWidth < 640), $"at {width} a new group has {(hasButton ? "a button" : "no button")} and {(isInMenu ? "a place" : "no place")} in the menu");
+        }
+        Stand(window, 1440, 940);
+        string Said() => string.Join(", ", Shown<SelectorBar>(window.Page, b => AutomationProperties.GetName(b) == "Group")?.Items.Select(i => i.Text) ?? []);
+        await Task.Delay(300);
+        Check(Said() == "All, Production, Staging, Storage, No group", $"the groups to choose are {Said()}");
+        window.Go("group:" + GroupTag.Without);
+        await Task.Delay(200);
+        Check(On("Change group") is null && On("New group") is null && (window.Page as ServersPage)?.Servers is not null, "those without a group can be changed as if they were one");
+
+        async Task<AddServerDialog?> Dialog(string from)
+        {
+            window.Go(from);
+            window.AddServer();
+            await Until(() => window.open is AddServerDialog { IsLoaded: true }, "the dialog for a new server does not open");
+            return window.open as AddServerDialog;
+        }
+        if (await Dialog("group:Staging") is { } first)
+        {
+            Check(first.Group.Group == "Staging", $"from the page of a group a new server goes into {first.Group.Group}");
+            Check(first.Group.Choices.SequenceEqual(["No group", "Production", "Staging", "Storage", "New group…"]), $"its groups are {string.Join(", ", first.Group.Choices)}");
+            Check(first.AsksForPort, "the port of the agent cannot be chosen");
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var (reached, problem) = await first.Try("shop-02", "shop-02.example.com", 22, "example");
+            Check(reached == "answer" && problem.Length == 0 && clock.ElapsedMilliseconds < 6000, $"adding ends at “{reached}” with “{problem}” after {clock.ElapsedMilliseconds} ms");
+            await Until(() => window.Page is ServerPage { Server: "shop-02" }, "the page of a new server does not open");
+            Check(model.Server("shop-02") is { Group: "Staging", Health: Health.Ok }, $"the new server is {model.Server("shop-02")}");
+        }
+        await Closed(window);
+        if (await Dialog("servers") is { } second)
+        {
+            Check(second.Group.Group is null, "from all servers a new one has a group already");
+            second.Group.Pretend(GroupChoice.New, "Staging");
+            Check((await second.Try("mail-01", "mail-01.example.com", 22, "example")).Problem.Length > 0 && model.Server("mail-01") is null, "a new group can have the name of another one");
+            second.Group.Pretend(GroupChoice.New, "Mail");
+            await second.Try("mail-01", "mail-01.example.com", 22, "example");
+            await Until(() => model.Server("mail-01") is { Group: "Mail", Health: Health.Ok }, "a server cannot begin a new group");
+            window.Go("servers");
+            await Task.Delay(300);
+            Check(window.Entries.Contains("group:Mail"), $"the new group is not in the side bar: {string.Join(' ', window.Entries)}");
+        }
+        await Closed(window);
+        if (await Dialog("servers") is { } third)
+        {
+            var form = third.Pretend(withCode: false);
+            third.Group.Pretend("Mail");
+            form.Fill("shop-pc", "192.168.1.20");
+            await form.Begin();
+            Check(form.HasCode && model.Server("shop-pc") is { Group: "Mail", CallsHome: true, Health: Health.Pending }, $"a server behind a firewall is {model.Server("shop-pc")}");
+            for (var i = 0; i < 200 && !form.HasArrived; i++) await Task.Delay(50);
+            Check(form.HasArrived && model.Server("shop-pc")?.Health == Health.Ok, "a server behind a firewall does not arrive");
+        }
+        await Closed(window);
+
+        Scene = "with the configuration of a server";
+        async Task<T?> Open<T>(Action open) where T : ContentDialog
+        {
+            open();
+            await Until(() => window.open is T { IsLoaded: true }, $"{typeof(T).Name} does not open");
+            return window.open as T;
+        }
+        async Task<Feature.ServerConnection> Place(string name) => await model.Registry!.ConnectionOf(name);
+        if (await Open<ConfigurationDialog>(() => window.Configure("web-01")) is { } set)
+        {
+            Check(!set.IsPrimaryButtonEnabled, "a configuration can be saved without a change");
+            await set.Pretend("10.0.4.22");
+            await set.Press();
+            Check(set.Said.StartsWith("Another server than web-01", StringComparison.Ordinal) && !set.IsPrimaryButtonEnabled, $"another server there: {set.Said}, {(set.IsPrimaryButtonEnabled ? "and it can be saved" : "")}");
+            await set.Pretend("10.0.4.24", 2300);
+            Check(set.IsPrimaryButtonEnabled, "after that another place cannot be saved");
+            await set.Press();
+            Check(set.Said.Contains("Save it anyway?", StringComparison.Ordinal) && set.PrimaryButtonText == "Save all the same" && (await Place("web-01")).Port == 2222, $"where nothing answers it says {set.Said}, and the button {set.PrimaryButtonText}");
+            set.Group.Pretend("Mail");
+            await Task.Delay(200);
+            await set.Press();
+            Check((await Place("web-01")).Port == 2222, "a yes counts for something else that was changed since");
+            await set.Press();
+            Check(await Place("web-01") is { Port: 2300, Address: "10.0.4.24" } && model.Server("web-01")?.Group == "Mail", $"it is saved as {await Place("web-01")}, in {model.Server("web-01")?.Group}");
+        }
+        await Closed(window);
+        if (await Open<SetupDialog>(() => _ = Renew(window, "web-01")) is { } again)
+        {
+            again.Pretend(2400);
+            await again.Press();
+            Check(await Place("web-01") is { Port: 2400, Address: "10.0.4.24" }, $"after the setup it is {await Place("web-01")}");
+        }
+        await Closed(window);
+        model.Move(["web-01"], null);
+        await Task.Delay(200);
+        Check(model.Server("web-01")?.Group == GroupTag.Without && model.Server("web-01")?.Tags.Count == 0, "a server cannot leave its group");
+
+        // An earlier Fleet does not know any of this, and then nobody is asked for it.
+        foreach (var knows in new[] { true, false })
+        {
+            if (!knows) model.Missing.Add("connection");
+            window.Go("home");
+            window.Open("web-02");
+            await Task.Delay(500);
+            var tool = Shown<Button>((window.Page as IPlace)?.Tools, b => AutomationProperties.GetName(b) == ServerMenu.Configuration);
+            Check(tool is not null == knows && On(ServerMenu.Configuration) is not null == knows, $"{(knows ? "there is no configuration" : "a configuration is offered without the feature")} on the page of a server");
+            Check(ServerMenu.For(window, ["web-02"]).Items.OfType<MenuFlyoutItem>().Any(i => i.Text == "Configuration…") == knows, $"{(knows ? "there is none" : "it is offered without the feature")} in the menu of a server");
+            if (await Dialog("servers") is { } plain) Check(plain.AsksForPort == knows, $"the port of the agent is {(knows ? "not " : "")}asked for");
+            await Closed(window);
+        }
+        model.Missing.Clear();
+        model.Pretend(Demo.Servers);
+        window.Go("home");
+    }
+
+    /// <summary>To the setup of the agent, by way of the configuration.</summary>
+    private static async Task Renew(MainWindow window, string? server = null)
+    {
+        if (server is not null) window.Configure(server);
+        for (var i = 0; i < 60 && window.open is not ConfigurationDialog { IsLoaded: true }; i++) await Task.Delay(50);
+        (window.open as ConfigurationDialog)?.Renew();
+        for (var i = 0; i < 60 && window.open is not SetupDialog { IsLoaded: true }; i++) await Task.Delay(50);
+    }
+
     /// <summary>
     /// In the evening Windows changes the colors while somebody looks at a page. Whatever that
     /// page has made anew then, its lists say as much as before.
@@ -655,7 +807,7 @@ internal static class Snapshots
         }
         Scene = "with colors that change";
         Stand(window, 1440, 940);
-        foreach (var place in Places.Rooms.Select(r => r.Id).Concat(Places.All.Select(p => p.Id)).Concat(window.Model.Grouped.Select(g => "group:" + g.Name)).Append("everything").Append("settings").ToList())
+        foreach (var place in Places.Rooms.Select(r => r.Id).Concat(Places.All.Select(p => p.Id)).Concat(window.Model.Groups.Select(g => "group:" + g)).Append("everything").Append("settings").ToList())
         {
             window.Go(place);
             await Look(place);

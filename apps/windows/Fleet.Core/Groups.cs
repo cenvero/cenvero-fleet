@@ -18,10 +18,23 @@ public sealed record GroupTag(string Key, string Value)
 {
     /// <summary>The first of these that a server has says where it belongs.</summary>
     public static readonly IReadOnlyList<string> Keys = ["group", "env", "environment"];
-    /// <summary>Where the servers are that belong to no group.</summary>
-    public const string Without = "Servers";
+    /// <summary>Where the servers are that belong to no group, in these words everywhere.</summary>
+    public const string Without = "No group";
 
     public GroupTag(string value) : this("group", value) { }
+
+    /// <summary>The tag of a group by its name. One that is there keeps the tag it goes by, any other gets one of its own.</summary>
+    public static GroupTag Named(string name, IReadOnlyList<Server> servers)
+    {
+        GroupTag tag = new(name.Trim());
+        return ServerGroup.Of(servers).Find(g => g.Name == tag.Name)?.Tag ?? tag;
+    }
+
+    /// <summary>What is wrong with a name for a new group; null when nothing is. Others are the names that are taken.</summary>
+    public static string? Problem(string name, IEnumerable<string> others) =>
+        name.Any(c => c is ',' or '\n' or '\r') ? "A name cannot have a comma"
+        : new[] { Without, GroupChoice.All }.Contains(name.Trim(), StringComparer.OrdinalIgnoreCase) ? "This name says something else already"
+        : name.Trim().Length > 0 && others.Contains(new GroupTag(name.Trim()).Name) ? "There is a group with this name already" : null;
 
     public static GroupTag? Of(IReadOnlyDictionary<string, string> tags) =>
         Keys.FirstOrDefault(k => Has(tags, k)) is { } key ? new(key, tags[key]) : null;
@@ -80,8 +93,37 @@ public sealed record ServerGroup(string Name, GroupTag Tag, IReadOnlyList<Server
     public static string Named(IEnumerable<ServerGroup> groups, string expression) => groups.FirstOrDefault(g => g.Tag.Expression == expression)?.Name ?? expression;
 }
 
+/// <summary>What a list of servers can be narrowed to, with how many there are. Without an id it is all of them.</summary>
+public sealed record GroupChoice(string Id, string Title, int Count)
+{
+    public const string All = "All";
+    /// <summary>The id of a group that is still to be made. No name of a group can be like this.</summary>
+    public const string New = "\n";
+
+    /// <summary>All first, so that every server is seen, then the groups somebody has made, and last those without one when there are any.</summary>
+    public static List<GroupChoice> Of(IReadOnlyList<Server> servers)
+    {
+        List<GroupChoice> all = [new("", All, servers.Count), .. ServerGroup.Of(servers).Select(g => new GroupChoice(g.Name, g.Name, g.Servers.Count))];
+        var alone = servers.Count(s => GroupTag.Of(s.Tags) is null);
+        // Without any group these are all of them.
+        return alone == 0 || all.Count == 1 ? all : [.. all, new(GroupTag.Without, GroupTag.Without, alone)];
+    }
+
+    /// <summary>What a server can be put into: no group, one there is, or a new one.</summary>
+    public static List<OfferChoice> For(IReadOnlyList<Server> servers) =>
+        [new() { Id = "", Title = GroupTag.Without }, .. ServerGroup.Of(servers).Select(g => new OfferChoice { Id = g.Name, Title = g.Name }), new() { Id = New, Title = "New group…" }];
+}
+
 public static class Tagging
 {
+    /// <summary>A server of which only the name is known, as before it is on the list.</summary>
+    public static Server Blank(string name) => new(name, GroupTag.Without, "", "", Health.Pending, null, null, null, "", []);
+
+    /// <summary>Which labels of a server have to change so that it is in this group, or in none. Its other labels stay.</summary>
+    public static TagSet Into(this Server server, string? group, IReadOnlyList<Server> servers) => group is null
+        ? new(GroupTag.Keys.Where(server.Tags.ContainsKey).Select(k => KeyValuePair.Create(k, "")))
+        : GroupTag.Named(group, servers).Changes([server], null, [server.Name]).GetValueOrDefault(server.Name) ?? [];
+
     /// <summary>The server with other tags, and with them maybe in another group.</summary>
     public static Server Retag(this Server server, IReadOnlyDictionary<string, string> change)
     {

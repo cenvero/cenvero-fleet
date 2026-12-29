@@ -25,5 +25,8 @@ public sealed class FleetError(int status, string code, string message, string? 
     /// <summary>The policy wants a yes first. The two parts of the API spell it differently.</summary>
     public bool WantsConfirmation => Code is "confirm-required" or "confirm_required";
 
+    /// <summary>Another server answers where this one was looked for. No yes can save that.</summary>
+    public bool IsAnotherServer => Code == "another-server";
+
     public static FleetError Unreachable() => new(0, "unreachable", "The fleet controller does not answer.");
 }

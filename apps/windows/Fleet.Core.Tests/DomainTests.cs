@@ -64,7 +64,7 @@ public sealed class DomainTests
         var web = Read("""{"name":"w","status":"online","os":"linux","arch":"arm64","tags":{"env":"prod","role":"web"},"metrics":{"cpu_percent":12.5,"disk_percent":40,"uptime_seconds":180000}}""");
         Assert.Equal(("Production", "web", "Linux on arm64", 0.125, null, "2 days", Health.Ok), (web.Group, web.Doing, web.Platform, web.Cpu, web.Memory, web.Uptime, web.Health));
         var gone = Read("""{"name":"g","status":"offline","metrics":{"cpu_percent":12.5}}""");
-        Assert.Equal(("Servers", "No answer", null, Health.Offline), (gone.Group, gone.Doing, gone.Cpu, gone.Health));
+        Assert.Equal(("No group", "No answer", null, Health.Offline), (gone.Group, gone.Doing, gone.Cpu, gone.Health));
         Assert.Equal(Health.Attention, Read("""{"name":"a","status":"online","alerts":{"critical":0,"warning":1,"info":0}}""").Health);
     }
 

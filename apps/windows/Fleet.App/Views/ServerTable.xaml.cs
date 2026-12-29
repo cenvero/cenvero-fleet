@@ -24,6 +24,8 @@ public sealed partial class ServerLine(Columns columns) : Observable
     public Server? Server { get; private set; }
     public string Platform => Server?.Platform ?? "";
     public string Uptime => Server?.Uptime ?? "";
+    public string Group => Server?.Group ?? "";
+    public Brush GroupInk => Paint.Brush(Group == GroupTag.Without ? "InkText3" : "InkText2");
     public Health Health { get; private set; }
     public string Role { get; private set; } = "";
     public Brush RoleInk => Paint.Brush(Health == Health.Offline ? "InkRed" : isTrouble ? "InkAmber" : "InkText2");
@@ -38,7 +40,7 @@ public sealed partial class ServerLine(Columns columns) : Observable
     public int? Behind { get; private set; }
     public string Updates => Behind?.ToString(System.Globalization.CultureInfo.CurrentCulture) ?? "–";
     public Brush UpdatesInk => Paint.Brush(Behind > 0 ? "InkText2" : "InkText3");
-    public string Spoken => Health == Health.Offline ? $"{Name}, {Role}" : $"{Name}, {Role}, CPU {Cpu.Words}, memory {Memory.Words}, disk {Disk.Words}, {(Behind is { } n ? $"{n} updates" : "updates unknown")}";
+    public string Spoken => Health == Health.Offline ? $"{Name}, {Group}, {Role}" : $"{Name}, {Group}, {Role}, CPU {Cpu.Words}, memory {Memory.Words}, disk {Disk.Words}, {(Behind is { } n ? $"{n} updates" : "updates unknown")}";
 
     private Limits limits = Limits.Usual;
 
@@ -105,12 +107,12 @@ public sealed partial class ServerTable : UserControl, IDrawn
     {
         InitializeComponent();
         // The same cells in both, so that a line can become one of the other table.
-        simple = new(new("name", "Name", 170, 0.3), new("role", "How it is", 160, 1, sorts: false), new("cpu", "CPU", 62, right: true, leaves: 1, help: Glossary.Cpu), new("memory", "Memory", 62, right: true, leaves: 2, help: Glossary.Memory), new("disk", "Disk", 62, right: true, help: Glossary.Disk), new("day", "", 0), new("updates", "", 0), new("system", "", 0), new("uptime", "", 0));
-        foreach (var column in simple.All.Skip(5)) column.IsWanted = false;
+        simple = new(new("name", "Name", 170, 0.3), new("group", "Group", 110, 0.12, leaves: 3), new("role", "How it is", 160, 1, sorts: false), new("cpu", "CPU", 62, right: true, leaves: 1, help: Glossary.Cpu), new("memory", "Memory", 62, right: true, leaves: 2, help: Glossary.Memory), new("disk", "Disk", 62, right: true, help: Glossary.Disk), new("day", "", 0), new("updates", "", 0), new("system", "", 0), new("uptime", "", 0));
+        foreach (var column in simple.All.Skip(6)) column.IsWanted = false;
         Columns = new(
-            new("name", "Name", 150, 1), new("role", "How it is", 100, 1.3, leaves: 1), new("cpu", "CPU", 97, right: true, leaves: 6, help: Glossary.Cpu + Marks), new("memory", "Memory", 97, right: true, leaves: 7, help: Glossary.Memory + Marks), new("disk", "Disk", 97, right: true, help: Glossary.Disk + Marks),
+            new("name", "Name", 150, 1), new("group", "Group", 100, 0.4, leaves: 8), new("role", "How it is", 100, 1.3, leaves: 1), new("cpu", "CPU", 97, right: true, leaves: 6, help: Glossary.Cpu + Marks), new("memory", "Memory", 97, right: true, leaves: 7, help: Glossary.Memory + Marks), new("disk", "Disk", 97, right: true, help: Glossary.Disk + Marks),
             new("day", "CPU, 24 h", 118, leaves: 3, sorts: false, help: "How busy the processors were over the last day"), new("updates", "Updates", 58, right: true, leaves: 2, help: Glossary.Updates), new("system", "System", 130, 0.6, leaves: 5), new("uptime", "Uptime", 70, right: true, leaves: 4, help: Glossary.Uptime));
-        foreach (var column in Columns.All) column.IsWanted = main.Preferences.Columns.GetValueOrDefault(column.Id, column.Id is not ("system" or "uptime"));
+        foreach (var column in Columns.All) column.IsWanted = main.Preferences.Columns.GetValueOrDefault(column.Id, column.Id is not ("system" or "uptime" or "group"));
         head.Columns = simple;
         head.Sorted += Fill;
         keys = new(List, above);
@@ -137,6 +139,8 @@ public sealed partial class ServerTable : UserControl, IDrawn
             head.Columns = Used;
         }
     }
+    /// <summary>Each server says its group. On the page of one group that is known already.</summary>
+    public bool NamesGroups { set => simple.Want("group", value); }
     private Columns Used => IsWhole ? Columns : simple;
     /// <summary>For the pictures.</summary>
     internal TableHead Head => head;
@@ -200,7 +204,7 @@ public sealed partial class ServerTable : UserControl, IDrawn
         }
         if (isGrouped)
         {
-            var wanted = servers.GroupBy(s => s.Group).ToList();
+            var wanted = servers.GroupBy(s => s.Group).OrderBy(g => g.Key == GroupTag.Without).ToList();
             if (!groups.Select(g => g.Key).SequenceEqual(wanted.Select(g => g.Key)))
             {
                 groups.Clear();
@@ -229,7 +233,7 @@ public sealed partial class ServerTable : UserControl, IDrawn
         return head.By switch
         {
             "cpu" => [.. Known(s => s.Cpu)], "memory" => [.. Known(s => s.Memory)], "disk" => [.. Known(s => s.Disk)], "updates" => [.. Known(s => behind.GetValueOrDefault(s.Name))],
-            "name" => [.. By(s => s.Name)], "role" => [.. By(s => s.Doing)], "system" => [.. By(s => s.Platform)], "uptime" => [.. Known(s => s.UpFor)],
+            "name" => [.. By(s => s.Name)], "group" => [.. By(s => (s.Group == GroupTag.Without, s.Group))], "role" => [.. By(s => s.Doing)], "system" => [.. By(s => s.Platform)], "uptime" => [.. Known(s => s.UpFor)],
             _ => servers,
         };
     }

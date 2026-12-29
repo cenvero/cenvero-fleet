@@ -535,7 +535,7 @@ public sealed partial class MainWindow : Window
     /// <summary>The group that is shown is gone, by somebody else or on the command line: then these are all servers.</summary>
     private void LeaveGroup()
     {
-        if (busyDialog || Page is null || !shown.StartsWith("group:", StringComparison.Ordinal) || Model.Groups.Contains(shown[6..])) return;
+        if (busyDialog || Page is null || !shown.StartsWith("group:", StringComparison.Ordinal) || Model.HasGroup(shown[6..])) return;
         Leaving();
         Show("servers", typeof(ServersPage), null, isNew: true);
         Arrive(isBack: false, isSame: true);
@@ -564,6 +564,20 @@ public sealed partial class MainWindow : Window
 
     /// <summary>Changes the labels of a server.</summary>
     public void EditTags(string server) { if (Model.Server(server) is { } known) _ = Present(new TagDialog(known)); }
+
+    /// <summary>All that can be set for one server, and from there the way to set its agent up again.</summary>
+    public async void Configure(string server)
+    {
+        while (true)
+        {
+            var dialog = new ConfigurationDialog(server);
+            await Present(dialog);
+            if (dialog.SetsUp is not { } place) return;
+            var again = new SetupDialog(place);
+            await Present(again);
+            if (!again.GoesBack) return;
+        }
+    }
 
     /// <summary>To one server, or a part of its page. Every server gets a page of its own.</summary>
     public void Open(string server, Part part = Part.Summary, string? folder = null)
@@ -672,7 +686,7 @@ public sealed partial class MainWindow : Window
         to.Push(new(shown, now.GetType(), about, Model.Marked));
         Model.Mark(stop.Picked);
         // A group that is gone has left its servers.
-        if (stop.Place.StartsWith("group:", StringComparison.Ordinal) && !Model.Groups.Contains(stop.Place[6..])) stop = stop with { Place = "servers", What = null };
+        if (stop.Place.StartsWith("group:", StringComparison.Ordinal) && !Model.HasGroup(stop.Place[6..])) stop = stop with { Place = "servers", What = null };
         Show(stop.Place, stop.Page, stop.What, isNew: false);
         Arrive(isBack);
     }
@@ -1101,6 +1115,7 @@ public sealed partial class MainWindow : Window
             Finding On(string glyph, string title, string about, Action action) => new(FindingKind.OnServer, glyph, title, about.Length > 0 ? $"on {name}, {about}" : $"on {name}", action, server: name);
             var health = server.Health == Health.Ok && Model.Insight(name) is not null ? Health.Attention : server.Health;
             yield return new(FindingKind.Server, "", name, string.Join(", ", new[] { server.Doing, server.Group }.Where(t => t.Length > 0)), () => Open(name), health: health);
+            if (Model.Has("connection")) yield return new(FindingKind.OnServer, ServerMenu.Gear, ServerMenu.Configuration, $"of {name}", () => Configure(name), server: name) { Also = "address port group key settings change" };
             if (health == Health.Offline) { yield return On("\uE72C", "Reconnect", "", () => Model.Reconnect(name)); continue; }
             if (Model.HasTerminal(name)) yield return On("\uE756", "Open a shell", "", () => OpenTerminal(name));
             if (Model.CanOpenShell(name)) yield return new(FindingKind.OnServer, TerminalWindow.Glyph, TerminalWindow.Called, $"on {name}, in a window of its own", () => OpenFloating(name), TerminalWindow.Keys, server: name) { Also = "shell second window detach open" };
@@ -1138,7 +1153,7 @@ public sealed partial class MainWindow : Window
         foreach (var script in Model.Features.Scripts) yield return new(FindingKind.Else, "\uE943", script.Heading, "script", () => Go("scripts")) { Also = script.Name };
         if (Model.Has("backups")) yield return new(FindingKind.Else, "\uE74E", "Back up Fleet now", "", () => Model.Attempt(async () => { if (Model.Client is { } client) await client.MakeBackup(); }, "Fleet is backed up")) { Also = "export save" };
         if (Model.Jobs.Offer("check-updates") is not null) yield return Else("\uE721", "Look for updates on all servers", "", () => { Go("updates"); LookForUpdates(); });
-        yield return Else("\uE710", "Add a server", "", AddServer, "Ctrl+N");
+        yield return new(FindingKind.Else, "\uE710", "New server", "", AddServer, "Ctrl+N") { Also = "add a server host enroll" };
         yield return Else("\uE713", "Settings", "", () => Go("settings"));
     }
 
@@ -1194,10 +1209,11 @@ public sealed partial class MainWindow : Window
         busyDialog = true;
         try
         {
-            var dialog = new AddServerDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme };
+            var dialog = new AddServerDialog(shown.StartsWith("group:", StringComparison.Ordinal) ? shown[6..] : null) { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme };
             await Show(dialog);
+            if (dialog.Apart is { } apart) Model.Notice = new(apart, IsProblem: true);
             if (dialog.Added is not { } name) return;
-            Model.Notice = new($"{name} is part of the fleet");
+            if (dialog.Apart is null) Model.Notice = new($"{name} is part of the fleet");
             busyDialog = false;
             Open(name);
             // What had the focus before the dialog is gone with its page, so Windows moves it to the lower edge.

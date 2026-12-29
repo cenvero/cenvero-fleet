@@ -37,7 +37,7 @@ internal static class Demo
         new("web-03", "Production", "Ubuntu 26.04", "Shop", Health.Ok, 0.41, 0.55, 0.43, "12 days", Wave(3, 0.40, 0.09), Os: "linux"),
         new("queue-01", "Production", "Debian 13", "6 workers", Health.Ok, 0.64, 0.61, 0.28, "31 days", Wave(5, 0.6, 0.1), Os: "linux"),
         new("cache-01", "Production", "Debian 13", "Redis", Health.Ok, 0.12, 0.35, 0.23, "47 days", Wave(6, 0.12, 0.04), Os: "linux"),
-        new("build-01", "Production", "Fedora 44", "Release 4.12", Health.Ok, 0.88, 0.44, 0.58, "9 days", Wave(7, 0.2, 0.06, 60, (50, 60, 0.88)), Os: "linux"),
+        new("build-01", GroupTag.Without, "Fedora 44", "Release 4.12", Health.Ok, 0.88, 0.44, 0.58, "9 days", Wave(7, 0.2, 0.06, 60, (50, 60, 0.88)), Os: "linux"),
         new("stage-01", "Staging", "Ubuntu 26.04", "", Health.Ok, 0.06, 0.21, 0.33, "18 days", [], Os: "linux"),
         new("stage-02", "Staging", "Ubuntu 26.04", "", Health.Ok, 0.07, 0.22, 0.35, "18 days", [], Os: "linux"),
         new("stage-win", "Staging", "Windows Server 2025", "IIS", Health.Ok, 0.18, 0.48, 0.37, "5 days", [], Os: "windows"),
@@ -45,7 +45,7 @@ internal static class Demo
         new("backup-02", "Storage", "Debian 13", "", Health.Ok, 0.08, 0.26, 0.64, "31 days", [], Os: "linux"),
     }.Select(s => s with { UpFor = s.Uptime.Split(' ') is [var days, _] ? double.Parse(days, System.Globalization.CultureInfo.InvariantCulture) * 86400 : null, Tags = Labels(s) })];
 
-    private static TagSet Labels(Server server) => server.Group switch { "Production" => new() { ["env"] = "prod" }, "Staging" => new() { ["env"] = "staging" }, var name => new() { ["group"] = name } };
+    private static TagSet Labels(Server server) => server.Group switch { GroupTag.Without => [], "Production" => new() { ["env"] = "prod" }, "Staging" => new() { ["env"] = "staging" }, var name => new() { ["group"] = name } };
 
     /// <summary>Somebody whose build server may be busy.</summary>
     public static readonly Limits Limits = Limits.Usual with { Cpu = new(90, 95) };
@@ -144,11 +144,11 @@ internal static class Demo
     private static readonly Dictionary<string, ServerFacts> facts = [];
 
     /// <summary>What was read about a server.</summary>
-    public static ServerFacts Facts(string server)
+    public static ServerFacts Facts(string server, Feature.ServerConnection? place)
     {
-        if (facts.TryGetValue(server, out var known)) return known;
-        var lost = Servers.FirstOrDefault(s => s.Name == server) is not { Health: not Health.Offline };
-        return facts[server] = new(Detail(server), Past.Rows.FirstOrDefault(r => r.Server == server), Past.From, Past.To, lost ? null : Services(server), lost ? "No answer" : null, Now);
+        if (facts.TryGetValue(server, out var known) && known.Detail?.Server.Address == (place?.Address ?? "")) return known;
+        var lost = Servers.FirstOrDefault(s => s.Name == server) is { Health: Health.Offline };
+        return facts[server] = new(Detail(server, place), Past.Rows.FirstOrDefault(r => r.Server == server), Past.From, Past.To, lost ? null : Services(server), lost ? "No answer" : null, Now);
     }
 
     /// <summary>Three hundred servers, some with very long names, to see that nothing breaks.</summary>
@@ -158,14 +158,26 @@ internal static class Demo
         return like with { Name = i == 3 ? "customer-portal-frontend-eu-central-1a-blue" : $"{like.Name[..like.Name.IndexOf('-')]}-{i + 1:000}", Group = new[] { "Production", "Staging", "Storage" }[i / 100], Tags = new[] { new TagSet { ["env"] = "prod" }, new TagSet { ["env"] = "staging" }, new TagSet { ["group"] = "Storage" } }[i / 100], Doing = i == 5 ? "Payment gateway with a very long description of its role" : like.Doing, Health = i == 0 ? Health.Attention : i is 77 or 140 ? Health.Offline : Health.Ok };
     })];
 
-    /// <summary>What the page of a server shows about it.</summary>
-    public static Api.ServerDetail Detail(string server)
+    /// <summary>Somebody has added it.</summary>
+    private static bool IsNew(string server) => !Servers.Any(s => s.Name == server);
+
+    /// <summary>Where each of them is, as the inventory has it, too.</summary>
+    public static string Address(string server) => server switch
     {
+        "db-01" => "10.0.4.11", "web-01" => "10.0.4.21", "web-02" => "10.0.4.22", "web-03" => "10.0.4.23", "queue-01" => "10.0.4.31", "cache-01" => "10.0.4.32", "build-01" => "10.0.4.41",
+        "stage-01" => "10.0.5.11", "stage-02" => "10.0.5.12", "stage-win" => "10.0.5.13", "backup-01" => "10.0.6.11", "backup-02" => "10.0.6.12", _ => $"{server}.example.com",
+    };
+
+    /// <summary>What the page of a server shows about it.</summary>
+    private static Api.ServerDetail Detail(string server, Feature.ServerConnection? place)
+    {
+        var address = place?.Address ?? "";
+        if (IsNew(server)) return new() { Server = new() { Name = server, Address = address, AgentVersion = "3.0.0" }, Record = new() { OpenPorts = [22, place is { Port: > 0 and var port } ? port : 2222], Firewall = new() { Enabled = true } }, Metrics = new() { DiskUsedBytes = 5L << 30, DiskTotalBytes = 40L << 30 } };
         var windows = server == "stage-win";
         static Api.Event Event(double hoursAgo, string kind, string title, string detail) => new() { At = Now.AddHours(-hoursAgo), Kind = kind, Title = title, Detail = detail };
         return new Api.ServerDetail
         {
-            Server = new() { Name = server, Address = windows ? "10.0.7.4" : "10.0.4.11", AgentVersion = "3.0.0", Tags = new() { ["env"] = windows ? "staging" : "prod", ["role"] = windows ? "web" : "db" } },
+            Server = new() { Name = server, Address = address, AgentVersion = "3.0.0", Tags = new() { ["env"] = windows ? "staging" : "prod", ["role"] = windows ? "web" : "db" } },
             Record = new() { OpenPorts = windows ? [80, 443, 3389] : [22, 2222, 5432], Firewall = new() { Enabled = true } },
             Metrics = windows ? new() { DiskUsedBytes = 47L << 30, DiskTotalBytes = 127L << 30 } : new() { DiskUsedBytes = 146L << 30, DiskTotalBytes = 160L << 30 },
             Events =
@@ -270,6 +282,7 @@ internal static class Demo
 
     public static IReadOnlyList<Api.Service> Services(string server) => server == "stage-win"
         ? [Service("W3SVC", "Two sites"), Service("MSSQLSERVER", "SQL Server 2025"), Service("TermService", "Lets you see the screen"), Service("Spooler", "Printing", "dead", tracked: false), Service("fleet-agent", "Talks to Fleet")]
+        : IsNew(server) ? [Service("ssh.service", "OpenSSH server"), Service("cron.service", "Runs commands at set times"), Service("fleet-agent.service", "Fleet agent", tracked: false)]
         :
         [
             Service("node-exporter.service", "Prometheus exporter for machine metrics", "failed"), Service("postgresql.service", "PostgreSQL 18"), Service("pgbouncer.service", "Connection pool"),

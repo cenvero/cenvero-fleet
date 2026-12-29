@@ -12,7 +12,7 @@ namespace Fleet.App.Views;
 public sealed partial class ServersPage : UserControl, IPlace
 {
     private readonly MainWindow main = MainWindow.Current;
-    private readonly ServerDetails picked = new();
+    private readonly ServerDetails picked = new(isBesideMain: true);
     private string? group, wanted;
     private bool changing;
     private readonly Button look;
@@ -24,6 +24,15 @@ public sealed partial class ServersPage : UserControl, IPlace
     {
         InitializeComponent();
         Acts.Children.Add(look = Bars.Menu("View", "What the list shows", Choices));
+        // What there is no room for goes into the menu, but never the way to a new server.
+        SizeChanged += (_, _) =>
+        {
+            var now = Room;
+            if (now == room) return;
+            room = now;
+            ShowActs();
+            ShowGroups();
+        };
         Table.Above = null;
         Table.Empty = "No server fits";
         Machines.Called = "Servers as machines";
@@ -33,6 +42,25 @@ public sealed partial class ServersPage : UserControl, IPlace
         Machines.Opened += name => main.Open(name);
         Machines.Menu = name => ServerMenu.For(main, [name]);
     }
+
+    /// <summary>What has room above the list: 2 is everything, with 1 the groups are a list that opens, and with 0 the search is short and a new group is in the menu.</summary>
+    private int Room => ActualWidth switch { <= 0 or >= 940 => 2, >= 640 => 1, _ => 0 };
+    private int room = -1;
+    private bool IsNarrow => Room == 0;
+
+    private void ShowActs()
+    {
+        GroupText.Text = IsMade ? "Change group" : "New group";
+        AutomationProperties.SetName(GroupButton, GroupText.Text);
+        (Words.Width, Words.PlaceholderText) = ActualWidth is > 0 and < 760 ? (130, "Find") : (220, "Find a server");
+        GroupButton.Visibility = CanGroup && !IsNarrow ? Visibility.Visible : Visibility.Collapsed;
+        var style = Paint.Style(main.PrimaryStyle);
+        if (!ReferenceEquals(ServerButton.Style, style)) ServerButton.Style = style;
+    }
+
+    /// <summary>Those without a group are none that could be changed.</summary>
+    private bool CanGroup => main.Model.Has("tags") && main.Model.Servers.Count > 0 && group != GroupTag.Without;
+    private void ServerClicked(object sender, RoutedEventArgs args) => main.AddServer();
 
     /// <summary>What the servers are made of, to look up and to take along, instead of how they are.</summary>
     private bool IsMachines => main.Preferences.Machines && main.Model.Has("inventory");
@@ -80,6 +108,7 @@ public sealed partial class ServersPage : UserControl, IPlace
     internal ServerTable Servers => Table;
     internal void Filter(string words, int which = 0) => (only, Words.Text) = (which, words);
     /// <summary>For the pictures: the menu of what the list shows.</summary>
+    internal IEnumerable<string> Looks => Choices().Items.OfType<MenuFlyoutItem>().Select(i => i.Text);
     internal void OpenLook() => Choices().ShowAt(look);
 
     /// <summary>The name of a group, "problems" for all that need somebody, or nothing for all.</summary>
@@ -118,7 +147,7 @@ public sealed partial class ServersPage : UserControl, IPlace
         if (args.PropertyName is nameof(AppModel.Marked) or nameof(AppModel.Servers) or nameof(AppModel.Insights) or nameof(AppModel.Past)) { picked.Show(); main.FitDetails(); }
     }
 
-    private void FeaturesChanged(object? sender, PropertyChangedEventArgs args) { if (args.PropertyName == "inventory" && IsMachines) Show(); }
+    private void FeaturesChanged(object? sender, PropertyChangedEventArgs args) { if (args.PropertyName == "guards") ShowActs(); if (args.PropertyName == "inventory" && IsMachines) Show(); }
     private void JobsChanged(object? sender, PropertyChangedEventArgs args) => Show();
 
     private void Show()
@@ -135,36 +164,37 @@ public sealed partial class ServersPage : UserControl, IPlace
         if (words.Length > 0) shown = [.. shown.Where(s => Array.TrueForAll(words, w => $"{s.Name} {s.Doing} {s.Platform} {s.Group}".Contains(w, StringComparison.CurrentCultureIgnoreCase)))];
         static Visibility See(bool yes) => yes ? Visibility.Visible : Visibility.Collapsed;
         (Machines.Visibility, Table.Visibility, Chip.Visibility) = (See(IsMachines), See(!IsMachines), See(only > 0));
-        GroupText.Text = IsMade ? "Change group" : "New group";
-        AutomationProperties.SetName(GroupButton, GroupText.Text);
-        GroupButton.Visibility = See(model.Has("tags"));
+        ShowActs();
         ChipText.Text = only == 1 ? "With problems" : "With updates";
         ShowGroups();
         Table.IsWhole = main.Preferences.WholeServers;
-        // Groups come first with many columns; the few are one list.
-        if (IsMachines) ShowMachines(shown); else Table.Show(shown, inGroups: group is null && Table.IsWhole);
+        // Groups come first with many columns; the few are one list, in which each server says its own.
+        var hasGroups = group is null && model.Grouped.Count > 0;
+        Table.NamesGroups = hasGroups;
+        if (IsMachines) ShowMachines(shown); else Table.Show(shown, inGroups: hasGroups && Table.IsWhole);
     }
 
     /// <summary>The groups as buttons, or as a list when there are many.</summary>
     private void ShowGroups()
     {
-        var groups = main.Model.Groups;
-        var now = $"{group}|{string.Join('|', groups)}";
+        var choices = GroupChoice.Of(main.Model.Servers);
+        var titles = string.Join('|', choices.Select(c => c.Title));
+        var now = $"{group}|{titles}|{Room == 2}";
         if (now == shownGroups) return;
         shownGroups = now;
-        if (groups.Count < 2) { Groups.Content = null; return; }
+        // Without a group all of them are all there is.
+        if (choices.Count < 2) { Groups.Content = null; return; }
         void Choose(string id)
         {
             // The buttons know already which one it is, and what was typed goes on.
-            shownGroups = $"{(id.Length > 0 ? id : null)}|{string.Join('|', groups)}";
+            shownGroups = $"{(id.Length > 0 ? id : null)}|{titles}|{Room == 2}";
             var (words, was) = (Words.Text, only);
             main.Go(id.Length > 0 ? "group:" + id : "servers");
             Filter(words, was);
             Show();
         }
-        var many = groups.Count > 4;
-        List<OfferChoice> all = [new() { Id = "", Title = many ? "All groups" : "All" }, .. groups.Select(g => new OfferChoice { Id = g, Title = g })];
-        Groups.Content = many ? Fields.List(all, group ?? "", Choose, "Group") : Fields.Switch(all, group ?? "", Choose, "Group");
+        List<OfferChoice> all = [.. choices.Select(c => new OfferChoice { Id = c.Id, Title = c.Title })];
+        Groups.Content = all.Count > 5 || titles.Length > 48 || Room < 2 ? Fields.List(all, group ?? "", Choose, "Group") : Fields.Switch(all, group ?? "", Choose, "Group");
     }
 
     private void ShowAll(object sender, RoutedEventArgs args) => Only(0);
@@ -172,7 +202,8 @@ public sealed partial class ServersPage : UserControl, IPlace
 
     /// <summary>A group that has a tag behind it can be changed; everywhere else a new one can be made.</summary>
     private bool IsMade => group is not null && main.Model.Grouped.Any(g => g.Name == group);
-    private void GroupClicked(object sender, RoutedEventArgs args) { if (IsMade) main.EditGroup(group!); else main.NewGroup(main.Model.Marked); }
+    private void GroupClicked(object sender, RoutedEventArgs args) => MakeGroup();
+    private void MakeGroup() { if (IsMade) main.EditGroup(group!); else main.NewGroup(main.Model.Marked); }
 
     /// <summary>All that the list can show besides. It is seldom changed, so it is one button.</summary>
     private MenuFlyout Choices()
@@ -191,6 +222,7 @@ public sealed partial class ServersPage : UserControl, IPlace
             item.Click += (_, _) => act();
             menu.Items.Add(item);
         }
+        if (IsNarrow && CanGroup) { Do(IsMade ? "Change group…" : "New group…", MakeGroup); Line(); }
         foreach (var (at, words) in new[] { "All servers", "Only with problems", "Only with updates" }.Index()) Pick("only", words, only == at, () => Only(at));
         if (main.Model.Has("inventory"))
         {

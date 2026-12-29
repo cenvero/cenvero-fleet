@@ -262,8 +262,13 @@ public sealed partial class OverviewDetails : DetailsPane
 /// <summary>Beside a list of servers: the one that was picked, or what can be done with several.</summary>
 public sealed partial class ServerDetails : DetailsPane
 {
-    public ServerDetails()
+    private readonly bool isBesideMain;
+    /// <summary>Only one button in view stands out, and beside the servers it is that for a new one.</summary>
+    private string Strong => isBesideMain ? "SoftButton" : Main.PrimaryStyle;
+
+    public ServerDetails(bool isBesideMain = false)
     {
+        this.isBesideMain = isBesideMain;
         Loaded += (_, _) => { Main.Model.Facts.Read += Read; Main.Model.Jobs.PropertyChanged += Changed; };
         Unloaded += (_, _) => { Main.Model.Facts.Read -= Read; Main.Model.Jobs.PropertyChanged -= Changed; };
     }
@@ -290,7 +295,7 @@ public sealed partial class ServerDetails : DetailsPane
         var row = UpdateRow.Of(server, model.Jobs.Runs);
         var lost = server.Health == Health.Offline;
         var problem = model.Trouble(server);
-        var what = $"{name} {problem} {server.Health} {server.Cpu.Percent()} {server.Memory.Percent()} {server.Disk.Percent()} {server.Doing} {insight?.Id} {insight?.Title} {row.Count} {row.Newest?.StateName} {model.Jobs.Offers.Count} {day?.Load.Count} {model.Limits}";
+        var what = $"{name} {problem} {server.Health} {server.Cpu.Percent()} {server.Memory.Percent()} {server.Disk.Percent()} {server.Doing} {insight?.Id} {insight?.Title} {row.Count} {row.Newest?.StateName} {model.Jobs.Offers.Count} {day?.Load.Count} {model.Limits} {server.Group} {model.Has("connection")}";
         Fill(name, what, () =>
         [
             Head(server, lost),
@@ -326,10 +331,15 @@ public sealed partial class ServerDetails : DetailsPane
         if (!lost && model.HasTerminal(name)) Add("Shell", "\uE756", () => Main.OpenTerminal(name));
         if (!lost) Add("Files", "\uE8B7", () => Main.Open(name, Part.Files));
         // One of them stands out.
-        ((Button)acts.Children[0]).Style = Paint.Style(Main.PrimaryStyle);
+        ((Button)acts.Children[0]).Style = Paint.Style(Strong);
         var all = new StackPanel { Children = { top, new TextBlock { Text = $"{server.Doing}{(server.Doing.Length > 0 ? ", " : "")}{server.Group}", Style = Paint.Style("Quiet") } } };
         if (problem is not null) all.Children.Add(new TextBlock { Text = problem, Style = Paint.Style("Reading"), Foreground = Paint.Brush(lost ? "InkRed" : "InkAmber"), Margin = new Thickness(0, 6, 0, 0) });
         all.Children.Add(acts);
+        if (!model.Has("connection")) return all;
+        var set = Pane.Act(ServerMenu.Configuration, ServerMenu.Gear, () => Main.Configure(name));
+        ToolTipService.SetToolTip(set, ServerMenu.ConfigurationAbout);
+        (set.HorizontalAlignment, set.Margin, acts.Margin) = (HorizontalAlignment.Stretch, new Thickness(0, 0, 0, 16), new Thickness(0, 12, 0, 6));
+        all.Children.Add(set);
         return all;
     }
 
@@ -368,7 +378,7 @@ public sealed partial class ServerDetails : DetailsPane
         {
             var acts = new FlowPanel { Gap = 6, Margin = new Thickness(0, 12, 0, 16) };
             // With two of them this is what one most likely wants.
-            if (names is [var first, var second]) acts.Children.Add(Pane.Act("Show both side by side", "\uF57C", () => Main.OpenBoth(first, second), Main.PrimaryStyle));
+            if (names is [var first, var second]) acts.Children.Add(Pane.Act("Show both side by side", "\uF57C", () => Main.OpenBoth(first, second), Strong));
             if (jobs.Can("install-updates", names)) acts.Children.Add(Pane.Act("Install updates", null, () => jobs.Ask("install-updates", names)));
             if (jobs.Can("service", names)) acts.Children.Add(Pane.Act("Restart a service", null, () => jobs.Ask("service", names, ("action", "restart"))));
             if (jobs.Offer("compare") is not null) acts.Children.Add(Pane.Act("Compare", null, () => Main.Go("compare")));

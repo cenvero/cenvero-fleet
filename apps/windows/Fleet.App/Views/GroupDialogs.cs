@@ -47,8 +47,7 @@ internal sealed partial class GroupDialog : FormDialog
     /// <summary>Under its old name the group keeps the tag it goes by.</summary>
     private GroupTag Wanted => Typed == was && tag is not null ? tag : new(Typed);
 
-    private string? Wrong => Typed.Any(c => c is ',' or '\n' or '\r') ? "A name cannot have a comma"
-        : Typed.Length > 0 && Wanted.Name != was && Main.Model.Groups.Contains(Wanted.Name) ? "There is a group with this name already" : null;
+    private string? Wrong => Typed == was ? null : GroupTag.Problem(called.Text, Main.Model.Groups.Where(g => g != was));
 
     protected override bool Ready => Typed.Length > 0 && chosen.Count > 0 && Wrong is null;
 
@@ -66,6 +65,7 @@ internal sealed partial class GroupDialog : FormDialog
         Check();
     }
 
+    protected override bool WorksAlone => true;
     protected override async Task Do(FleetClient client, bool yes)
     {
         await Main.Model.Retag(Wanted.Changes(Main.Model.Servers, was, chosen));
@@ -112,6 +112,7 @@ internal sealed partial class TagDialog : FormDialog
 
     private void Changed() { problem.Text = Tagging.Problem(Typed) ?? ""; Check(); }
 
+    protected override bool WorksAlone => true;
     protected override Task Do(FleetClient client, bool yes) => Main.Model.Retag(Tagging.Change(server.Tags, Typed) is { Count: > 0 } change ? new Dictionary<string, TagSet> { [server.Name] = change } : []);
 }
 
@@ -130,7 +131,8 @@ internal static class GroupMenu
             item.Click += (_, _) => action();
             menu.Items.Add(item);
         }
-        Add("Change the group…", "\uE70F", () => main.EditGroup(name));
+        if (name == GroupTag.Without) Add("New group…", "\uE710", () => main.NewGroup());
+        else Add("Change the group…", "\uE70F", () => main.EditGroup(name));
         menu.Items.Add(new MenuFlyoutSeparator());
         Add("Run a command…", "\uE943", () => { main.Model.Runner.Aim(servers); main.Go("run"); });
         Add("Look for updates", "\uE721", () => jobs.Ask("check-updates", servers), jobs.Can("check-updates", servers));

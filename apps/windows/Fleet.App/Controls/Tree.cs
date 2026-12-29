@@ -136,7 +136,7 @@ public sealed partial class FleetTree : UserControl, IDrawn, IOneStop
     {
         if (ActualWidth < 1) return;
         var model = main.Model;
-        List<(string Name, IReadOnlyList<string> Servers)> groups = [.. model.Servers.GroupBy(s => s.Group).Select(g => (g.Key, (IReadOnlyList<string>)[.. g.Select(s => s.Name)]))];
+        List<(string Name, IReadOnlyList<string> Servers)> groups = [.. model.Groups.Select(g => (g, (IReadOnlyList<string>)[.. model.In(g).Select(s => s.Name)]))];
         var width = Math.Floor(ActualWidth);
         var now = $"{width} {string.Join('|', groups.Select(g => $"{g.Name}:{string.Join(',', g.Servers)}"))}";
         if (now != built)
@@ -172,8 +172,8 @@ public sealed partial class FleetTree : UserControl, IDrawn, IOneStop
             var name = group.Name;
             var line = Line(group.Line, known.Count > 0 && !known.Contains("group:" + name), out var length);
             var ring = tree.IsFolded ? new Ring() : null;
-            var button = tree.IsFolded ? Circle(ring!, $"{name}  {main.Model.In(name).Count}", group.X, TreeShape.RowFolded, tree.Step) : Pill(name, main.Model.In(name).Count, group.X, group.Width);
-            button.Click += (_, _) => main.Go("group:" + name);
+            var button = tree.IsFolded ? Circle(ring!, $"{Called(name)}  {main.Model.In(name).Count}", group.X, TreeShape.RowFolded, tree.Step) : Pill(Called(name), main.Model.In(name).Count, group.X, group.Width);
+            button.Click += (_, _) => main.Go(main.Model.HasGroup(name) ? "group:" + name : "servers");
             var pace = Run / (2.6 + group.Servers.Count * 0.12);
             all.Add(new(name, button, ring, line, length) { X = group.X, Level = 1, Signal = TreeParts.Signal(running, group.Line, g * 0.23, pace), Pace = pace });
             foreach (var (i, leaf) in group.Servers.Index())
@@ -298,13 +298,16 @@ public sealed partial class FleetTree : UserControl, IDrawn, IOneStop
         if (knob.Signal is { } own) own.IsVisible = !lost;
     }
 
+    /// <summary>While nobody has made a group they are simply the servers.</summary>
+    private string Called(string group) => main.Model.HasGroup(group) ? group : "Servers";
+
     private void Group(Knob knob)
     {
         var servers = main.Model.In(knob.Name);
         int lost = servers.Count(s => s.Health == Health.Offline), warned = servers.Count(s => s.Health == Health.Attention || s.Health != Health.Offline && main.Model.Insight(s.Name) is not null);
         List<double> loads = [.. servers.Select(s => s.Cpu).OfType<double>()];
         var count = servers.Count == 1 ? "1 server" : $"{servers.Count} servers";
-        var about = $"{knob.Name}, {count}{(lost > 0 ? $", {lost} unreachable" : "")}{(warned > 0 ? $", {warned} {(warned == 1 ? "needs" : "need")} a look" : "")}";
+        var about = $"{Called(knob.Name)}, {count}{(lost > 0 ? $", {lost} unreachable" : "")}{(warned > 0 ? $", {warned} {(warned == 1 ? "needs" : "need")} a look" : "")}";
         ToolTipService.SetToolTip(knob.Button, about);
         AutomationProperties.SetName(knob.Button, $"Open the group {about}");
         var worst = lost > 0 ? Health.Offline : warned > 0 ? Health.Attention : Health.Ok;

@@ -8,6 +8,8 @@ namespace Fleet.App.Views;
 /// <summary>What can be done with servers: the same everywhere.</summary>
 internal static class ServerMenu
 {
+    internal const string Configuration = "Configuration", Gear = "\uE713", ConfigurationAbout = "Address, port, group, and how Fleet signs in";
+
     public static MenuFlyout For(MainWindow main, IReadOnlyList<string> names, bool isOpen = false)
     {
         var menu = new MenuFlyout();
@@ -60,6 +62,7 @@ internal static class ServerMenu
         Put("New group…", false, () => main.NewGroup(names));
         if (servers.Exists(s => GroupTag.Of(s.Tags) is not null)) Put("No group", false, () => model.Move(names, null));
         if (model.Has("tags")) menu.Items.Add(group);
+        Add($"{Configuration}…", Gear, () => main.Configure(one!), one is not null && model.Has("connection"));
         Add("Tags…", "\uE8EC", () => main.EditTags(one!), one is not null && model.Has("tags"));
         Line();
         Add(names.All(model.Marked.Contains) ? "Remove the mark" : "Mark", "\uE73A", () => model.Mark(names.All(model.Marked.Contains) ? model.Marked.Except(names) : model.Marked.Union(names)), !isOpen);

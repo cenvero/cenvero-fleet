@@ -82,7 +82,9 @@ public partial class Cells : Panel
         }
     }
 
-    /// <summary>Over how many columns the second one goes. A server that does not answer has no readings, and the words take their room.</summary>
+    /// <summary>The column that goes over those after it.</summary>
+    public int First { get; set; } = 1;
+    /// <summary>Over how many columns it goes, the second one as a rule. A server that does not answer has no readings, and the words take their room.</summary>
     public int Reach { get; set { if (field == value) return; field = value; InvalidateMeasure(); } } = 1;
 
     /// <summary>Where each cell is and how wide it is; no width for those that are not shown.</summary>
@@ -97,12 +99,12 @@ public partial class Cells : Panel
             spots[i] = (x, place[i]);
             if (place[i] > 0) x += place[i] + between;
         }
-        if (Reach <= 1 || place.Length <= Reach) return spots;
-        var covered = Enumerable.Range(1, Reach).Where(i => spots[i].Width > 0).ToList();
+        if (Reach <= 1 || place.Length < First + Reach) return spots;
+        var covered = Enumerable.Range(First, Reach).Where(i => spots[i].Width > 0).ToList();
         if (covered.Count == 0) return spots;
         var (from, last) = (spots[covered[0]].X, spots[covered[^1]]);
         foreach (var i in covered) spots[i].Width = 0;
-        spots[1] = (from, last.X + last.Width - from);
+        spots[First] = (from, last.X + last.Width - from);
         return spots;
     }
 

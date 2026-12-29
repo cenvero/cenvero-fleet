@@ -13,7 +13,7 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
         <Border Padding="24,8,24,8">
-            <c:EndsPanel VerticalAlignment="Center">
+            <c:EndsPanel x:Name="Head" VerticalAlignment="Center">
                 <c:FlowPanel Gap="10" VerticalAlignment="Center">
                     <AutoSuggestBox x:Name="Words" Width="220" PlaceholderText="Find a server" QueryIcon="Find" PreviewKeyDown="WordsKey" TextChanged="Typed" AutomationProperties.Name="Find a server" ToolTipService.ToolTip="By name, by what it does or by its system (Ctrl+F)" />
                     <ContentControl x:Name="Groups" IsTabStop="False" />
@@ -25,6 +25,7 @@
                     </Button>
                 </c:FlowPanel>
                 <StackPanel x:Name="Acts" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="ServerButton" Click="ServerClicked" Style="{StaticResource AccentButton}" Content="New server" ToolTipService.ToolTip="Fleet needs its address and a way to sign in once (Ctrl+N)" />
                     <Button x:Name="GroupButton" Click="GroupClicked" Style="{StaticResource SoftButton}">
                         <TextBlock x:Name="GroupText" />
                     </Button>

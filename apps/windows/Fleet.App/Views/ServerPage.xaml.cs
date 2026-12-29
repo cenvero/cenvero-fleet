@@ -40,9 +40,13 @@ public sealed partial class ServerPage : UserControl, IPlace
         ToolTipService.SetToolTip(Parts.Items[(int)Part.Network], Glossary.OpenPorts);
     }
 
-    private Button? floats;
-    /// <summary>By its name while there is room beside the name of the server.</summary>
-    private void Shorten() { if (floats?.Content is StackPanel words && ActualWidth > 0) words.Children[1].Visibility = ActualWidth >= 600 ? Visibility.Visible : Visibility.Collapsed; }
+    /// <summary>Tools whose words go when there is little room beside the name of the server, and below which width.</summary>
+    private readonly List<(Button Tool, double Room)> shorter = [];
+    private void Shorten()
+    {
+        if (ActualWidth <= 0) return;
+        foreach (var (tool, room) in shorter) if (tool.Content is StackPanel words) words.Children[1].Visibility = ActualWidth >= room ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     /// <summary>For the test and the pictures.</summary>
     internal string Server => place.Name;
@@ -152,23 +156,29 @@ public sealed partial class ServerPage : UserControl, IPlace
     {
         var name = place.Name;
         var lost = server?.Health == Health.Offline;
-        var now = $"{server is null} {lost} {main.Model.HasTerminal(name)} {main.Model.CanOpenShell(name)}";
+        var now = $"{server is null} {lost} {main.Model.HasTerminal(name)} {main.Model.CanOpenShell(name)} {main.Model.Has("connection")}";
         if (now == offered) return;
         offered = now;
         tools.Children.Clear();
+        shorter.Clear();
         if (server is null) return;
+        void Add(string title, string glyph, Action act, double room, string about)
+        {
+            var tool = Pane.Act(title, glyph, act);
+            ToolTipService.SetToolTip(tool, about);
+            shorter.Add((tool, room));
+            tools.Children.Add(tool);
+        }
         if (lost) tools.Children.Add(Pane.Act("Reconnect", "\uE72C", () => main.Model.Reconnect(name)));
         else
         {
-            if (main.Model.HasTerminal(name)) tools.Children.Add(Pane.Act("Shell", "\uE756", () => main.OpenTerminal(name)));
-            tools.Children.Add(Pane.Act("Files", "\uE8B7", () => Choose(Part.Files)));
-            if (main.Model.CanOpenShell(name))
-            {
-                tools.Children.Add(floats = Pane.Act(TerminalWindow.Called, TerminalWindow.Glyph, () => main.OpenFloating(name)));
-                ToolTipService.SetToolTip(floats, $"{TerminalWindow.Called}. {TerminalWindow.About} ({TerminalWindow.Keys})");
-                Shorten();
-            }
+            if (main.Model.HasTerminal(name)) Add("Shell", "\uE756", () => main.OpenTerminal(name), 600, "Open a terminal");
+            Add("Files", "\uE8B7", () => Choose(Part.Files), 600, "Its files");
+            if (main.Model.CanOpenShell(name)) Add(TerminalWindow.Called, TerminalWindow.Glyph, () => main.OpenFloating(name), 800, $"{TerminalWindow.Called}. {TerminalWindow.About} ({TerminalWindow.Keys})");
         }
+        // This one keeps its word in every window: somebody whose server has moved looks for it.
+        if (main.Model.Has("connection")) Add(ServerMenu.Configuration, ServerMenu.Gear, () => main.Configure(name), 0, ServerMenu.ConfigurationAbout);
+        Shorten();
         var more = new Button { Style = Controls.Paint.Style("QuietButton"), Padding = default, Width = 28, Height = 28, HorizontalContentAlignment = HorizontalAlignment.Center, Content = new FontIcon { Glyph = "\uE712", FontSize = 14 } };
         AutomationProperties.SetName(more, $"More for {name}");
         more.Click += (_, _) => ServerMenu.For(main, [name], isOpen: true).ShowAt(more);

@@ -19,15 +19,18 @@ internal sealed partial class EnrollForm : UserControl
 
     private readonly MainWindow main = MainWindow.Current;
     private readonly Action changed;
+    private readonly Func<string, TagSet> tags;
+    private readonly Action<FleetError> apart;
     private readonly ContentControl holder = new() { IsTabStop = false, HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly Sending status = new(asksHere: true);
     private readonly TextBox name, address;
     private Feature.Enrollment? given;
     private bool asks, hasArrived;
 
-    public EnrollForm(Action changed)
+    /// <summary>Tags are those of the group that is chosen beside it, and apart is told when they cannot be set.</summary>
+    public EnrollForm(Action changed, Func<string, TagSet> tags, Action<FleetError> apart)
     {
-        this.changed = changed;
+        (this.changed, this.tags, this.apart) = (changed, tags, apart);
         IsTabStop = false;
         name = Fields.Text("", _ => Typed(), "Name", "shop-pc");
         address = Fields.Text(Known?.Addresses is [var first, ..] ? first : "", _ => Typed(), "Where it finds this PC", "fleet.example.com", isCode: true);
@@ -41,6 +44,7 @@ internal sealed partial class EnrollForm : UserControl
 
     private Feature.Enrolling? Known => main.Model.Features.Enrolling;
     internal Feature.Enrollment? Given => given;
+    public bool IsBusy => status.IsBusy;
     public bool HasCode => given is not null;
     public bool HasArrived => hasArrived;
     public string Server => given?.Server ?? name.Text.Trim();
@@ -83,14 +87,17 @@ internal sealed partial class EnrollForm : UserControl
         if (!CanGoOn) return;
         string called = name.Text.Trim(), place = address.Text.Trim();
         Feature.Enrollment? made = null;
-        var sending = status.Send(holder, async (client, yes) =>
+        var sending = status.Send(holder, async (_, yes) =>
         {
-            made = await client.Enroll(called, place, yes);
+            made = await main.Model.Registry!.EnrollInto(called, place, yes, tags(called), apart);
             await main.Model.Features.Refresh(["enroll"]);
-        });
+        }, worksAlone: true);
         changed();
         if (await sending && made is not null) Present(made); else changed();
     }
+
+    /// <summary>For the test: as somebody fills it in.</summary>
+    internal void Fill(string called, string place) => (name.Text, address.Text) = (called, place);
 
     /// <summary>The line and the code, once and never again.</summary>
     internal void Present(Feature.Enrollment enrollment)

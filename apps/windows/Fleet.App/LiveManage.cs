@@ -25,6 +25,7 @@ internal static partial class LiveTest
         await UseScripts(window, client, name);
         await UseTemplates(window, client, name);
         await UsePrograms(window, client);
+        await UseConfiguration(window, client, name);
         await UseFirewalled(window, client);
         window.Go("home");
     }
@@ -40,6 +41,30 @@ internal static partial class LiveTest
     private static void Tick(MainWindow window, string name)
     {
         if (Find<CheckBox>(window, name) is { } box) ((IToggleProvider)new CheckBoxAutomationPeer(box).GetPattern(PatternInterface.Toggle)).Toggle(); else Check($"there is a box “{name}”", false);
+    }
+
+    /// <summary>What can be set about one server. Afterwards it is as it was.</summary>
+    private static async Task UseConfiguration(MainWindow window, FleetClient client, string name)
+    {
+        Check("the daemon offers connection", window.Model.Has("connection"));
+        if (!window.Model.Has("connection")) return;
+        var before = await client.ConnectionOf(name);
+        Check("one sees how a server is reached", before is { Address.Length: > 0, Identity.Length: > 0, Problem: null }, $"{before}");
+        var now = before with { Transfer = new("/tmp", 3) };
+        var saved = await client.Save(before.To(now)!);
+        Check("only what was changed is saved", saved == now, $"{saved}");
+        Check("and it can be changed back", await client.Save(saved.To(before)!) == before, $"{await client.ConnectionOf(name)}");
+        Check("where nobody answers it asks first", await Refused(() => client.Save(before.To(before with { Port = 9 })!)) == "confirm-required");
+        // The other servers are at the same address, each with an agent of its own.
+        foreach (var other in window.Model.Servers.Where(s => s.Name != name).ToList())
+        {
+            var place = await client.ConnectionOf(other.Name);
+            if (place.CallsHome || place.Identity == before.Identity || (place.Address, place.Port) == (before.Address, before.Port)) continue;
+            var wrong = before.To(before with { Address = place.Address, Port = place.Port }, confirmed: true)!;
+            Check("another server is never taken for it", await Refused(() => client.Save(wrong)) == "another-server");
+            break;
+        }
+        Check("the server is where it was", await client.ConnectionOf(name) == before, $"{await client.ConnectionOf(name)}");
     }
 
     private static async Task UseSettings(MainWindow window, FleetClient client)
@@ -300,11 +325,13 @@ internal static partial class LiveTest
         Type(window, "Name", name);
         Type(window, "Where it finds this PC", "127.0.0.1");
         await Task.Delay(300);
+        dialog.Group.Pretend(GroupChoice.New, "Far group");
         await Look(window, "27-firewall");
         await Press(window, "Make the code");
         var form = dialog.Pretend(withCode: false);
         await Until("a server behind a firewall gets its code", () => form.Given is { Code.Length: > 0 }, () => string.Join(" | ", Texts(dialog)));
         if (form.Given is not { } given) return;
+        await Until("it is in its group from then on", () => model.Server(name)?.Group == "Far group", () => $"{model.Server(name)} {dialog.Apart}");
         Check("the code is in nothing else", !given.Paste.Contains(given.Code, StringComparison.Ordinal) && !given.ByHand.Contains(given.Code, StringComparison.Ordinal), given.ByHand);
         await Look(window, "27b-code");
         if (Environment.GetEnvironmentVariable("FLEET_LIVE_LINUX") is not { Length: > 0 })

@@ -24,6 +24,18 @@ internal static class Fields
         if (isCode) (box.FontFamily, box.FontSize) = ((Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["Mono"], 12.5);
         // The font of code sits higher in its line.
         if (isCode && !isLong) box.Padding = new Thickness(9, 6, 9, 3);
+        // A hint in words is not to be taken for something that was typed.
+        if (isCode && !isLong && hint.Contains(' '))
+        {
+            var (code, usual, inside) = (box.FontFamily, Microsoft.UI.Xaml.Media.FontFamily.XamlAutoFontFamily, box.Padding);
+            void Dress()
+            {
+                if (box.Text.Length > 0) (box.FontFamily, box.FontSize, box.Padding) = (code, 12.5, inside);
+                else { box.FontFamily = usual; box.ClearValue(Control.FontSizeProperty); box.ClearValue(Control.PaddingProperty); }
+            }
+            Dress();
+            box.TextChanged += (_, _) => Dress();
+        }
         AutomationProperties.SetName(box, name);
         box.TextChanged += (_, _) => set(box.Text.ReplaceLineEndings("\n"));
         return box;

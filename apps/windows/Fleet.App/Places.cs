@@ -18,7 +18,7 @@ internal sealed record Room(string Id, string Title, string Glyph, string Inside
 internal static class Places
 {
     public static readonly Room Home = new("home", "Home", "\uE80F", "How everything is", "", 1, [], "overview start");
-    public static readonly Room Servers = new("servers", "Servers", "\uE977", "All servers, and your groups", "", 2, []);
+    public static readonly Room Servers = new("servers", "Servers", "\uE977", "All servers, and your groups", "", 2, [], "all hosts");
     public static readonly Room Activity = new("activity", "Activity", "\uE9D9", "What happened, and when", "", 7, [], "history events");
 
     public static readonly IReadOnlyList<Room> Rooms =

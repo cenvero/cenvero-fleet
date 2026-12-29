@@ -41,7 +41,7 @@ public sealed class GroupTests
         Server[] all = [Server("a", ("env", "prod"), ("group", "Shop")), Server("b", ("group", "Shop")), Server("c", ("group", "Shop"))];
         var changes = new GroupTag("Shop").Changes(all, "Shop", ["c"]);
         Assert.Equal("a(group=) b(group=)", Told(changes));
-        Assert.Equal("a:Production b:Servers c:Shop", After(all, changes));
+        Assert.Equal("a:Production b:No group c:Shop", After(all, changes));
     }
 
     [Fact]
@@ -65,7 +65,7 @@ public sealed class GroupTests
     public void AGroupWithTwoTagsIsLeftWithBoth()
     {
         Server[] all = [Server("a", ("env", "prod"), ("environment", "production"))];
-        Assert.Equal("a:Servers", After(all, new GroupTag("env", "prod").Changes(all, "Production", [])));
+        Assert.Equal("a:No group", After(all, new GroupTag("env", "prod").Changes(all, "Production", [])));
     }
 
     [Fact]
@@ -76,6 +76,45 @@ public sealed class GroupTests
         Assert.Equal(["Shop b d", "Production c"], groups.Select(g => $"{g.Name} {string.Join(' ', g.Servers.Select(s => s.Name))}"));
         Assert.Equal(("Production", "role=db"), (ServerGroup.Named(groups, "env=prod"), ServerGroup.Named(groups, "role=db")));
     }
+
+    /// <summary>All stands first, so that no server is ever hidden, and those without a group last, but only when there are any.</summary>
+    [Fact]
+    public void GroupsAreChosenInOneOrder()
+    {
+        Server[] all = [Server("a"), Server("b", ("group", "Shop")), Server("c", ("env", "prod")), Server("d", ("group", "Shop")), Server("e", ("role", "web"))];
+        static string Said(IEnumerable<GroupChoice> choices) => string.Join(", ", choices.Select(c => $"{c.Title} {c.Count}"));
+        Assert.Equal("All 5, Shop 2, Production 1, No group 2", Said(GroupChoice.Of(all)));
+        Assert.Equal("All 3, Shop 2, Production 1", Said(GroupChoice.Of(all[1..4])));
+        // Without any group these are all of them.
+        Assert.Equal("All 2", Said(GroupChoice.Of([all[0], all[4]])));
+        Assert.Equal("All 0", Said(GroupChoice.Of([])));
+        // A server is put into none, into one there is, or into a new one.
+        Assert.Equal(["No group", "Shop", "Production", "New group…"], GroupChoice.For(all).Select(c => c.Title));
+        Assert.Equal(["", "Shop", "Production", GroupChoice.New], GroupChoice.For(all).Select(c => c.Id));
+    }
+
+    [Fact]
+    public void AServerIsPutIntoAGroup()
+    {
+        Server[] all = [Server("a", ("env", "prod")), Server("b", ("group", "Shop"), ("role", "web"))];
+        static string Said(TagSet tags) => string.Join(',', tags.OrderBy(t => t.Key).Select(t => $"{t.Key}={t.Value}"));
+        // A group that is there keeps the tag it goes by, however its name is typed.
+        Assert.Equal("env=prod", Said(Tagging.Blank("new").Into("Production", all)));
+        Assert.Equal("env=prod", Said(Tagging.Blank("new").Into(" production ", all)));
+        Assert.Equal("group=Mail", Said(Tagging.Blank("new").Into("Mail", all)));
+        Assert.Equal("env=prod,group=", Said(all[1].Into("Production", all)));
+        Assert.Equal("group=", Said(all[1].Into(null, all)));
+        Assert.Empty(all[1].Into("Shop", all));
+        Assert.Empty(Tagging.Blank("new").Into(null, all));
+    }
+
+    [Theory]
+    [InlineData("Shop", true)]
+    [InlineData("Shop, mail", false)]
+    [InlineData("no group", false)]
+    [InlineData(" All ", false)]
+    [InlineData("prod", false)]
+    public void ANameOfAGroupSaysOneThing(string name, bool fits) => Assert.Equal(fits, GroupTag.Problem(name, ["Production"]) is null);
 
     [Fact]
     public void TagsAreTyped()

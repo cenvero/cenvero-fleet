@@ -58,6 +58,8 @@ internal sealed partial class Sending : StackPanel
     {
         (words.Text, words.Ink) = (text, ink);
         Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        // It may stand below everything in a dialog that has to be scrolled.
+        if (asksHere && text.Length > 0) DispatcherQueue.TryEnqueue(() => { UpdateLayout(); StartBringIntoView(); });
     }
 
     /// <summary>Something else was filled in: the yes was not about that.</summary>
@@ -68,8 +70,8 @@ internal sealed partial class Sending : StackPanel
         Say("");
     }
 
-    /// <summary>Does it, with a question when the rules want one. True when it was done.</summary>
-    public async Task<bool> Send(Control form, Func<FleetClient, bool, Task> work, string about = "")
+    /// <summary>Does it, with a question when the rules want one. True when it was done. What works alone needs no client: the made-up fleet can do it, too.</summary>
+    public async Task<bool> Send(Control form, Func<FleetClient, bool, Task> work, string about = "", bool worksAlone = false)
     {
         if (IsBusy) return false;
         (IsBusy, form.IsEnabled) = (true, false);
@@ -78,8 +80,8 @@ internal sealed partial class Sending : StackPanel
         {
             if (asksHere)
             {
-                if (main.Model.Client is not { } client) throw new FleetError(0, "offline", "Connect to Fleet to do this");
-                await work(client, agreed);
+                if (main.Model.Client is not { } client && !(worksAlone && main.Model.IsDemo)) throw new FleetError(0, "offline", "Connect to Fleet to do this");
+                await work(main.Model.Client!, agreed);
             }
             else await main.Carry(work, about);
             Say("");
@@ -107,6 +109,8 @@ internal abstract partial class FormDialog : ContentDialog
 {
     protected MainWindow Main { get; } = MainWindow.Current;
     protected StackPanel Form { get; } = new();
+    /// <summary>What stands below the form and does not scroll with it.</summary>
+    protected StackPanel Foot { get; } = new();
     protected Sending Status { get; } = new(asksHere: true);
     private readonly ContentControl holder = new() { IsTabStop = false, HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly string yes;
@@ -118,19 +122,31 @@ internal abstract partial class FormDialog : ContentDialog
         (Title, PrimaryButtonText, CloseButtonText, DefaultButton) = (title, yes, "Cancel", ContentDialogButton.Primary);
         if (about.Length > 0) Form.Children.Add(new TextBlock { Text = about, Style = Paint.Style("Reading") });
         holder.Content = Form;
-        Content = new ScrollViewer { Style = Paint.Style("PageScroller"), Content = new StackPanel { Width = width, Children = { holder, Status } } };
+        // What it says stays in sight, however long the form is.
+        Foot.Children.Add(Status);
+        Grid.SetRow(Foot, 1);
+        Content = new Grid { Width = width, RowDefinitions = { new(), new() { Height = GridLength.Auto } }, Children = { new ScrollViewer { Style = Paint.Style("PageScroller"), Content = holder }, Foot } };
         Status.Asks += asks => PrimaryButtonText = asks ? $"{yes} all the same" : yes;
         PrimaryButtonClick += async (_, args) =>
         {
             args.Cancel = true; // it closes when it was done
-            if (!Ready) return;
-            if (await Status.Send(holder, Do) && Done()) Hide();
+            await Press();
         };
+    }
+
+    /// <summary>What the main button does.</summary>
+    internal async Task Press()
+    {
+        if (!Ready) return;
+        if (!await Status.Send(holder, Do, worksAlone: WorksAlone)) IsPrimaryButtonEnabled = Ready;
+        else if (Done()) Hide();
     }
 
     /// <summary>Whether all is filled in that it needs.</summary>
     protected abstract bool Ready { get; }
     protected abstract Task Do(FleetClient client, bool yes);
+    /// <summary>It does not need the client but the model, so the made-up fleet can do it, too.</summary>
+    protected virtual bool WorksAlone => false;
     /// <summary>It was done. False when there is still something to show.</summary>
     protected virtual bool Done() => true;
 

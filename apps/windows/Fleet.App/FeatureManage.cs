@@ -32,6 +32,13 @@ public sealed partial class FeatureModel
         }
     }
 
+    /// <summary>A server of the made-up fleet has connected by itself.</summary>
+    internal void Arrive(string server)
+    {
+        Enrolling = DemoFeatures.Enrolling with { Servers = [new(server, "arrived", null, Demo.Now)] };
+        Tell("enroll");
+    }
+
     private void ShowArranged()
     {
         (Scripts, Templates, Settings, Notices, Backups) = (DemoFeatures.Scripts, DemoFeatures.Templates, DemoFeatures.Settings, DemoFeatures.Notices, DemoFeatures.Backups);

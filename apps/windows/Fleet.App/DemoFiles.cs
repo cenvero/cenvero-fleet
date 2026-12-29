@@ -16,10 +16,13 @@ internal static class DemoFiles
     /// <summary>As it was at first, for the next picture.</summary>
     internal static void Again() => made = null;
 
+    /// <summary>A server that was just added has files, too.</summary>
+    internal static void Join(string server) => Fill(All, server, isWindows: false, isReachable: true, "", (days, hour, minute) => At(days, hour, minute));
+    private static DateTimeOffset At(int days, int hour = 9, int minute = 30) => new(Demo.Now.Date.AddDays(-days).AddHours(hour).AddMinutes(minute));
+
     private static MemoryFiles Make()
     {
         var files = new MemoryFiles(() => Demo.Now);
-        DateTimeOffset At(int days, int hour = 9, int minute = 30) => new(Demo.Now.Date.AddDays(-days).AddHours(hour).AddMinutes(minute));
         var logo = Path.Combine(AppContext.BaseDirectory, "Assets", "Fleet.png") is var file && File.Exists(file) ? File.ReadAllBytes(file) : [];
 
         files.Add("", true, Home);

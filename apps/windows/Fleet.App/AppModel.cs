@@ -135,7 +135,7 @@ public sealed partial class AppModel : Observable
     /// <summary>New problems, for the notifications of the system.</summary>
     public event Action<IReadOnlyList<Insight>>? InsightsRead;
 
-    public bool Has(string feature) => IsDemo || Hello?.Features.Contains(feature) == true;
+    public bool Has(string feature) => !Missing.Contains(feature) && (IsDemo || Hello?.Features.Contains(feature) == true);
     /// <summary>Nobody can check what is typed into a shell, so a rule for commands keeps all of them closed.</summary>
     public bool IsRuled => !IsDemo && Features.Rules is var rules && rules.Never.Count + rules.Ask.Count > 0;
     /// <summary>Whether a shell can be opened there now.</summary>
@@ -144,7 +144,8 @@ public sealed partial class AppModel : Observable
     public bool HasTunnels(string server) => Has("tunnels") && Server(server) is not { HasTunnels: false };
     public Server? Server(string name) => Servers.FirstOrDefault(s => s.Name == name);
     public Insight? Insight(string server) => Insights.FirstOrDefault(i => i.Server == server);
-    public IReadOnlyList<string> Groups => [.. Servers.Select(s => s.Group).Distinct()];
+    /// <summary>Where servers are, those without a group last.</summary>
+    public IReadOnlyList<string> Groups => [.. Servers.Select(s => s.Group).Distinct().OrderBy(g => g == GroupTag.Without)];
     public IReadOnlyList<Server> In(string? group) => group is null ? Servers : [.. Servers.Where(s => s.Group == group)];
     /// <summary>What is about one of the servers, the most urgent one for each.</summary>
     public IReadOnlyList<Insight> About(IReadOnlyList<Server> servers)

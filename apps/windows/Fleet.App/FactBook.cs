@@ -23,7 +23,7 @@ public sealed class FactBook(AppModel app)
     /// <summary>Something new is known about a server.</summary>
     public event Action<string>? Read;
 
-    public ServerFacts? Of(string server) => app.IsDemo ? Demo.Facts(server) : known.GetValueOrDefault(server);
+    public ServerFacts? Of(string server) => app.IsDemo ? Demo.Facts(server, app.Registry?.ConnectionOf(server) is { IsCompletedSuccessfully: true, Result: var place } ? place : null) : known.GetValueOrDefault(server);
 
     /// <summary>Asks again unless the answer is fresh. The server itself is asked last: it may take its time or not answer at all.</summary>
     public async void Look(string server, bool again = false)

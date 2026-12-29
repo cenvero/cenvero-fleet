@@ -10,7 +10,7 @@
     <UserControl.Resources>
         <CollectionViewSource x:Name="Source" IsSourceGrouped="True" />
         <DataTemplate x:Key="ServerRow" x:DataType="v:ServerLine">
-            <c:Cells Height="{x:Bind High, Mode=OneWay}" Columns="{x:Bind Columns, Mode=OneWay}" Reach="{x:Bind Reach, Mode=OneWay}" AutomationProperties.Name="{x:Bind Spoken, Mode=OneWay}">
+            <c:Cells Height="{x:Bind High, Mode=OneWay}" Columns="{x:Bind Columns, Mode=OneWay}" First="2" Reach="{x:Bind Reach, Mode=OneWay}" AutomationProperties.Name="{x:Bind Spoken, Mode=OneWay}">
                 <Grid ColumnSpacing="9">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
@@ -19,6 +19,7 @@
                     <c:StatusSign Margin="0,2,0,0" Health="{x:Bind Health, Mode=OneWay}" />
                     <TextBlock Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource RowName}" Text="{x:Bind Name, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Name, Mode=OneWay}" />
                 </Grid>
+                <TextBlock VerticalAlignment="Center" Foreground="{x:Bind GroupInk, Mode=OneWay}" Style="{StaticResource Plain}" Text="{x:Bind Group, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Group, Mode=OneWay}" />
                 <TextBlock VerticalAlignment="Center" Foreground="{x:Bind RoleInk, Mode=OneWay}" Style="{StaticResource Plain}" Text="{x:Bind Role, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Role, Mode=OneWay}" />
                 <c:Gauge IsFigure="{x:Bind IsSimple, Mode=OneWay}" Of="{x:Bind Name, Mode=OneWay}" Reading="{x:Bind Cpu, Mode=OneWay}" />
                 <c:Gauge IsFigure="{x:Bind IsSimple, Mode=OneWay}" Of="{x:Bind Name, Mode=OneWay}" Reading="{x:Bind Memory, Mode=OneWay}" />

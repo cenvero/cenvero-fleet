@@ -8,7 +8,7 @@ using Fleet.Core.Books;
 namespace Fleet.Core;
 
 /// <summary>The daemon, as the app sees it.</summary>
-public sealed partial class FleetClient(string socket) : IDisposable, IFiles
+public sealed partial class FleetClient(string socket) : IDisposable, IFiles, IRegistry
 {
     private readonly Connection connection = new(socket);
 
