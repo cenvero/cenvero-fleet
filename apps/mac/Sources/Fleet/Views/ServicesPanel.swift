@@ -30,7 +30,7 @@ struct ServicesPanel: View {
 
     private func load() async {
         guard let client = model.client else {
-            services = Demo.services; loading = false
+            services = Demo.services(on: server); loading = false
             return
         }
         do {
@@ -68,7 +68,7 @@ struct LogsPanel: View {
             .background(Ink.terminal).environment(\.colorScheme, .dark)
         }
         .task {
-            let found = model.client == nil ? Demo.services : (try? await model.client?.services(server).services) ?? []
+            let found = model.client == nil ? Demo.services(on: server) : (try? await model.client?.services(server).services) ?? []
             units = found.sorted { ($0.tracked == true ? 0 : 1, $0.name) < ($1.tracked == true ? 0 : 1, $1.name) }.map(\.name)
             if unit.isEmpty { unit = units.first ?? "" }
             if units.isEmpty { problem = "\(server) did not name any services" }

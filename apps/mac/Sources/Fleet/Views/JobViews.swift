@@ -185,7 +185,7 @@ struct JobQuestion: View {
             if !ready { commands = [] } else if model.isDemo { commands = Demo.commands(question) } else if let client = model.client { commands = (try? await client.preview(offer.id, on: question.servers, with: question.params)) ?? [] }
         }
         .task {
-            if model.isDemo { services = Demo.services }
+            if model.isDemo { services = Demo.services(on: question.servers.first ?? "") }
             guard asked.contains(where: { $0.kind == "service" }), let server = question.servers.first, let found = try? await model.client?.services(server).services else { return }
             services = found.sorted { ($0.tracked == true ? 0 : 1, $0.title.lowercased()) < ($1.tracked == true ? 0 : 1, $1.title.lowercased()) }
         }

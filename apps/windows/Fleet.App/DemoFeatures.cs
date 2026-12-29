@@ -42,6 +42,16 @@ internal static partial class DemoFeatures
         {"port":9100,"protocol":"tcp","open":false,"listening":true,"program":"node_exporter","name":"node_exporter","local":true,"address":"127.0.0.1","web":true}]}
         """, FeatureJson.Default.PortsReport);
 
+    /// <summary>The same page of a web server.</summary>
+    private static readonly Feature.PortsReport WebPorts = Read($$$"""
+        {"firewall":{"enabled":true,"kind":"ufw"},"as_of":"2026-12-26T10:00:00Z","rules":["ufw allow 22/tcp","ufw allow 443/tcp","ufw allow 2222/tcp"],
+        "ports":[{"port":22,"protocol":"tcp","open":true,"listening":true,"program":"sshd","name":"Remote login","from":"anywhere"},{"port":443,"protocol":"tcp","open":true,"listening":true,"program":"nginx","name":"Web server","from":"anywhere"},
+        {"port":2222,"protocol":"tcp","open":true,"listening":true,"program":"fleet-agent","name":"Fleet agent","from":"anywhere","yours":true},{"port":8080,"protocol":"tcp","open":false,"listening":true,"program":"shop","name":"The shop","web":true},
+        {"port":9100,"protocol":"tcp","open":false,"listening":true,"program":"node_exporter","name":"node_exporter","local":true,"address":"127.0.0.1","web":true}]}
+        """, FeatureJson.Default.PortsReport);
+
+    public static Feature.PortsReport PortsOf(string server) => server.StartsWith("web", StringComparison.Ordinal) ? WebPorts : Ports;
+
     public static readonly IReadOnlyList<Feature.Listener> Listeners = Read($$$"""
         {"services":[{"port":5432,"name":"PostgreSQL","program":"postgres"},{"port":6432,"name":"PgBouncer","program":"pgbouncer"},{"port":9100,"name":"node_exporter","program":"node_exporter","web":true}]}
         """, FeatureJson.Default.ListenerList).Services!;

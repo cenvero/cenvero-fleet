@@ -210,6 +210,16 @@ enum Demo {
                {"at":"\#(ago(0.7))","kind":"alert","server":"db-01","title":"Disk is getting full","detail":"91% used","ref":""}]}
     """#)
 
+    /// The same for any server, with what fits it.
+    static func detail(of name: String) -> API.ServerDetail {
+        guard name != "db-01", let server = servers.first(where: { $0.name == name }) else { return detail }
+        var own = detail
+        own.services = services(on: name)
+        own.metrics?.diskUsedBytes = server.disk.map { Int64($0 * 160_000_000_000) }
+        own.events = detail.events.filter { ["deploy", "playbook"].contains($0.kind) }.map { var event = $0; event.server = name; return event }
+        return own
+    }
+
     static let approvals = [
         API.Approval(id: "1", server: "web-03", command: "apt-mark unhold nginx && apt-get install -y nginx=1.30.2-1", status: "pending", requested: now.addingTimeInterval(-300), requestedBy: "token:deploy",
                      conditions: [.init("If it fails, this runs", "systemctl restart nginx", code: true), .init("Stopped after", "5 minutes")]),
@@ -228,13 +238,19 @@ enum Demo {
         return command.isEmpty ? [] : [Job.Command(system: "Linux", servers: question.servers, command: command)]
     }
 
-    static let services: [API.Service] = {
+    /// What runs on a server fits what it is for. Only one of them has a failed one.
+    static func services(on server: String) -> [API.Service] {
         func service(_ name: String, _ what: String, _ sub: String = "running", failed: Bool = false) -> API.Service {
             API.Service(name: name + ".service", activeState: failed ? "failed" : sub == "running" ? "active" : "inactive", subState: failed ? "failed" : sub, description: what, failed: failed, tracked: true)
         }
-        return [service("postgresql", "PostgreSQL 18"), service("pgbouncer", "Connection pool"), service("node-exporter", "Readings for Prometheus", failed: true), service("ssh", "OpenBSD Secure Shell server"),
-                service("cron", "Regular jobs"), service("fleet-agent", "Fleet agent"), service("apt-daily", "Daily package lists", "dead")]
-    }()
+        let own = switch server.prefix(while: { $0 != "-" }) {
+        case "db": [service("postgresql", "PostgreSQL 18"), service("pgbouncer", "Connection pool"), service("node-exporter", "Readings for Prometheus", failed: true)]
+        case "web": [service("nginx", "Web server"), service("shop", "The shop, version 4.12"), service("node-exporter", "Readings for Prometheus")]
+        case "cache": [service("redis-server", "Redis 8"), service("node-exporter", "Readings for Prometheus")]
+        default: [service("node-exporter", "Readings for Prometheus")]
+        }
+        return own + [service("ssh", "OpenBSD Secure Shell server"), service("cron", "Regular jobs"), service("fleet-agent", "Fleet agent"), service("apt-daily", "Daily package lists", "dead")]
+    }
 
     static let logText = API.Preview(content: "2026-12-26 14:41:07 UTC [812] LOG:  checkpoint starting: time\n2026-12-26 14:41:12 UTC [812] LOG:  checkpoint complete: wrote 184 buffers\n", size: 142, truncated: false, binary: false)
     static let logFiles: [FileEntry] = [
@@ -246,6 +262,17 @@ enum Demo {
     static let lastLines = "14:40:51  checkpoint complete: wrote 1204 buffers\n14:41:02  automatic vacuum of table shop.orders\n14:41:07  connection authorized: user=shop database=shop"
 
     static func terminal(_ server: String) -> String {
+        if server.hasPrefix("web") {
+            let prompt = "\u{1B}[38;2;255;139;72m\(server)\u{1B}[0m \u{1B}[2m/var/log/nginx\u{1B}[0m $ ", second = server.hasSuffix("2")
+            return [
+                prompt + "tail -n 3 access.log",
+                second ? "203.0.113.61 GET /search?q=lamp 200 31ms" : "203.0.113.24 GET /cart 200 12ms",
+                second ? "198.51.100.8 GET /products/118 200 9ms" : "198.51.100.7 POST /orders 201 48ms",
+                second ? "203.0.113.90 GET / 200 6ms" : "203.0.113.24 GET /orders/4127 200 14ms", "",
+                prompt + "curl -sI localhost/health | head -1", "HTTP/1.1 \u{1B}[1;32m200 OK\u{1B}[0m", "",
+                prompt + "uptime -p", "up 2 weeks, 4 days", "", prompt,
+            ].joined(separator: "\r\n")
+        }
         let prompt = "\u{1B}[38;2;255;139;72m\(server)\u{1B}[0m \u{1B}[2m/var/log/postgresql\u{1B}[0m $ "
         return [
             prompt + "tail -n 3 postgresql-2026-12-26.log",

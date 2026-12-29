@@ -114,7 +114,7 @@ private struct PortList: View {
 
     private func read(_ again: Bool) async {
         guard let client = model.client else {
-            if model.isDemo { let demo = DemoFeatures(); (answer, rules) = (demo.ports, demo.ports.rules ?? []) }
+            if model.isDemo { let demo = DemoFeatures().ports(of: server); (answer, rules) = (demo, demo.rules ?? []) }
             return
         }
         do {

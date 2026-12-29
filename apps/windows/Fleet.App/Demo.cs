@@ -283,6 +283,12 @@ internal static class Demo
     public static IReadOnlyList<Api.Service> Services(string server) => server == "stage-win"
         ? [Service("W3SVC", "Two sites"), Service("MSSQLSERVER", "SQL Server 2025"), Service("TermService", "Lets you see the screen"), Service("Spooler", "Printing", "dead", tracked: false), Service("fleet-agent", "Talks to Fleet")]
         : IsNew(server) ? [Service("ssh.service", "OpenSSH server"), Service("cron.service", "Runs commands at set times"), Service("fleet-agent.service", "Fleet agent", tracked: false)]
+        : server.StartsWith("web", StringComparison.Ordinal) ?
+        [
+            Service("nginx.service", "Web server"), Service("shop.service", "The shop, version 4.12"), Service("node-exporter.service", "Prometheus exporter for machine metrics"),
+            Service("ssh.service", "OpenSSH server"), Service("cron.service", "Runs commands at set times"), Service("fleet-agent.service", "Fleet agent", tracked: false),
+            Service("apt-daily.service", "Daily package lists", "dead", tracked: false), Service("systemd-timesyncd.service", "Network time synchronization", tracked: false),
+        ]
         :
         [
             Service("node-exporter.service", "Prometheus exporter for machine metrics", "failed"), Service("postgresql.service", "PostgreSQL 18"), Service("pgbouncer.service", "Connection pool"),
@@ -295,6 +301,18 @@ internal static class Demo
 
     public static string Terminal(string server)
     {
+        if (server.StartsWith("web", StringComparison.Ordinal))
+        {
+            var here = $"\e[38;2;255;139;72m{server}\e[0m \e[2m/var/log/nginx\e[0m $ ";
+            var second = server.EndsWith('2');
+            return string.Join("\r\n",
+                here + "tail -n 3 access.log",
+                second ? "203.0.113.61 GET /search?q=lamp 200 31ms" : "203.0.113.24 GET /cart 200 12ms",
+                second ? "198.51.100.8 GET /products/118 200 9ms" : "198.51.100.7 POST /orders 201 48ms",
+                second ? "203.0.113.90 GET / 200 6ms" : "203.0.113.24 GET /orders/4127 200 14ms", "",
+                here + "curl -sI localhost/health | head -1", "HTTP/1.1 \e[1;32m200 OK\e[0m", "",
+                here + "uptime -p", "up 2 weeks, 4 days", "", here);
+        }
         var prompt = $"\e[38;2;255;139;72m{server}\e[0m \e[2m/var/log/postgresql\e[0m $ ";
         return string.Join("\r\n",
             prompt + "tail -n 3 postgresql-2026-12-26.log",

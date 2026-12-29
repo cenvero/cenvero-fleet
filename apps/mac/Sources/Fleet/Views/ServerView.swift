@@ -46,7 +46,7 @@ struct ServerView: View {
             }
             .task(id: model.history.to) {
                 guard let client = model.client else {
-                    if model.isDemo { (detail, services) = (Demo.detail, Demo.detail.services) }
+                    if model.isDemo { let own = Demo.detail(of: name); (detail, services) = (own, own.services) }
                     return
                 }
                 day = try? await client.history(hours: 24, buckets: 96, server: name).servers.first
@@ -80,7 +80,7 @@ struct ServerView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(insight?.words ?? (server.health == .offline ? "It does not answer" : server.health == .pending ? "Waits for its first reading" : "It is fine")).font(.sized(tight ? 22 : 30, .semibold)).tracking(-0.4).foregroundStyle(insight == nil && server.health != .offline ? Ink.text : server.health == .offline ? Ink.red : Ink.amber)
+                        Text(insight?.words ?? (server.health == .offline ? "It does not answer" : server.health == .pending ? "Waits for its first reading" : failed.isEmpty ? "It is fine" : "It needs a look")).font(.sized(tight ? 22 : 30, .semibold)).tracking(-0.4).foregroundStyle(insight == nil && server.health != .offline ? Ink.text : server.health == .offline ? Ink.red : Ink.amber)
                         if let insight {
                             Text(insight.detail).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true)
                             if let advice = Advice(insight.kind) { Text(advice.helps).foregroundStyle(Ink.text2).fixedSize(horizontal: false, vertical: true) }

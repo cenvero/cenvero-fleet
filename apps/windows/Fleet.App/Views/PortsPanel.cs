@@ -36,7 +36,7 @@ public sealed partial class PortsPanel : UserControl, IDrawn
     internal async void Read(bool again)
     {
         var mine = ++asking;
-        if (main.Model.IsDemo) { (report, rules) = (DemoFeatures.Ports, DemoFeatures.Ports.Rules ?? []); Show(); return; }
+        if (main.Model.IsDemo) { var own = DemoFeatures.PortsOf(server); (report, rules) = (own, own.Rules ?? []); Show(); return; }
         if (main.Model.Client is not { } client) return;
         try
         {

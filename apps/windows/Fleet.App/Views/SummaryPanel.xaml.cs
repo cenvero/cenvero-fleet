@@ -76,7 +76,7 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
         Draw(Cpu, server?.Cpu, limits.Cpu, day?.Load, server?.Cpu is null ? "" : Wording.Course(day?.Load, server.Cpu));
         Draw(Memory, server?.Memory, limits.Memory, day?.Memory, server?.Memory is null ? "" : Wording.Course(day?.Memory, server.Memory));
 
-        ShowWords(server);
+        ShowWords(server, facts?.Telling?.Any(t => t.Failed) == true);
         ShowTiles(server);
         More.Visibility = main.Preferences.ServerMore ? Visibility.Collapsed : Visibility.Visible;
 
@@ -125,13 +125,13 @@ public sealed partial class SummaryPanel : UserControl, IDrawn
     }
 
     /// <summary>One sentence for how it is. When something is wrong also why, what helps, and the buttons that do.</summary>
-    private void ShowWords(Server? server)
+    private void ShowWords(Server? server, bool hasFailed)
     {
         if (server is null) return;
         var insight = main.Model.Insight(name);
         var lost = server.Health == Health.Offline;
         var trouble = main.Model.Trouble(server);
-        var how = trouble ?? server.Health switch { Health.Pending => "Waits for its first reading", Health.Attention => "It needs a look", _ => "It is fine" };
+        var how = trouble ?? server.Health switch { Health.Pending => "Waits for its first reading", Health.Attention => "It needs a look", _ => hasFailed ? "It needs a look" : "It is fine" };
         var fine = string.Join(", ", new[] { server.Doing, server.Uptime.Length == 0 || lost ? "" : $"runs for {server.Uptime}" }.Where(t => t.Length > 0));
         var advice = trouble is null ? null : Advice.Of(insight?.Kind ?? InsightKind.Offline);
         var now = $"{how}|{fine}|{insight}|{lost}|{main.Model.HasTerminal(name)}";

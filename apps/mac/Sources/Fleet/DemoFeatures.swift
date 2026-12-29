@@ -48,6 +48,14 @@ struct DemoFeatures {
      {"port":5432,"protocol":"tcp","open":true,"listening":true,"program":"postgres","name":"PostgreSQL","from":"10.0.0.0/8"},{"port":6432,"protocol":"tcp","open":false,"listening":true,"program":"pgbouncer","name":"PgBouncer"},
      {"port":9100,"protocol":"tcp","open":false,"listening":true,"program":"node_exporter","name":"node_exporter","local":true,"address":"127.0.0.1","web":true}]}
     """#)
+    /// The same page of a web server.
+    let webPorts: Feature.Ports = decoded(#"""
+    {"firewall":{"enabled":true,"kind":"ufw"},"as_of":"2026-12-26T10:00:00Z","rules":["ufw allow 22/tcp","ufw allow 443/tcp","ufw allow 2222/tcp"],
+     "ports":[{"port":22,"protocol":"tcp","open":true,"listening":true,"program":"sshd","name":"Remote login","from":"anywhere"},{"port":443,"protocol":"tcp","open":true,"listening":true,"program":"nginx","name":"Web server","from":"anywhere"},
+     {"port":2222,"protocol":"tcp","open":true,"listening":true,"program":"fleet-agent","name":"Fleet agent","from":"anywhere","yours":true},{"port":8080,"protocol":"tcp","open":false,"listening":true,"program":"shop","name":"The shop","web":true},
+     {"port":9100,"protocol":"tcp","open":false,"listening":true,"program":"node_exporter","name":"node_exporter","local":true,"address":"127.0.0.1","web":true}]}
+    """#)
+    func ports(of server: String) -> Feature.Ports { server.hasPrefix("web") ? webPorts : ports }
     let listeners: [Feature.Listener] = decoded(#"[{"port":5432,"name":"PostgreSQL","program":"postgres"},{"port":6432,"name":"PgBouncer","program":"pgbouncer"},{"port":9100,"name":"node_exporter","program":"node_exporter","web":true}]"#)
 
     let schedules: Feature.Schedules = decoded(#"""
