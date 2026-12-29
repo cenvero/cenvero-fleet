@@ -114,7 +114,7 @@ func (s Store) Get(id string) (Run, error) {
 }
 
 func (s Store) read(id string) (Run, error) {
-	data, err := os.ReadFile(s.Path(id, "run.json"))
+	data, err := fsx.ReadFile(s.Path(id, "run.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return Run{}, ErrNoRun
 	}
@@ -236,7 +236,7 @@ func (s Store) WriteAnswer(id string, question int, answer Answer) error {
 // ReadAnswer returns the answer to a question, if there is one.
 func (s Store) ReadAnswer(id string, question int) (Answer, bool) {
 	var answer Answer
-	data, err := os.ReadFile(s.answerPath(id, question))
+	data, err := fsx.ReadFile(s.answerPath(id, question))
 	return answer, err == nil && json.Unmarshal(data, &answer) == nil
 }
 

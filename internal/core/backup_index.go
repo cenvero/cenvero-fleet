@@ -81,7 +81,7 @@ func ReadBackups(configDir string) (BackupIndex, error) {
 
 func readBackupIndex(configDir string) (BackupIndex, error) {
 	index := BackupIndex{}
-	data, err := os.ReadFile(BackupsPath(configDir)) // #nosec G304 -- fixed file beneath the controller data directory
+	data, err := fsx.ReadFile(BackupsPath(configDir)) // fixed file beneath the controller data directory
 	if err == nil {
 		err = json.Unmarshal(data, &index)
 	}

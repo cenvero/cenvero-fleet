@@ -63,7 +63,7 @@ type environment struct {
 func (e *Engine) environmentFile() string { return filepath.Join(e.dir, "environment.json") }
 
 func (e *Engine) privateEnvironment() (environment, bool) {
-	data, err := os.ReadFile(e.environmentFile())
+	data, err := fsx.ReadFile(e.environmentFile())
 	if err != nil {
 		return environment{}, false
 	}
@@ -235,7 +235,7 @@ func (e *Engine) probe(ctx context.Context, path string, at place, how asking) (
 		os.Getenv("ANSIBLE_CONFIG"), os.Getenv("ANSIBLE_COLLECTIONS_PATH"), os.Getenv("ANSIBLE_COLLECTIONS_PATHS")}, "\n")
 	cache := filepath.Join(e.dir, "probes.json")
 	var known []probe
-	if data, err := os.ReadFile(cache); err == nil { // #nosec G304 -- a file in the config dir
+	if data, err := fsx.ReadFile(cache); err == nil { // a file in the config dir
 		_ = json.Unmarshal(data, &known)
 	}
 	if how == askIfUnknown {

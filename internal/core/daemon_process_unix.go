@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"golang.org/x/sys/unix"
 )
 
@@ -133,7 +134,7 @@ func processLooksLikeFleet(pid int, words ...string) (bool, string) {
 		}
 		return true, ""
 	}
-	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline") // #nosec G304 -- procfs path built from an integer pid
+	raw, err := fsx.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline") // procfs path built from an integer pid
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, "the process no longer exists"

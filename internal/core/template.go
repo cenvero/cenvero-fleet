@@ -37,7 +37,7 @@ type TemplateFirewall struct {
 
 func LoadTemplate(path string) (ServerTemplate, error) {
 	var tpl ServerTemplate
-	meta, err := toml.DecodeFile(path, &tpl)
+	meta, err := decodeTOMLFile(path, &tpl)
 	if err != nil {
 		return ServerTemplate{}, fmt.Errorf("decode template %s: %w", path, err)
 	}

@@ -121,7 +121,7 @@ func (s *RedactStore) load() error {
 // empty file is an empty policy; a corrupt or uncompilable one is an error.
 func (s *RedactStore) readDocument() (redactDocument, []*regexp.Regexp, error) {
 	doc := redactDocument{}
-	data, err := os.ReadFile(s.path)
+	data, err := fsx.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return doc, nil, nil

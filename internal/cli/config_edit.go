@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/spf13/cobra"
 )
 
@@ -24,7 +25,7 @@ import (
 // operator and the command fails.
 func runConfigEdit(cmd *cobra.Command, configDir string) error {
 	path := core.ConfigPath(configDir)
-	original, err := os.ReadFile(path) // #nosec G304 -- the controller's own config file
+	original, err := fsx.ReadFile(path) // the controller's own config file
 	if err != nil {
 		return fmt.Errorf("read config: %w", err)
 	}
@@ -73,7 +74,7 @@ func runConfigEdit(cmd *cobra.Command, configDir string) error {
 		}
 		verr := validateConfigDraft(draftPath)
 		if verr == nil {
-			if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, original) { // #nosec G304 -- the controller's own config file
+			if now, err := fsx.ReadFile(path); err != nil || !bytes.Equal(now, original) { // the controller's own config file
 				// Another command (or person) saved it meanwhile; replacing it
 				// would silently undo that.
 				keepDraft = true

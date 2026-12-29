@@ -269,7 +269,7 @@ func (s *ApprovalStore) clock() time.Time {
 }
 
 func (s *ApprovalStore) read() ([]Approval, error) {
-	data, err := os.ReadFile(s.path)
+	data, err := fsx.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -319,7 +319,7 @@ func (s *ApprovalStore) extrasPath() string {
 // mergeExtras restores extras an older binary dropped. A missing or unreadable
 // sidecar only means there is nothing to restore.
 func (s *ApprovalStore) mergeExtras(approvals []Approval) {
-	data, err := os.ReadFile(s.extrasPath())
+	data, err := fsx.ReadFile(s.extrasPath())
 	if err != nil || len(data) == 0 {
 		return
 	}

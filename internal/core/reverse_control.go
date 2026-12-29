@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/pkg/proto"
 )
@@ -1355,7 +1356,7 @@ func controlTokenPath(configDir string) string {
 }
 
 func readControlTokenFile(path string) (string, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- path is the controller's own data/control.token
+	data, err := fsx.ReadFile(path) // path is the controller's own data/control.token
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			// The daemon writes this file when it starts and removes it when it

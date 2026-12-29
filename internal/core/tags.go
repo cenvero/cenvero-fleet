@@ -51,7 +51,7 @@ func (s *TagStore) withWriteLock(fn func() error) error {
 
 func (s *TagStore) read() (tagsDocument, error) {
 	doc := tagsDocument{Servers: map[string]map[string]string{}}
-	data, err := os.ReadFile(s.path)
+	data, err := fsx.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return doc, nil

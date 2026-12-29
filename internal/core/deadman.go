@@ -125,7 +125,7 @@ func (s *GuardStore) withLock(fn func() error) error {
 
 func (s *GuardStore) read() (guardsDocument, error) {
 	doc := guardsDocument{Counters: map[string]int{}, Guards: map[string]*GuardRecord{}}
-	data, err := os.ReadFile(s.path)
+	data, err := fsx.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return doc, nil

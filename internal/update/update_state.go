@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // defaultRootUpdateStateBase holds the update state of root runs against a
@@ -141,7 +143,7 @@ func manifestFloorPath(stateDir string) string {
 // than the newest one already accepted from stateDir. The same manifest
 // fetched again is accepted.
 func checkManifestFloor(stateDir string, manifest Manifest) error {
-	data, err := os.ReadFile(manifestFloorPath(stateDir)) // #nosec G304 -- fixed name under the update state directory
+	data, err := fsx.ReadFile(manifestFloorPath(stateDir)) // fixed name under the update state directory
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -164,7 +166,7 @@ func checkManifestFloor(stateDir string, manifest Manifest) error {
 // recordManifestFloor raises the stored floor to manifest's sequence.
 func recordManifestFloor(stateDir string, manifest Manifest) error {
 	path := manifestFloorPath(stateDir)
-	if data, err := os.ReadFile(path); err == nil { // #nosec G304 -- fixed name under the update state directory
+	if data, err := fsx.ReadFile(path); err == nil { // fixed name under the update state directory
 		var floor manifestFloor
 		if json.Unmarshal(data, &floor) == nil && floor.Sequence >= manifest.Sequence {
 			return nil

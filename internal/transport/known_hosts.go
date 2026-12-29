@@ -122,7 +122,7 @@ const (
 // rather than as hostKeyUnknown: treating it as "not pinned yet" would let any
 // key be pinned or, worse, accepted.
 func checkKnownHost(path, hostname string, remote net.Addr, key ssh.PublicKey) (hostKeyVerdict, *knownhosts.KeyError, error) {
-	base, err := knownhosts.New(path)
+	base, err := fsx.Patiently(func() (ssh.HostKeyCallback, error) { return knownhosts.New(path) })
 	if err != nil {
 		return 0, nil, fmt.Errorf("load known_hosts %s: %w", path, err)
 	}
@@ -142,7 +142,7 @@ func checkKnownHost(path, hostname string, remote net.Addr, key ssh.PublicKey) (
 	if lookup == "" && remote != nil {
 		lookup = remote.String()
 	}
-	data, err := os.ReadFile(path) // #nosec G304 -- path is the controller-configured known_hosts file
+	data, err := fsx.ReadFile(path) // path is the controller-configured known_hosts file
 	if err != nil {
 		return 0, nil, fmt.Errorf("read known_hosts: %w", err)
 	}
@@ -196,7 +196,7 @@ func newHostKeyPinner(path string, forceReplace bool, expectedFingerprint string
 		return nil, err
 	}
 	// Fail early on a file that cannot be loaded at all.
-	if _, err := knownhosts.New(path); err != nil {
+	if _, err := fsx.Patiently(func() (ssh.HostKeyCallback, error) { return knownhosts.New(path) }); err != nil {
 		return nil, fmt.Errorf("load known_hosts %s: %w", path, err)
 	}
 	return &hostKeyPinner{
@@ -745,7 +745,7 @@ func linesWithoutHost(data []byte, host, port string) []string {
 func RemoveKnownHost(path, address string) error {
 	host, port := splitKnownHostsAddress(address)
 	return withKnownHostsLock(path, func() error {
-		data, err := os.ReadFile(path) // #nosec G304 -- path is the controller-configured known_hosts file; host entries are separately validated
+		data, err := fsx.ReadFile(path) // path is the controller-configured known_hosts file; host entries are separately validated
 		if os.IsNotExist(err) {
 			return nil
 		}
@@ -780,7 +780,7 @@ func CopyKnownHost(path, from, to string) error {
 		if verdict != hostKeyDiffers {
 			return nil
 		}
-		data, err := os.ReadFile(path) // #nosec G304 -- path is the controller-configured known_hosts file; host entries are separately validated
+		data, err := fsx.ReadFile(path) // path is the controller-configured known_hosts file; host entries are separately validated
 		if err != nil {
 			return fmt.Errorf("read known_hosts: %w", err)
 		}
@@ -851,7 +851,7 @@ func atomicWriteKnownHosts(path string, data []byte) error {
 // line first if the file does not end with one, so the pin can never be glued
 // onto the previous entry.
 func appendKnownHostLocked(path, address string, key ssh.PublicKey) error {
-	data, err := os.ReadFile(path) // #nosec G304 -- path is the controller-configured known_hosts file; host entries are separately validated
+	data, err := fsx.ReadFile(path) // path is the controller-configured known_hosts file; host entries are separately validated
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("read known_hosts: %w", err)
 	}
@@ -881,7 +881,7 @@ func appendKnownHostLocked(path, address string, key ssh.PublicKey) error {
 // being dialled (see linesWithoutHost), and pins key in their place. The
 // caller holds the known_hosts lock.
 func replaceKnownHostLocked(path, hostname string, key ssh.PublicKey) error {
-	data, err := os.ReadFile(path) // #nosec G304 -- path is the controller-configured known_hosts file; host entries are separately validated
+	data, err := fsx.ReadFile(path) // path is the controller-configured known_hosts file; host entries are separately validated
 	if err != nil {
 		return fmt.Errorf("read known_hosts for replacement: %w", err)
 	}

@@ -480,7 +480,7 @@ func (s *ServiceStore) lockPath(serverName, serviceName string) string {
 // worst caches a few lines twice.
 func (s *ServiceStore) readCursor(serverName, serviceName string) (logCursor, error) {
 	path := s.cursorPath(serverName, serviceName)
-	data, err := os.ReadFile(path) // #nosec G304 -- path is derived from the controller log root and validated server/service components
+	data, err := fsx.ReadFile(path) // path is derived from the controller log root and validated server/service components
 	if err != nil {
 		if os.IsNotExist(err) {
 			return logCursor{}, nil

@@ -83,7 +83,7 @@ func (s *IdempotencyStore) withWriteLock(fn func() error) error {
 
 func (s *IdempotencyStore) read() (idempotencyDocument, error) {
 	doc := idempotencyDocument{Entries: map[string]idempotencyEntry{}}
-	data, err := os.ReadFile(s.path)
+	data, err := fsx.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return doc, nil

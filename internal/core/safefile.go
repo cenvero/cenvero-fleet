@@ -20,6 +20,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // AtomicLocalFile is a file being assembled under an opened destination root.
@@ -567,7 +569,7 @@ func readProcessUmask() os.FileMode {
 		return 0
 	}
 	if runtime.GOOS == "linux" {
-		if data, err := os.ReadFile("/proc/self/status"); err == nil {
+		if data, err := fsx.ReadFile("/proc/self/status"); err == nil {
 			for line := range strings.SplitSeq(string(data), "\n") {
 				if v, ok := strings.CutPrefix(line, "Umask:"); ok {
 					if m, err := strconv.ParseUint(strings.TrimSpace(v), 8, 32); err == nil {

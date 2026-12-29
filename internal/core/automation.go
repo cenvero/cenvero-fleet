@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // AutomationsPath is the folder with the named shell scripts, which `fleet
@@ -93,7 +95,7 @@ func ReadAutomation(configDir, name string) (Automation, error) {
 	if err != nil {
 		return Automation{}, err
 	}
-	text, err := os.ReadFile(path) // #nosec G304 -- name validated, confined to the store dir
+	text, err := fsx.ReadFile(path) // name validated, confined to the store dir
 	return Automation{Name: name, Text: string(text), Changed: info.ModTime().UTC()}, err
 }
 

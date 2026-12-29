@@ -12,6 +12,7 @@ import (
 	"time"
 
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
+	"github.com/cenvero/fleet/internal/fsx"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -71,7 +72,7 @@ func algorithmOfKeyFile(name string) fleetcrypto.Algorithm {
 func describeKey(path, role string, current bool) (ControllerKey, bool) {
 	algorithm := algorithmOfKeyFile(filepath.Base(path))
 	key := ControllerKey{Algorithm: string(algorithm), PostQuantum: algorithm.PostQuantum(), Role: role, Current: current}
-	data, err := os.ReadFile(path + ".pub") // #nosec G304 -- a key file of fleet's own
+	data, err := fsx.ReadFile(path + ".pub") // a key file of fleet's own
 	if err != nil {
 		return key, false
 	}

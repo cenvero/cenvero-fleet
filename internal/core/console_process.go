@@ -210,7 +210,7 @@ func removeConsoleFiles(configDir string) {
 
 func readConsoleStateFile(configDir string) (ConsoleState, error) {
 	var st ConsoleState
-	data, err := os.ReadFile(consolePath(configDir, consoleStateFile)) // #nosec G304 -- fixed file inside the controller's own config dir
+	data, err := fsx.ReadFile(consolePath(configDir, consoleStateFile)) // fixed file inside the controller's own config dir
 	if err != nil {
 		return st, err
 	}
@@ -256,7 +256,7 @@ func ReadConsole(configDir string) ConsoleState {
 
 // ReadConsoleLaunchKey returns the running background console's launch key.
 func ReadConsoleLaunchKey(configDir string) (string, error) {
-	data, err := os.ReadFile(consolePath(configDir, consoleKeyFile)) // #nosec G304 -- fixed file inside the controller's own config dir
+	data, err := fsx.ReadFile(consolePath(configDir, consoleKeyFile)) // fixed file inside the controller's own config dir
 	if err != nil {
 		return "", fmt.Errorf("read console launch key: %w", err)
 	}

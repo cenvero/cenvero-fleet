@@ -201,7 +201,7 @@ type AgentSyncState struct {
 // none (or it is unreadable — the next run rewrites it).
 func ReadAgentSyncState(configDir string) AgentSyncState {
 	var state AgentSyncState
-	if data, err := os.ReadFile(AgentSyncStatePath(configDir)); err == nil { // #nosec G304 -- fixed file inside the controller's own config dir
+	if data, err := fsx.ReadFile(AgentSyncStatePath(configDir)); err == nil { // fixed file inside the controller's own config dir
 		_ = json.Unmarshal(data, &state)
 	}
 	return state

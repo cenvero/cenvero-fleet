@@ -208,7 +208,7 @@ func ValidateSecretName(name string) error {
 
 func (s *SecretStore) read() (secretsDocument, error) {
 	doc := secretsDocument{Secrets: map[string]secretRecord{}}
-	data, err := os.ReadFile(s.path)
+	data, err := fsx.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return doc, nil

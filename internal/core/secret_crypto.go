@@ -285,7 +285,7 @@ func adoptSourceOfSealedSecrets(keysDir, configDir string, sealed []string) ([]b
 			wipe(seed)
 		}
 	}
-	if raw, err := os.ReadFile(filepath.Join(keysDir, secretKeyFile)); err == nil && len(raw) >= 32 { // #nosec G304 -- fixed filename beneath the controller keys directory
+	if raw, err := fsx.ReadFile(filepath.Join(keysDir, secretKeyFile)); err == nil && len(raw) >= 32 { // fixed filename beneath the controller keys directory
 		candidates = append(candidates, candidate{dedicatedSourceID, hkdfKey(raw[:32], []byte("dedicated-key-file"))})
 		wipe(raw)
 	}
@@ -321,7 +321,7 @@ func opensAll(key []byte, sealed []string) bool {
 // the encryption marker). A missing or empty store has none; an unreadable or
 // unparsable one is an error (fail closed).
 func sealedSecretValues(configDir string) ([]string, error) {
-	data, err := os.ReadFile(SecretsPath(configDir)) // #nosec G304 -- fixed filename beneath the controller config dir
+	data, err := fsx.ReadFile(SecretsPath(configDir)) // fixed filename beneath the controller config dir
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -347,7 +347,7 @@ func sealedSecretValues(configDir string) ([]string, error) {
 // hasSealedSecrets reports whether secrets.json holds any encrypted record.
 // An unreadable or unparsable store counts as holding some (fail closed).
 func hasSealedSecrets(configDir string) (bool, error) {
-	data, err := os.ReadFile(SecretsPath(configDir)) // #nosec G304 -- fixed filename beneath the controller config dir
+	data, err := fsx.ReadFile(SecretsPath(configDir)) // fixed filename beneath the controller config dir
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -405,7 +405,7 @@ func loadOneControllerKey(keysDir, name string) (seed []byte, ok bool) {
 	if validateSafeName(name) != nil {
 		return nil, false
 	}
-	data, err := os.ReadFile(filepath.Join(keysDir, name)) // #nosec G304 -- path is a fixed filename beneath the controller keys directory
+	data, err := fsx.ReadFile(filepath.Join(keysDir, name)) // path is a fixed filename beneath the controller keys directory
 	if err != nil {
 		return nil, false
 	}
@@ -438,7 +438,7 @@ func controllerSecretKey(dir, name string) ([]byte, bool) {
 // A genuine read error (e.g. permissions) is returned so it is never mistaken
 // for "no pin".
 func readPinnedSource(keysDir string) (id string, hasPin bool, err error) {
-	data, err := os.ReadFile(filepath.Join(keysDir, secretKeySourceFile)) // #nosec G304 -- path is a fixed filename beneath the controller keys directory
+	data, err := fsx.ReadFile(filepath.Join(keysDir, secretKeySourceFile)) // path is a fixed filename beneath the controller keys directory
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", false, nil
@@ -504,7 +504,7 @@ func rawPrivateKeyBytes(raw any) ([]byte, bool) {
 // first use. The file is 0600 and its parent dir 0700.
 func loadOrCreateSecretKeyFile(keysDir string) ([]byte, error) {
 	path := filepath.Join(keysDir, secretKeyFile)
-	data, err := os.ReadFile(path) // #nosec G304 -- path is a fixed filename beneath the controller keys directory
+	data, err := fsx.ReadFile(path) // path is a fixed filename beneath the controller keys directory
 	if err == nil {
 		if len(data) < 32 {
 			return nil, fmt.Errorf("secret key file %s is too short (%d bytes)", path, len(data))
@@ -543,7 +543,7 @@ func loadOrCreateSecretKeyFile(keysDir string) ([]byte, error) {
 	}
 	if err := fsx.Replace(tmpPath, path); err != nil {
 		// A racing writer may have created it first; fall back to its contents.
-		if existing, rerr := os.ReadFile(path); rerr == nil && len(existing) >= 32 { // #nosec G304 -- path is a fixed filename beneath the controller keys directory
+		if existing, rerr := fsx.ReadFile(path); rerr == nil && len(existing) >= 32 { // path is a fixed filename beneath the controller keys directory
 			return existing[:32], nil
 		}
 		return nil, fmt.Errorf("write secret key: %w", err)

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/pkg/proto"
 	"golang.org/x/crypto/ssh"
@@ -570,7 +571,7 @@ func verifiedControllerHostKeyCallback(path, expectedFingerprint string, forceRe
 	if err != nil {
 		return nil, err
 	}
-	known, err := knownhosts.New(path)
+	known, err := fsx.Patiently(func() (ssh.HostKeyCallback, error) { return knownhosts.New(path) })
 	if err != nil {
 		return nil, fmt.Errorf("load controller known_hosts %s: %w", path, err)
 	}

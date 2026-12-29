@@ -603,7 +603,7 @@ func (a *AuditLog) HeadPath() string {
 
 // readAuditHead returns the head record at path, or nil when there is none.
 func readAuditHead(path string) (*AuditHead, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- fixed sidecar next to the audit log
+	data, err := fsx.ReadFile(path) // fixed sidecar next to the audit log
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil

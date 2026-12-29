@@ -238,7 +238,7 @@ func loadBookmarks(configDir string) []fmLoc {
 	if path == "" {
 		return nil
 	}
-	data, err := os.ReadFile(path) // #nosec G304 -- fixed file under the operator's config dir
+	data, err := fsx.ReadFile(path) // fixed file under the operator's config dir
 	if err != nil {
 		return nil
 	}

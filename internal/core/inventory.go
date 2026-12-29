@@ -361,7 +361,7 @@ func MergeInventory(base, fresh Inventory) Inventory {
 // LoadInventory reads the cached inventory from disk. Returns os.ErrNotExist
 // (wrapped) when no cache exists yet.
 func LoadInventory(configDir string) (Inventory, error) {
-	data, err := os.ReadFile(InventoryPath(configDir))
+	data, err := fsx.ReadFile(InventoryPath(configDir))
 	if err != nil {
 		return Inventory{}, err
 	}

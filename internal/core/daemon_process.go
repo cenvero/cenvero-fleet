@@ -127,7 +127,7 @@ func ClaimDaemon(configDir string) (*DaemonInstance, error) {
 // readDaemonVersion returns the release the daemon with that pid runs, or ""
 // if it did not say.
 func readDaemonVersion(configDir string, pid int) string {
-	data, err := os.ReadFile(daemonVersionPath(configDir)) // #nosec G304 -- fixed file inside the controller's own config dir
+	data, err := fsx.ReadFile(daemonVersionPath(configDir)) // fixed file inside the controller's own config dir
 	if err != nil {
 		return ""
 	}
@@ -154,7 +154,7 @@ func (d *DaemonInstance) Release() {
 
 // ReadDaemonPID returns the pid recorded in the config directory's pid file.
 func ReadDaemonPID(configDir string) (int, error) {
-	data, err := os.ReadFile(DaemonPIDPath(configDir)) // #nosec G304 -- fixed file inside the controller's own config dir
+	data, err := fsx.ReadFile(DaemonPIDPath(configDir)) // fixed file inside the controller's own config dir
 	if err != nil {
 		return 0, err
 	}

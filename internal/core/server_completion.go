@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/BurntSushi/toml"
 )
 
 // ServersPath is the folder with a record of each server.
@@ -64,7 +62,7 @@ func ServerCompletions(configDir string) []ServerCompletion {
 			continue
 		}
 		var s ServerRecord
-		if _, err := toml.DecodeFile(filepath.Join(dir, entry.Name()), &s); err != nil {
+		if _, err := decodeTOMLFile(filepath.Join(dir, entry.Name()), &s); err != nil {
 			continue // skip unreadable entries; completion must not fail
 		}
 		if s.Name == "" {

@@ -513,7 +513,7 @@ func (h *taskHub) load() {
 			continue
 		}
 		var file taskFile
-		data, err := os.ReadFile(h.path(id))
+		data, err := fsx.ReadFile(h.path(id))
 		if err == nil {
 			err = json.Unmarshal(data, &file)
 		}

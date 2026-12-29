@@ -231,7 +231,7 @@ const (
 // there is none yet.
 func ReadHelperStatus(configDir string) (HelperStatus, error) {
 	var status HelperStatus
-	data, err := os.ReadFile(HelperStatusPath(configDir)) // #nosec G304 -- fixed file inside the controller's own config dir
+	data, err := fsx.ReadFile(HelperStatusPath(configDir)) // fixed file inside the controller's own config dir
 	if err != nil {
 		if os.IsNotExist(err) {
 			return status, nil
@@ -354,7 +354,7 @@ func (h *HelperInstance) Release() {
 
 // ReadHelperPID returns the pid recorded in the helper's pid file.
 func ReadHelperPID(configDir string) (int, error) {
-	data, err := os.ReadFile(HelperPIDPath(configDir)) // #nosec G304 -- fixed file inside the controller's own config dir
+	data, err := fsx.ReadFile(HelperPIDPath(configDir)) // fixed file inside the controller's own config dir
 	if err != nil {
 		return 0, err
 	}

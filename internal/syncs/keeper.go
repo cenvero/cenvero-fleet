@@ -160,7 +160,7 @@ type keptFile struct {
 func Path(configDir string) string { return filepath.Join(configDir, "data", "syncs.json") }
 
 func readKept(path string) ([]kept, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- fixed file beneath the controller data directory
+	data, err := fsx.ReadFile(path) // fixed file beneath the controller data directory
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

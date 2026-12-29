@@ -6,7 +6,6 @@ package appfeatures
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"slices"
 	"sync"
 	"time"
@@ -73,7 +72,7 @@ type answer[T any] struct {
 func newAsked[T any](ctx context.Context, path string, ask func(context.Context, core.ServerRecord) (T, error), explain func(error) string, changed func()) *asked[T] {
 	a := &asked[T]{ctx: ctx, ask: ask, explain: explain, changed: changed, path: path, limit: askLimit, slots: make(chan struct{}, askAtOnce), rows: map[string]*answer[T]{}}
 	if path != "" {
-		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &a.rows) != nil { // #nosec G304 -- fixed file beneath the controller data directory
+		if data, err := fsx.ReadFile(path); err == nil && json.Unmarshal(data, &a.rows) != nil { // fixed file beneath the controller data directory
 			a.rows = map[string]*answer[T]{} // it is asked for again
 		}
 		for name, row := range a.rows {

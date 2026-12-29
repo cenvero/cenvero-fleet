@@ -6,9 +6,10 @@ package core
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // A backup holds the controller's key of its time. Once the servers accept only a
@@ -21,7 +22,7 @@ func keyMark(configDir string) string {
 	if err != nil || cfg.Crypto.PrimaryKey == "" {
 		return ""
 	}
-	data, err := os.ReadFile(filepath.Join(KeysPath(configDir), cfg.Crypto.PrimaryKey+".pub")) // #nosec G304 -- the controller's own public key
+	data, err := fsx.ReadFile(filepath.Join(KeysPath(configDir), cfg.Crypto.PrimaryKey+".pub")) // the controller's own public key
 	fields := strings.Fields(string(data))
 	if err != nil || len(fields) < 2 {
 		return ""

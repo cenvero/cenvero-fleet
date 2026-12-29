@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BurntSushi/toml"
 	"github.com/cenvero/fleet/internal/alerts"
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/store"
 	"github.com/cenvero/fleet/internal/transport"
@@ -331,7 +331,7 @@ func helperNotices(configDir string) []Notice {
 // A key that is missing or unreadable is not reported here: connecting
 // reports that itself.
 func keyNeedsPassphrase(path string) bool {
-	data, err := os.ReadFile(path) // #nosec G304 -- the controller's own key, inside its config dir
+	data, err := fsx.ReadFile(path) // the controller's own key, inside its config dir
 	if err != nil {
 		return false
 	}
@@ -384,7 +384,7 @@ func reverseServerCount(configDir string, cfg Config) int {
 			continue
 		}
 		var s ServerRecord
-		if _, err := toml.DecodeFile(filepath.Join(dir, entry.Name()), &s); err != nil {
+		if _, err := decodeTOMLFile(filepath.Join(dir, entry.Name()), &s); err != nil {
 			continue
 		}
 		mode := s.Mode

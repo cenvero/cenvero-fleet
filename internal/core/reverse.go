@@ -890,7 +890,7 @@ func (h *ReverseHub) agentKeyPath(serverName string) string {
 // readPinnedAgentKey returns the key pinned for serverName, or nil when none
 // is pinned yet.
 func (h *ReverseHub) readPinnedAgentKey(serverName string) (ssh.PublicKey, error) {
-	data, err := os.ReadFile(h.agentKeyPath(serverName)) // #nosec G304 -- path is the controller-configured public key file
+	data, err := fsx.ReadFile(h.agentKeyPath(serverName)) // path is the controller-configured public key file
 	if os.IsNotExist(err) {
 		return nil, nil
 	}

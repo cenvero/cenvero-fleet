@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/version"
 	"github.com/cenvero/fleet/pkg/proto"
 )
@@ -105,7 +106,7 @@ type KnownUpdate struct {
 // ReadKnownUpdate returns what the daemon last found. It contacts nothing.
 func ReadKnownUpdate(configDir string) KnownUpdate {
 	var cache homebrewHintCache
-	data, err := os.ReadFile(UpdateCachePath(configDir)) // #nosec G304 -- fixed file beneath the controller data directory
+	data, err := fsx.ReadFile(UpdateCachePath(configDir)) // fixed file beneath the controller data directory
 	if err != nil || json.Unmarshal(data, &cache) != nil {
 		return KnownUpdate{}
 	}

@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // CmdPolicyStore holds the dangerous-command policy: a list of deny patterns
@@ -101,7 +103,7 @@ func (s *CmdPolicyStore) load() error {
 // policy.
 func readCmdPolicy(path string) (cmdPolicyDocument, error) {
 	var doc cmdPolicyDocument
-	data, err := os.ReadFile(path) // #nosec G304 -- cmd-policy.json in the config dir
+	data, err := fsx.ReadFile(path) // cmd-policy.json in the config dir
 	if os.IsNotExist(err) {
 		return doc, nil
 	}

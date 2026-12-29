@@ -51,7 +51,7 @@ func Rewrite(path string, before, after []byte) (backup string, err error) {
 	if err := fill(tmp, after, info); err != nil {
 		return fail(err)
 	}
-	if now, err := os.ReadFile(target); err != nil || !bytes.Equal(now, before) { // #nosec G304 -- the user's own file, resolved above
+	if now, err := fsx.ReadFile(target); err != nil || !bytes.Equal(now, before) { // the user's own file, resolved above
 		return fail(fmt.Errorf("%s changed while it was being updated, so it was left alone; try again", path))
 	}
 	if err := fsx.Replace(tmp.Name(), target); err != nil {
@@ -70,7 +70,7 @@ func Remove(path string, content []byte, keep bool) (backup string, err error) {
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("%s is not a regular file", path)
 	}
-	if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, content) { // #nosec G304 -- the user's own file
+	if now, err := fsx.ReadFile(path); err != nil || !bytes.Equal(now, content) { // the user's own file
 		return "", fmt.Errorf("%s changed meanwhile, so it was left alone; try again", path)
 	}
 	if keep {
@@ -147,7 +147,7 @@ func Write(path string, content []byte) error {
 // there counts as missing: a file that cannot be read, or a symlink to
 // nowhere, is an error, never a reason to write a new file over it.
 func Read(path string) (content []byte, exists bool, err error) {
-	content, err = os.ReadFile(path) // #nosec G304 -- operator-selected file
+	content, err = fsx.ReadFile(path) // operator-selected file
 	if err == nil {
 		return content, true, nil
 	}
@@ -175,7 +175,7 @@ func hasMarkerLine(text, marker string) bool {
 // AppendOnce appends content to a file of the user, such as a shell rc file, if
 // marker isn't already present. Returns whether it added anything.
 func AppendOnce(path, marker, content string) (bool, error) {
-	existing, err := os.ReadFile(path) // #nosec G304 -- the operator's own shell rc file
+	existing, err := fsx.ReadFile(path) // the operator's own shell rc file
 	if err != nil && !os.IsNotExist(err) {
 		return false, err
 	}

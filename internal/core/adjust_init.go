@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/BurntSushi/toml"
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/internal/store"
@@ -452,7 +451,7 @@ func loadConfigToAdjust(path string) (Config, error) {
 			ListenAddress string `toml:"listen_address"`
 		} `toml:"runtime"`
 	}
-	if _, err := toml.DecodeFile(path, &written); err != nil {
+	if _, err := decodeTOMLFile(path, &written); err != nil {
 		return Config{}, fmt.Errorf("decode config: %w", err)
 	}
 	if cfg.Updates.Policy.Validate() != nil {

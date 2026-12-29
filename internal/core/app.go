@@ -201,7 +201,7 @@ var sharedConfig struct {
 // LoadConfigShared is LoadConfig, memoized per process on the file's content.
 // Config holds only value fields, so each caller gets an independent copy.
 func LoadConfigShared(path string) (Config, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- the controller's own config path
+	data, err := fsx.ReadFile(path) // the controller's own config path
 	if err != nil {
 		return LoadConfig(path) // same error (and os.IsNotExist behaviour) as before
 	}
@@ -217,7 +217,7 @@ func LoadConfigShared(path string) (Config, error) {
 		return cfg, err
 	}
 	// Only memoize if the file did not change while LoadConfig was reading it.
-	if again, rerr := os.ReadFile(path); rerr == nil && bytes.Equal(again, data) { // #nosec G304 -- same path as above
+	if again, rerr := fsx.ReadFile(path); rerr == nil && bytes.Equal(again, data) { // same path as above
 		sharedConfig.Lock()
 		sharedConfig.path, sharedConfig.data, sharedConfig.cfg = path, data, cfg
 		sharedConfig.Unlock()
@@ -451,7 +451,7 @@ func isServerRecordFile(entry os.DirEntry) bool {
 // A record that names another server than its file does is an error too:
 // saving it would write the other server's file.
 func decodeServerFile(path string) (ServerRecord, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- path is a record inside the controller's own servers directory
+	data, err := fsx.ReadFile(path) // path is a record inside the controller's own servers directory
 	if err != nil {
 		return ServerRecord{}, err
 	}
@@ -1190,7 +1190,7 @@ func (a *App) deleteServerRecord(name string, server *ServerRecord) (note string
 	// poll, a reconnect) cannot write the record back after it is removed.
 	err = withAdvisoryFileLock(a.serverRecordsLockPath(), func() error {
 		agentKey := filepath.Join(a.ConfigDir, "keys", "agents", name+".pub")
-		pinned, readErr := os.ReadFile(agentKey) // #nosec G304 -- a validated server name inside the controller's own config dir
+		pinned, readErr := fsx.ReadFile(agentKey) // a validated server name inside the controller's own config dir
 		if err := os.Remove(agentKey); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove its agent's pinned key (the server was kept): %w", err)
 		}

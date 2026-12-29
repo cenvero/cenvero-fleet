@@ -59,7 +59,7 @@ func InfoPath(configDir string) string { return filepath.Join(configDir, "data",
 // caller compares PID with the daemon that runs now.
 func ReadInfo(configDir string) (Info, error) {
 	var info Info
-	data, err := os.ReadFile(InfoPath(configDir)) // #nosec G304 -- fixed file inside the controller's own config dir
+	data, err := fsx.ReadFile(InfoPath(configDir)) // fixed file inside the controller's own config dir
 	if err != nil {
 		return info, err
 	}

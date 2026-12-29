@@ -123,7 +123,7 @@ func Path(configDir string) string { return filepath.Join(configDir, "data", "he
 
 func written(configDir string) map[string]string {
 	out := map[string]string{}
-	if data, err := os.ReadFile(Path(configDir)); err == nil { // #nosec G304 -- fixed file beneath the controller data directory
+	if data, err := fsx.ReadFile(Path(configDir)); err == nil { // fixed file beneath the controller data directory
 		_ = json.Unmarshal(data, &out) // one that is broken only means a question more
 	}
 	return out

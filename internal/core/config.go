@@ -147,7 +147,7 @@ func resolveConfigDir(goos, explicit string) string {
 	}
 	native := absConfigDirOrClean(platformDefaultConfigDir(goos, "", os.Getenv))
 	locator := filepath.Join(native, activeConfigFileName)
-	if data, err := os.ReadFile(locator); err == nil { // #nosec G304 -- locator is a fixed filename under the resolved user-native config directory
+	if data, err := fsx.ReadFile(locator); err == nil { // locator is a fixed filename under the resolved user-native config directory
 		active := strings.TrimSpace(string(data))
 		if filepath.IsAbs(active) && IsInitialized(active) {
 			return filepath.Clean(active)
@@ -206,7 +206,7 @@ func SaveActiveConfigDir(configDir string) error {
 // ClearActiveConfigDir removes the locator only when it names configDir.
 func ClearActiveConfigDir(configDir string) error {
 	locator := filepath.Join(DefaultConfigDir(""), activeConfigFileName)
-	data, err := os.ReadFile(locator) // #nosec G304 -- locator is a fixed filename under the resolved user-native config directory
+	data, err := fsx.ReadFile(locator) // locator is a fixed filename under the resolved user-native config directory
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -306,7 +306,7 @@ func LoadConfigStrict(path string) (Config, error) {
 // loadConfigFile decodes path and fills in defaults. unknown lists the keys
 // the decoder did not use, made safe to print.
 func loadConfigFile(path string) (cfg Config, unknown []string, err error) {
-	md, err := toml.DecodeFile(path, &cfg)
+	md, err := decodeTOMLFile(path, &cfg)
 	if err != nil {
 		return Config{}, nil, fmt.Errorf("decode config: %w", err)
 	}
@@ -577,7 +577,7 @@ func StampLastSeenVersion(configPath string, cfg Config) {
 		return
 	}
 	defer release()
-	data, err := os.ReadFile(configPath) // #nosec G304 -- the controller's own config file
+	data, err := fsx.ReadFile(configPath) // the controller's own config file
 	if err != nil {
 		return
 	}
@@ -1289,7 +1289,7 @@ func WriteExport(path string, export ConfigExport) error {
 }
 
 func ReadExport(path string) (ConfigExport, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- path is an operator-selected export or verified controller directory
+	data, err := fsx.ReadFile(path) // path is an operator-selected export or verified controller directory
 	if err != nil {
 		return ConfigExport{}, fmt.Errorf("read config export: %w", err)
 	}

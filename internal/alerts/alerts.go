@@ -73,7 +73,7 @@ func (s *Store) Get(id string) (Alert, error) {
 	if err := validateAlertID(id); err != nil {
 		return Alert{}, fmt.Errorf("read alert: %w", err)
 	}
-	data, err := os.ReadFile(filepath.Join(s.dir, id+".json")) // #nosec G304 -- alert ID is strict-charset validated before joining under the alert store
+	data, err := fsx.ReadFile(filepath.Join(s.dir, id+".json")) // alert ID is strict-charset validated before joining under the alert store
 	if err != nil {
 		return Alert{}, fmt.Errorf("read alert: %w", err)
 	}
@@ -234,7 +234,7 @@ func (s *Store) ListFiltered(server, severity string) ([]Alert, error) {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(s.dir, entry.Name()))
+		data, err := fsx.ReadFile(filepath.Join(s.dir, entry.Name()))
 		if err != nil {
 			return nil, fmt.Errorf("read alert: %w", err)
 		}

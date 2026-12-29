@@ -1369,7 +1369,7 @@ func retiredKeyServersPath(configDir string) string {
 // cannot trust is an error: it is the only record of who trusts which key.
 func loadRetiredKeyServers(configDir string) ([]retiredKeyServer, error) {
 	path := retiredKeyServersPath(configDir)
-	data, err := os.ReadFile(path) // #nosec G304 -- fixed file inside the controller's own config dir
+	data, err := fsx.ReadFile(path) // fixed file inside the controller's own config dir
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -1759,7 +1759,7 @@ func writeRotationState(path string, data []byte) error {
 // be the only record of a key some server accepts.
 func loadKeyRotationJournal(configDir string) (*keyRotationJournal, error) {
 	path := keyRotationJournalPath(configDir)
-	data, err := os.ReadFile(path) // #nosec G304 -- fixed file inside the controller's own config dir
+	data, err := fsx.ReadFile(path) // fixed file inside the controller's own config dir
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -2037,7 +2037,7 @@ func restoreActiveKeyFiles(rotationDir, targetDir string) error {
 }
 
 func readPublicKeyLine(path string) (string, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- path names fixed controller public key material selected by rotation logic
+	data, err := fsx.ReadFile(path) // path names fixed controller public key material selected by rotation logic
 	if err != nil {
 		return "", err
 	}

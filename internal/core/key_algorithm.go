@@ -149,7 +149,7 @@ func (a *App) controllerAuthorizedKeys() ([]byte, error) {
 // being left out: an agent install must never get the primary line alone when
 // it was meant to get a key it can always read next to it.
 func authorizedKeysFor(keysDir string, cc CryptoConfig, requirePrevious bool) ([]byte, error) {
-	primary, err := os.ReadFile(filepath.Join(keysDir, cc.PrimaryKey+".pub")) // #nosec G304 -- fixed controller public key beneath the config dir
+	primary, err := fsx.ReadFile(filepath.Join(keysDir, cc.PrimaryKey+".pub")) // fixed controller public key beneath the config dir
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +157,7 @@ func authorizedKeysFor(keysDir string, cc CryptoConfig, requirePrevious bool) ([
 	if previous == "" || previous == cc.PrimaryKey {
 		return primary, nil
 	}
-	old, err := os.ReadFile(filepath.Join(keysDir, previous+".pub")) // #nosec G304 -- fixed controller public key beneath the config dir
+	old, err := fsx.ReadFile(filepath.Join(keysDir, previous+".pub")) // fixed controller public key beneath the config dir
 	if err != nil {
 		if os.IsNotExist(err) && !requirePrevious {
 			return primary, nil
@@ -192,7 +192,7 @@ func controllerKeyType(name string) string {
 
 // readPublicKey parses the first key of an authorized_keys-format file.
 func readPublicKey(path string) (ssh.PublicKey, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- controller or server key file chosen by the operator's config
+	data, err := fsx.ReadFile(path) // controller or server key file chosen by the operator's config
 	if err != nil {
 		return nil, err
 	}

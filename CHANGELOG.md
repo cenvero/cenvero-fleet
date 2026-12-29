@@ -280,6 +280,8 @@ Read this list before you upgrade if scripts call `fleet`.
 
 - **A backup can be restored on a new computer** without `fleet init` before it. `fleet config restore` was refused there, and into another folder it
   left paths that led to the old computer, so the servers' identities were not found any more.
+- **On Windows a server was left out at times,** and a terminal said "unknown server", when one fleet process read a file in the moment in which
+  another one saved it. Fleet now waits a moment for its own files: settings, servers, known identities, runs and all the others.
 - **`fleet svc start|stop|restart|enable|disable`** are in the audit log, also when they fail.
 - **Last seen.** For a server that is down, "last seen" showed when fleet last tried to reach it, not when
   it last answered.

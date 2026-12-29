@@ -17,3 +17,6 @@ import (
 func heldOpen(err error) bool {
 	return errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION)
 }
+
+// refused reports whether err is the one that can also mean a lasting refusal.
+func refused(err error) bool { return errors.Is(err, windows.ERROR_ACCESS_DENIED) }

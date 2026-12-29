@@ -146,7 +146,7 @@ func TokensPath(configDir string) string {
 
 func (s *TokenStore) read() (tokensDocument, error) {
 	doc := tokensDocument{Tokens: map[string]Token{}}
-	data, err := os.ReadFile(s.path)
+	data, err := fsx.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return doc, nil

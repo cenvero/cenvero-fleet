@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/cenvero/fleet/internal/alerts"
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/fsx"
 )
 
 // The Fleet overview is strictly read-only: it is served from GET endpoints
@@ -161,7 +161,7 @@ func (s *Server) pathRedactor(servers []core.ServerRecord) func(string) string {
 // "no tags" for a file it cannot read or decode, which would look like a
 // fleet without tags.
 func tagsFileError(configDir string) error {
-	data, err := os.ReadFile(core.TagsPath(configDir))
+	data, err := fsx.ReadFile(core.TagsPath(configDir))
 	if errors.Is(err, fs.ErrNotExist) || (err == nil && len(data) == 0) {
 		return nil
 	}

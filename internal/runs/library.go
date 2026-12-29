@@ -44,7 +44,7 @@ type libraryDocument struct {
 
 func (l Library) read() (libraryDocument, error) {
 	var doc libraryDocument
-	data, err := os.ReadFile(l.Path)
+	data, err := fsx.ReadFile(l.Path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return doc, nil
 	}

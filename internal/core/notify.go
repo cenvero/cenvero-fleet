@@ -171,7 +171,7 @@ func (s *NotifyStore) withWriteLock(fn func() error) error {
 
 func (s *NotifyStore) read() (notifyDocument, error) {
 	doc := notifyDocument{}
-	data, err := os.ReadFile(s.path)
+	data, err := fsx.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return doc, nil

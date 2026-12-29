@@ -7,3 +7,5 @@ package fsx
 
 // heldOpen is false here: a file that is open can be replaced.
 func heldOpen(error) bool { return false }
+
+func refused(error) bool { return false }

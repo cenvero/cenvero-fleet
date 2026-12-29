@@ -38,7 +38,7 @@ func TagGroupsPath(configDir string) string { return filepath.Join(configDir, "d
 // TagGroups returns the groups.
 func TagGroups(configDir string) ([]TagGroup, error) {
 	groups := []TagGroup{}
-	data, err := os.ReadFile(TagGroupsPath(configDir)) // #nosec G304 -- fixed file beneath the controller data directory
+	data, err := fsx.ReadFile(TagGroupsPath(configDir)) // fixed file beneath the controller data directory
 	if errors.Is(err, os.ErrNotExist) {
 		return groups, nil
 	}

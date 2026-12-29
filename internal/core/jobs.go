@@ -195,7 +195,7 @@ func (s *JobStore) withWriteLock(fn func() error) error {
 
 func (s *JobStore) read() (jobsDocument, error) {
 	doc := jobsDocument{}
-	data, err := os.ReadFile(s.path)
+	data, err := fsx.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return doc, nil
