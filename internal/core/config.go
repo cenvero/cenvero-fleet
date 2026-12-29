@@ -768,6 +768,9 @@ type RestoreResult struct {
 	// PreviousDir is where the config directory that the restore replaced was
 	// kept; empty when there was none.
 	PreviousDir string `json:"previous_dir,omitempty"`
+	// MadeFor is the config directory the backup was made of, when it is another
+	// one: the paths in the configuration lead to ConfigDir now.
+	MadeFor string `json:"made_for,omitempty"`
 }
 
 // RestoreBackup replaces outputDir with the contents of the backup archive at
@@ -846,6 +849,10 @@ func restoreBackupWithLimits(inputPath, outputDir string, limits restoreLimits, 
 	if err := validateRestoredTree(stage, version.Version); err != nil {
 		return RestoreResult{}, err
 	}
+	madeFor, err := moveStoredPaths(stage, absOutput)
+	if err != nil {
+		return RestoreResult{}, fmt.Errorf("prepare the restored configuration (nothing was changed): %w", err)
+	}
 	if err := syncRestoreTree(stage); err != nil {
 		return RestoreResult{}, fmt.Errorf("sync restore staging tree: %w", err)
 	}
@@ -863,7 +870,7 @@ func restoreBackupWithLimits(inputPath, outputDir string, limits restoreLimits, 
 	if err != nil {
 		return RestoreResult{}, err
 	}
-	result := RestoreResult{ConfigDir: absOutput}
+	result := RestoreResult{ConfigDir: absOutput, MadeFor: madeFor}
 	if keptPrevious {
 		result.PreviousDir = previous
 		keepBackupList(previous, absOutput)

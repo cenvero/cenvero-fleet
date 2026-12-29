@@ -462,6 +462,41 @@ func TestConfigRestorePrintsThePreviousDirectory(t *testing.T) {
 	}
 }
 
+// Somebody whose computer is gone has a backup and a fleet that was never set up.
+func TestConfigRestoreWorksWithoutInit(t *testing.T) {
+	dir := newServerCommandTestConfig(t)
+	archive := filepath.Join(t.TempDir(), "b.tar.gz")
+	if _, err := core.Backup(dir, core.BackupOptions{OutputPath: archive}); err != nil {
+		t.Fatal(err)
+	}
+	fresh := filepath.Join(t.TempDir(), "new", "fleet")
+	out, err := runFleetIn(t, fresh, "config", "restore", archive)
+	if err != nil || strings.Contains(out, ".pre-restore-") {
+		t.Fatalf("restore: %v\n%s", err, out)
+	}
+	if !core.IsInitialized(fresh) {
+		t.Error("the restored folder is no configuration")
+	}
+	if out, err := runFleetIn(t, fresh, "config", "validate"); err != nil {
+		t.Errorf("validate: %v\n%s", err, out)
+	}
+	if text, err := os.ReadFile(core.ConfigPath(fresh)); err != nil || strings.Contains(string(text), dir) || !strings.Contains(out, dir) {
+		t.Errorf("the restored configuration leads to the old computer (%v), or it is not said: %s", err, out)
+	}
+	// What is no backup leaves nothing behind.
+	junk := filepath.Join(t.TempDir(), "junk.tar.gz")
+	if err := os.WriteFile(junk, []byte("no archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "fleet")
+	if out, err := runFleetIn(t, other, "config", "restore", junk); err == nil {
+		t.Errorf("junk was restored: %s", out)
+	}
+	if core.IsInitialized(other) {
+		t.Error("a failed restore left a configuration")
+	}
+}
+
 // The sudo hints for `update apply` say that a root run against a user's
 // config dir has to be rolled back as root too.
 func TestUpdateApplySudoNote(t *testing.T) {

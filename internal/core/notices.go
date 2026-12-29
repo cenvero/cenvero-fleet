@@ -126,6 +126,14 @@ func CollectNotices(configDir string) []Notice {
 			Fix:    "fleet key migrate",
 		})
 	}
+	if current, known := BackupHasCurrentKey(configDir); known && !current {
+		notices = append(notices, Notice{
+			ID: "backup-old-key", Severity: NoticeWarning,
+			Title:  "The newest backup has a key that your servers no longer accept",
+			Detail: "The controller key was changed after that backup was made. It would bring back your servers and settings, but could not sign in to the servers. Make a new one and keep it in a safe place.",
+			Fix:    "fleet backup",
+		})
+	}
 	if names := classicalKEXServers(configDir); len(names) > 0 {
 		shown := names
 		if len(shown) > 8 {

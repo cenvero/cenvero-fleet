@@ -129,8 +129,14 @@ func NewRootCommand() *cobra.Command {
 			}
 		}
 		if !core.IsInitialized(configDir) {
+			// A backup is what is left when the computer is lost, so it can be
+			// restored where fleet was never set up. Over a configuration that is
+			// there, everything below counts as for any other command.
+			if cmd.Name() == "restore" && cmd.HasParent() && cmd.Parent().Name() == "config" {
+				return enforceToken(cmd, configDir, tokenID)
+			}
 			fmt.Fprintf(cmd.ErrOrStderr(), "Fleet is not initialized yet.\n")
-			fmt.Fprintf(cmd.ErrOrStderr(), "Run 'fleet init' first to set up the controller.\n")
+			fmt.Fprintf(cmd.ErrOrStderr(), "Run 'fleet init' first to set up the controller, or 'fleet config restore <file>' if you have a backup.\n")
 			os.Exit(1)
 		}
 		// Notices (an update is available, a config migration is pending, a
@@ -3095,7 +3101,8 @@ func newConfigCommand(configDir *string) *cobra.Command {
 			"of them runs, the restore refuses and changes nothing. The background helper is\n" +
 			"stopped for it; the next fleet command starts it again.\n\n" +
 			"The archive is checked first. The directory it replaces is kept beside it, as\n" +
-			"<config-dir>.pre-restore-<time>.",
+			"<config-dir>.pre-restore-<time>.\n\n" +
+			"On a new computer this works at once, without `fleet init`.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			result, err := core.RestoreBackupKeepingPrevious(args[0], *configDir)
@@ -3103,6 +3110,9 @@ func newConfigCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Restored %s from %s\n", result.ConfigDir, args[0])
+			if result.MadeFor != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "The backup was made of %s; its paths lead to the new place now. Paths outside of it, such as folders that are kept the same, stay as they were.\n", safetext.Terminal(result.MadeFor, false))
+			}
 			if result.PreviousDir != "" {
 				fmt.Fprintf(cmd.OutOrStdout(), "The configuration it replaced is kept in %s (it holds the previous keys and secrets; delete it once the restore is verified).\n", result.PreviousDir)
 			}
@@ -3284,6 +3294,9 @@ it refuses while any server still needs the previous key.`,
 				if err != nil {
 					return err
 				}
+				if result.OldKeyRetired {
+					adviseBackup(progress, app.ConfigDir)
+				}
 				return writeJSON(cmd, result)
 			}
 			if !app.Config.Crypto.PostQuantumKey() && !yes {
@@ -3305,6 +3318,9 @@ it refuses while any server still needs the previous key.`,
 			result, err := app.MigrateToPostQuantumKeyContext(ctx, progress)
 			if err != nil {
 				return err
+			}
+			if result.OldKeyRetired {
+				adviseBackup(progress, app.ConfigDir)
 			}
 			return writeJSON(cmd, result)
 		},
@@ -3396,6 +3412,7 @@ reverse-mode server left out has to be enrolled again.`,
 				}
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: left out because they could not be reached: %s. They still trust the retired key; fleet moves them to the new one when they are back.\n", strings.Join(names, ", "))
 			}
+			adviseBackup(cmd.ErrOrStderr(), app.ConfigDir)
 			return writeJSON(cmd, result)
 		},
 	}
@@ -5849,4 +5866,12 @@ func dsnFromFlags(cmd *cobra.Command, valueFlag, value, fileFlag, file string) (
 		return "", fmt.Errorf("--%s: no DSN in %s", fileFlag, file)
 	}
 	return dsn, nil
+}
+
+// adviseBackup says after a change of the controller key that the backups from
+// before cannot sign in to the servers.
+func adviseBackup(w io.Writer, configDir string) {
+	if current, _ := core.BackupHasCurrentKey(configDir); !current {
+		fmt.Fprintln(w, "Make a new backup now with 'fleet backup': one from before has the old key, which your servers no longer accept.")
+	}
 }

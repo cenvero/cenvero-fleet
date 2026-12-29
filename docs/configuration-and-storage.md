@@ -294,6 +294,10 @@ fleet console stop
 fleet config restore /path/to/fleet-backup.tar.gz
 ```
 
+**On a new computer:** install fleet and run only the last line. No `fleet init` is needed before. The paths in the configuration are adjusted to the new place, also between Windows, macOS and Linux. Check the ones outside the config directory yourself: your own key files, folders that are kept the same, and a folder for backups.
+
+**After a change of the key, make a new backup.** After `fleet key rotate`, or once `fleet key migrate` has retired the old key, the servers accept only the new one. A backup from before still brings back your servers and settings, but it can't sign in to them. `fleet errors` says so, and scheduled backups make a new one by themselves.
+
 - While the daemon or a background console uses the directory, the restore refuses, says so and changes nothing, on every system. It never stops them itself, as they may be in the middle of something. The background helper is stopped for it. Open the app or run `fleet start` afterwards.
 - On Windows it fails, and changes nothing, while another program has a file of the directory open. Close it and try again.
 - The archive is checked first. One that is not a fleet backup, or that was last used by a newer fleet, is refused and nothing changes.

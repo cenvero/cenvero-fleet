@@ -56,10 +56,11 @@ What to do, in this order. It takes a few minutes, and your servers keep running
    from v2.7.0 or older goes on working, without post-quantum protection.
 7. **Choose the post-quantum key** with `fleet key migrate` once you are sure that you stay with this release: v2.7.0 can't
    use such a key. The old key stays valid until every server has the new one, and then is retired by itself.
-   Keep its file: it still opens your stored secrets.
+   Keep its file: it still opens your stored secrets. **Then make a new backup:** the one from step 1 has the old key, which your servers no longer accept.
 
 **Going back:** `fleet update rollback` undoes step 3 where `fleet update apply` did it. `--allow-downgrade` can't go to v2.7.0
-or older. If something is missing afterwards, restore the backup from step 1.
+or older. If something is missing afterwards, restore the backup from step 1. Both work only before step 7: v2.7.0 can't use the new key,
+and the old one is gone from the servers.
 
 ### Added
 
@@ -276,6 +277,8 @@ Read this list before you upgrade if scripts call `fleet`.
 
 ### Fixed
 
+- **A backup can be restored on a new computer** without `fleet init` before it. `fleet config restore` was refused there, and into another folder it
+  left paths that led to the old computer, so the servers' identities were not found any more.
 - **`fleet svc start|stop|restart|enable|disable`** are in the audit log, also when they fail.
 - **Last seen.** For a server that is down, "last seen" showed when fleet last tried to reach it, not when
   it last answered.

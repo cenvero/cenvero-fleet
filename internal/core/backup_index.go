@@ -36,6 +36,8 @@ type BackupRecord struct {
 	Bytes   int64     `json:"bytes"`
 	// Scheduled: nobody asked for it, so it may be deleted for a newer one.
 	Scheduled bool `json:"scheduled,omitempty"`
+	// Key is the keyMark of the key in it.
+	Key string `json:"key,omitempty"`
 
 	there bool
 }
@@ -122,7 +124,7 @@ func changeBackups(configDir string, change func(*BackupIndex) error) error {
 // RecordBackup adds a backup to the list. Best effort: the file is there either
 // way.
 func RecordBackup(configDir string, result BackupResult, scheduled bool) BackupRecord {
-	record := BackupRecord{File: result.OutputPath, Created: result.CreatedAt, Bytes: result.SizeBytes, Scheduled: scheduled}
+	record := BackupRecord{File: result.OutputPath, Created: result.CreatedAt, Bytes: result.SizeBytes, Scheduled: scheduled, Key: keyMark(configDir)}
 	_ = changeBackups(configDir, func(index *BackupIndex) error {
 		index.Backups = append(slices.DeleteFunc(index.Backups, func(b BackupRecord) bool { return b.File == record.File }), record)
 		return nil
@@ -258,6 +260,10 @@ func scheduledBackupDue(configDir string, now time.Time) bool {
 		return true // the run reports it
 	}
 	at, ok := index.Schedule.Next(index.Backups)
+	// After a change of the key one is made at once, unless that has just failed.
+	if current, known := BackupHasCurrentKey(configDir); ok && known && !current && (index.Schedule.Error == "" || now.Sub(index.Schedule.Tried) > time.Hour) {
+		return true
+	}
 	// One from the future is from before the clock was set back.
 	return ok && (!now.Before(at) || at.Sub(now) > 8*24*time.Hour)
 }
