@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/cenvero/fleet/internal/testutil"
@@ -43,6 +44,13 @@ func newTestServer(t *testing.T) (*Server, *httptest.Server) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	// As Serve does when it ends: a transfer still writes its audit entry after the
+	// file is there, and the folder of the test must not be deleted under it.
+	t.Cleanup(func() {
+		if !s.bg.stop(20 * time.Second) {
+			t.Error("a transfer goes on after the test")
+		}
+	})
 	ts := httptest.NewServer(s.routes())
 	t.Cleanup(ts.Close)
 	return s, ts
