@@ -512,6 +512,34 @@ func serveBootstrapTestExec(channels <-chan ssh.NewChannel) (string, error) {
 	return payload.Command, nil
 }
 
+// Whoever gives up while a server is silent gets their own reason back, and at
+// once, not that of the socket.
+func TestSSHBootstrapExecutorGivesUpDuringTheHandshake(t *testing.T) {
+	silent := func(context.Context, string, string) (net.Conn, error) {
+		client, server := net.Pipe()
+		t.Cleanup(func() { _ = server.Close() })
+		return client, nil
+	}
+	req := bootstrapTestRequest(t)
+	for range 25 { // which of the two clocks is first differs
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+		err := (sshBootstrapExecutor{networkDialContext: silent}).Bootstrap(ctx, req)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("after the deadline: %v", err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	started := time.Now()
+	if err := (sshBootstrapExecutor{networkDialContext: silent}).Bootstrap(ctx, req); !errors.Is(err, context.Canceled) {
+		t.Fatalf("after cancelling: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("it took %s to notice", elapsed)
+	}
+}
+
 func TestSSHBootstrapExecutorCancellationInterruptsChannelOpen(t *testing.T) {
 	clientConn, serverDone := startBootstrapTestSSHServer(t, func(conn *ssh.ServerConn, _ <-chan ssh.NewChannel) error {
 		return conn.Wait()

@@ -1049,8 +1049,18 @@ func (e sshBootstrapExecutor) connect(ctx context.Context, req BootstrapRequest,
 	if err := rawConn.SetDeadline(handshakeDeadline); err != nil {
 		return nil, fmt.Errorf("set bootstrap ssh handshake deadline: %w", err)
 	}
+	// The deadline covers a slow server; a caller that gives up earlier is noticed
+	// by closing the connection, which ends the handshake at once.
+	stopCancel := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
 	sshConn, chans, reqs, err := ssh.NewClientConn(rawConn, address, config)
+	if !stopCancel() && err == nil {
+		_ = sshConn.Close()
+		err = errors.New("the connection was closed")
+	}
 	if err != nil {
+		if ctxErr := transport.ContextError(ctx); ctxErr != nil {
+			err = fmt.Errorf("%w: %w", ctxErr, err)
+		}
 		return nil, fmt.Errorf("establish bootstrap ssh connection to %s: %w", address, err)
 	}
 	if req.ObserveKeyExchange != nil {

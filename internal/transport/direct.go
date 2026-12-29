@@ -248,7 +248,7 @@ func (c Connector) DialContext(ctx context.Context, target ServerTarget) (*Sessi
 	}
 	if err != nil {
 		_ = rawConn.Close()
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr := ContextError(ctx); ctxErr != nil {
 			err = fmt.Errorf("%w: %w", ctxErr, err)
 		}
 		if skipped != nil {
@@ -294,6 +294,19 @@ func (c Connector) DialContext(ctx context.Context, target ServerTarget) (*Sessi
 	// of its own replaces this one.
 	session.stopKeepalive = StartKeepalive(client, dialKeepaliveInterval, dialKeepaliveMaxMissed, nil)
 	return session, nil
+}
+
+// ContextError is why ctx ended, or nil. A socket whose deadline is that of ctx
+// can time out a moment before ctx says so itself, so a deadline that has passed
+// counts, too.
+func ContextError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 // LoadFallbackSigners returns primary followed by the keys at extraPaths, in
