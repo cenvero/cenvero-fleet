@@ -213,6 +213,8 @@ public sealed partial class FilesPanel : UserControl
     /// <summary>It is only read again, and nobody is on the way to anywhere.</summary>
     private bool isAgain;
     private Task<bool>? loading;
+    /// <summary>For the pictures: the folder is still on its way.</summary>
+    internal bool IsLoading => loading is { IsCompleted: false };
     private Task<bool> Way(string server, string? path) => started ? Load(new(server, path ?? ""), How.New, isStart: path is null && server.Length > 0) : Task.FromResult(Wait(server, path));
     private bool Wait(string server, string? path) { if (path is not null || now.Server != server) (now, wanted) = (new(server, ""), path); return false; }
     /// <summary>To a folder of the place that is shown.</summary>

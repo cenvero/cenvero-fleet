@@ -293,6 +293,7 @@ internal static class Snapshots
                 var isLate = false;
                 for (var i = 0; i < 50 && window.open is { } dialog && !(dialog.IsLoaded && dialog.ActualHeight > 0); i++) { isLate = true; await Task.Delay(100); }
                 if (isLate || window.open is not null) await Task.Delay(500);
+                await Settle(window);
                 await Shoot(window.Handle, Path.Combine(folder, name + again + ".png"), name, silent, Icons(window), (picture, frame) => RowsInSight.Judge(window, picture, frame, name, silent));
                 Listen(window.Content, name, silent);
                 Scene = $"after {name}";
@@ -1067,6 +1068,7 @@ internal static class Snapshots
                     await At(page);
                     if (page == "servers") model.Mark(["db-01"]);
                     await Task.Delay(500);
+                    await Settle(window);
                     await Shoot(window.Handle, Path.Combine(folder, $"w{width}-{page.Replace(':', '-')}{(light ? "-light" : "")}.png"), $"{page} at {width}", wrong, Icons(window), (picture, frame) => RowsInSight.Judge(window, picture, frame, $"{page} at {width}", wrong));
                     model.Mark([]);
                 }
@@ -1078,6 +1080,19 @@ internal static class Snapshots
         Stand(window, 1440, 940);
         window.Go("home");
         await Task.Delay(300);
+    }
+
+    /// <summary>Waits until every folder is there and no more lines come. A picture taken before that shows empty lists on a slow machine.</summary>
+    private static async Task Settle(MainWindow window)
+    {
+        var before = -1;
+        for (var i = 0; i < 30; i++)
+        {
+            var now = All<Views.FilesPanel>(window.Content).Exists(p => p.IsLoading) ? -1 : RowsInSight.Of(window).Count;
+            if (now >= 0 && now == before) return;
+            before = now;
+            await Task.Delay(200);
+        }
     }
 
     private static List<T> All<T>(DependencyObject? item) where T : DependencyObject
