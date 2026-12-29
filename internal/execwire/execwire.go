@@ -189,15 +189,25 @@ func (in *input) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// hangUpWait is how long Serve waits for the peer to hang up; tests shorten it.
+var hangUpWait = 5 * time.Second
+
 // Serve runs a command for the peer behind r and w, and returns run's result
 // once the peer has been told. run's context ends when the peer goes away.
+//
+// A command may end while its input is still on the way. Whoever closes a TCP
+// connection with something unread in it resets it, and the peer loses what it has
+// not read yet: the last output and the exit code. So Serve takes what still comes
+// until the peer hangs up, as Run's callers do once they have the code.
 func Serve(ctx context.Context, r io.Reader, w io.Writer, run func(context.Context, Stdio) (int, error)) (int, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	out := &sender{w: w}
 	in := newInput(func(n uint32) { _ = out.sendNumber(kindCredit, n) })
 	defer in.end()
+	gone := make(chan struct{}) // the peer has hung up
 	go func() {
+		defer close(gone)
 		defer cancel()
 		defer in.end()
 		messages := receiver{r: r}
@@ -233,10 +243,17 @@ func Serve(ctx context.Context, r io.Reader, w io.Writer, run func(context.Conte
 		if data, jsonErr := json.Marshal(failure); jsonErr == nil && len(data) <= maxData {
 			_ = out.send(kindError, data)
 		}
-		return code, err
+	} else {
+		_ = out.sendNumber(kindExit, uint32(code)) // #nosec G115 -- an exit code
 	}
-	_ = out.sendNumber(kindExit, uint32(code)) // #nosec G115 -- an exit code
-	return code, nil
+	limit := time.NewTimer(hangUpWait)
+	defer limit.Stop()
+	select {
+	case <-gone:
+	case <-ctx.Done():
+	case <-limit.C:
+	}
+	return code, err
 }
 
 // credits counts the input Run may still send.

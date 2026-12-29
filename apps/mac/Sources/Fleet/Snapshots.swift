@@ -380,7 +380,11 @@ enum Snapshots {
                 size(width, height); open(); await pause()
                 if abs(window.frame.width - width) > 1 || abs(window.frame.height - height) > 1 { large.append("\(name) at \(Int(width)) is \(window.frame.size)") }
                 // Lists that belong to no page that is open.
-                if let content = window.contentView, name == "Home" || name == "Rules", !tables(content).isEmpty { left.append("\(name) at \(Int(width))") }
+                if name == "Home" || name == "Rules" {
+                    // It fades out, which takes a slow machine longer. What stays is what is wrong.
+                    for _ in 0..<30 where !tables(window.contentView).isEmpty { await pause(50) }
+                    if !tables(window.contentView).isEmpty { left.append("\(name) at \(Int(width))") }
+                }
             }
         }
         check("every page fits into every size", large.isEmpty, large.joined(separator: ", "))

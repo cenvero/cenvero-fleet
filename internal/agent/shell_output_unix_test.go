@@ -186,9 +186,8 @@ func TestAnEndedShellIsNotKeptForEver(t *testing.T) {
 		case <-time.After(shellTestWait):
 			t.Fatal("still waiting for the client")
 		}
-		if storedSession(id) != nil || !ch.wasClosed() {
-			t.Error("the session is still there")
-		}
+		// The channel is closed a moment after the session has ended.
+		waitUntil(t, "the session and its channel to be gone", func() bool { return storedSession(id) == nil && ch.wasClosed() })
 	})
 	t.Run("never confirms", func(t *testing.T) {
 		id := newTestSessionID(t)
