@@ -578,8 +578,8 @@ the transfers dock. The same secure transfer engine runs underneath.
 Control does not reimplement commands. Each run starts the `fleet` binary itself as a
 child process with this controller's `--config-dir` and the token the UI was started
 with (`--token` or `FLEET_TOKEN`), so **RBAC, command policy, redaction, confirmations
-and the audit log behave exactly as in a terminal**. A scoped token's limits apply to
-every run, and a denied command shows the same `denied: …` message. The UI also writes a
+and the audit log behave exactly as in a terminal**. A command started here never uses the controller's
+own files, dot-files or program folders as its local side, with or without a token. The UI also writes a
 `webui.command` audit entry per run (the command path only; arguments can carry secrets
 and the child audits its own action).
 
@@ -622,4 +622,6 @@ controller's config directory (keys, tokens, databases), the backups of it and w
 config restore` has put aside, including through symlinks. It reads regular files only.
 With `--control` or `--terminal` on, the session token is the boundary: it can run
 fleet commands and open shells with the authority of the `fleet file ui` invocation, so
-start the UI with a scoped `--token` to bound it, and keep the printed URL private.
+keep the printed URL private. A scoped token cannot open the web UI at all, because its *Local*
+source is every other file of the user it runs as; `fleet file list`, `upload` and `download` work
+with such a token. Under any other token the UI ends as soon as that token is revoked or expires.

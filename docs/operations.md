@@ -212,7 +212,8 @@ and re-running it restarts the agent. What it needs and does:
 
 - **The target must run systemd**, and needs `curl` or `wget` and access to GitHub releases. A target
   without systemd is refused before anything on it changes.
-- **`--agent-binary <file>`** uploads a local agent instead of the signed release. A build in `dist/`
+- **`--agent-binary <file>`** uploads a local agent instead of the signed release. It has to be a
+  Linux program for amd64, arm64 or armv7. A build in `dist/`
   is used only when you name it. A development build of the controller has no release to
   download and uploads the agent built next to it.
 - **The target's sshd** must offer a key exchange and a host-key signature newer than SHA-1. One with
@@ -840,15 +841,21 @@ unscoped admin token is unrestricted). Token IDs are stored hashed at rest.
 - `--read-only-default` also refuses the changing parts of commands that mostly read: `port open` and
   `port close`, `drift capture`, and `alerts ack`, `suppress` and `unsuppress`.
 - A server-scoped token can never run `server add` or `server remove`, and no scoped token can run
-  `audit` or edit a file interactively.
+  `audit`, edit a file interactively, open the web file manager (`file ui`) or send an agent of its own
+  with `server bootstrap --agent-binary`.
+- A token that is revoked, or whose time is over, also ends what goes on for long: `tunnel`, `sync`, `ssh`, `top`,
+  followed logs, `dashboard`, the file managers and a console that was started with it.
 
 A scoped token also cannot use the controller's own files as the local side of a command: the
 configuration directory (token store, secrets, policies, server records), private keys,
 `known_hosts`, data, logs and databases, the backups of all that wherever they are, and what `fleet config
 restore` has put aside are refused as a source or destination for `file
-upload`/`download`, `sync`, `service logs --export`, `exec --script/--secret-file` and `file edit --content/--edits`, as is a
+upload`/`download`, `sync`, `service logs --export`, `exec --script/--secret-file`, `file edit --content/--edits` and the key
+files of `server add`, `bootstrap` and `remove`, as is a
 directory tree that contains them. So are the dot-files and dot-folders of your home directory and the
-folder of the `fleet` binary. That stops, for example, uploading the controller key to an
+folder of the `fleet` binary, and what the system shows of running programs (`/proc`, `/dev/fd`; for standard
+input use `-`). Nothing is written where something is started from: folders in `PATH`, `~/bin`,
+`~/go/bin`, start-up and autostart folders, and the settings and program folders of the system. That stops, for example, uploading the controller key to an
 in-scope server or downloading over `tokens.json`. What counts is the file or folder that was really
 opened, so a link that is put in the way in the meantime does not help. Refusals are audited as
 `rbac.denied`.
@@ -1005,14 +1012,28 @@ fleet cmd-policy set confirm "reboot,shutdown*"
 fleet cmd-policy show
 
 fleet exec web-01 "reboot" --confirm           # required for a confirm-flagged command
+fleet service restart web-01 nginx --confirm   # the same for services, ports, firewalls and templates
 fleet exec web-01 "./deploy.sh" --require-approval   # stage instead of running
 fleet approvals list
 fleet approve <id>                             # review, confirm and run it; or: fleet approvals reject <id>
 ```
 
 A pattern matches anywhere in the command, whatever its spacing and quoting. The policy covers `exec`,
-`job run`, `cron add`, `guard` (with its `--revert-cmd`), playbook steps of every kind and `chmod` from the file
-managers. While there is any pattern, of either kind, no shell is opened: `fleet ssh`, `s` in `fleet dashboard`, the
+`job run`, `cron add`, `guard` (with its `--revert-cmd`), playbook steps of every kind, `chmod` from the file
+managers, and changes of services, ports, firewalls and templates, wherever they are made: on the command line, in the
+web console or in the apps. For these it looks at the command they come down to:
+
+| Change | Command the patterns are tried on |
+|---|---|
+| `service` and `svc` | `systemctl stop nginx` |
+| `port open`, `port close` | `ufw allow 443`, `ufw --force delete allow 443` |
+| `firewall enable`, `disable`, `add` | `ufw --force enable`, `ufw disable`, `ufw deny 8443/tcp` |
+| `fw allow`, `fw enable` | the command for the firewall that is there, such as `ufw allow '443/tcp'` or `systemctl enable --now firewalld` |
+| `template apply` | all of the above that the template does, before any of it is done |
+
+`--confirm` agrees to what the policy asks about. In the apps, a yes to their question is the same.
+
+While there is any pattern, of either kind, no shell is opened: `fleet ssh`, `s` in `fleet dashboard`, the
 Terminal view of `fleet console` and the terminals of the apps are refused for every server, since what is typed in a shell cannot
 be checked. Run single commands with `fleet exec`, or clear both lists (`fleet cmd-policy set deny ''`, and the same for
 `confirm`) to open shells again. For `--script` and `--stdin` it also looks at the

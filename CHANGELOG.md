@@ -151,6 +151,12 @@ and the old one is gone from the servers.
 
 Read this list before you upgrade if scripts call `fleet`.
 
+#### Command policy
+
+- **Services, ports, firewalls and templates** are held to the command policy on every way: `fleet service`, `port`,
+  `firewall`, `fw` and `template apply` as well as `svc`, the web console and the apps. `--confirm` agrees to what the
+  policy asks about. A template is looked at as a whole before any of it is done.
+
 #### Exit status
 
 - **`fleet drift`** exits 2, not 1, when there is no baseline or the server can't be reached. 1
@@ -447,7 +453,13 @@ Read this list before you upgrade if scripts call `fleet`.
 - **Watched files** (`fleet drift` and the apps) are read only where nobody else can have led their name elsewhere. A link is
   shown as a link, and one of another user is never followed, captured or written back.
 - **Files of a scoped token** and of the web console's commands on this computer are checked once they are open, not only
-  by their path.
+  by their path. That now holds for every option that takes a file: key files for signing in, scripts, secrets and
+  signing secrets too. What the system shows of running programs can't be read, and nothing is written into folders from
+  which programs are started, such as those in `PATH`.
+- **Scoped tokens** can't open the web file manager and can't use `server bootstrap --agent-binary`. That option takes only
+  Linux programs now, whoever uses it.
+- **A token that is revoked or expires** also ends tunnels, folder syncs, shells, followed logs, the dashboard, the file managers
+  and a web console that were started with it.
 - **What a server answers** can't keep the controller busy: lists of ports, firewall rules, schedules and updates are read once and
   have limits. The elements of a list are counted before it is read, so that a small answer can't take much memory.
 - **Agents that connect to the controller** can't be kept out by one computer that opens many connections and never signs in. The
