@@ -18,6 +18,7 @@ func FuzzParser(f *testing.F) {
 		`{"_event":"v2_runner_on_ok","task":{"id":"1"},"hosts":{"web-01":{"changed":true,"stdout":"\u001b[2J","results":[{"item":"a","msg":"b"}],"diff":[{"before":"a","after":"b"}]}}}`), true)
 	f.Add([]byte(`{"_event":"v2_playbook_on_stats","stats":{"web-01":{"ok":1,"failures":-9}}}`), true)
 	f.Add([]byte("PLAY [p] ****\n\nTASK [t] ****\nchanged: [web-01] => {\n    \"msg\": \"x\"\n}\nfatal: [db-01]: UNREACHABLE! => {\"msg\": \"\\u001b]0;x\\u0007\"}\n\nPLAY RECAP ****\nweb-01 : ok=1 changed=1 unreachable=0 failed=0\n"), false)
+	f.Add([]byte("TASK [t] ****\nchanged: [w\x05\xff\xff\x051]\n"), false)
 	f.Fuzz(func(t *testing.T, data []byte, asJSON bool) {
 		check := func(v any) {
 			raw, err := json.Marshal(v)
@@ -34,7 +35,7 @@ func FuzzParser(f *testing.F) {
 				}
 			})
 		}
-		p := newParser("/x", func(s string) string { return s }, func(e Event) { check(e) }, func(r []Recap) { check(r) })
+		p := newParser("/x", []string{"web-01", "db-01"}, func(s string) string { return s }, func(e Event) { check(e) }, func(r []Recap) { check(r) })
 		for line := range bytes.Lines(data) {
 			if asJSON {
 				p.jsonLine(line)

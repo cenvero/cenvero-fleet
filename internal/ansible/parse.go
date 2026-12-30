@@ -32,6 +32,7 @@ const (
 // parser turns what ansible-playbook prints on its standard output into events.
 type parser struct {
 	project string
+	hosts   map[string]bool     // the names a result can be of
 	clean   func(string) string // redaction
 	emit    func(Event)
 	recap   func([]Recap)
@@ -49,8 +50,15 @@ type parser struct {
 	stats   []Recap
 }
 
-func newParser(project string, clean func(string) string, emit func(Event), recap func([]Recap)) *parser {
-	return &parser{project: project, clean: clean, emit: emit, recap: recap,
+// newParser returns a parser for a run in project on servers. A line that says
+// something of any other name is no result: whatever is in it, it is output.
+func newParser(project string, servers []string, clean func(string) string, emit func(Event), recap func([]Recap)) *parser {
+	// The controller itself, which Ansible knows without being told.
+	hosts := map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true}
+	for _, server := range servers {
+		hosts[server] = true
+	}
+	return &parser{project: project, hosts: hosts, clean: clean, emit: emit, recap: recap,
 		byID: map[string]int{}, started: map[int]time.Time{}, pending: map[string]*Result{}}
 }
 
@@ -158,6 +166,10 @@ func (p *parser) jsonLine(line []byte) {
 			p.byID[event.Task.ID] = id
 		}
 		for server, raw := range event.Hosts {
+			if !p.hosts[server] {
+				p.output("stdout", string(line))
+				continue
+			}
 			result, ok := p.jsonResult(status, raw)
 			if !ok {
 				continue
@@ -172,6 +184,9 @@ func (p *parser) jsonLine(line []byte) {
 		}
 	case event.Stats != nil:
 		for server, s := range event.Stats {
+			if !p.hosts[server] {
+				continue
+			}
 			p.stats = append(p.stats, Recap{Server: server, OK: s.OK, Changed: s.Changed, Failed: s.Failures,
 				Skipped: s.Skipped, Unreachable: s.Unreachable, Ignored: s.Ignored, Rescued: s.Rescued})
 		}
@@ -414,7 +429,7 @@ func (p *parser) textLine(raw []byte) {
 		return
 	}
 	if p.inRecap {
-		if m := recapPattern.FindStringSubmatch(line); m != nil {
+		if m := recapPattern.FindStringSubmatch(line); m != nil && p.hosts[m[1]] {
 			n := make([]int, len(m))
 			for i := 2; i < len(m); i++ {
 				n[i], _ = strconv.Atoi(m[i])
@@ -423,12 +438,14 @@ func (p *parser) textLine(raw []byte) {
 			return
 		}
 	}
-	m := hostPattern.FindStringSubmatch(line)
-	if m == nil || p.task == 0 {
+	m, server := hostPattern.FindStringSubmatch(line), ""
+	if m != nil {
+		server, _, _ = strings.Cut(m[2], " -> ")
+	}
+	if !p.hosts[server] || p.task == 0 {
 		p.output("stdout", line)
 		return
 	}
-	server, _, _ := strings.Cut(m[2], " -> ")
 	status := map[string]string{"ok": StatusOK, "changed": StatusChanged, "skipping": StatusSkipped, "failed": StatusFailed, "fatal": StatusFailed}[m[1]]
 	if m[3] == "UNREACHABLE" {
 		status = StatusUnreachable

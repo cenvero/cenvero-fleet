@@ -273,7 +273,7 @@ func (e *Engine) supervise(ctx context.Context, active *ActiveRun, cmd *exec.Cmd
 
 	var recap []Recap
 	var lastError string
-	parse := newParser(project, clean, func(event Event) {
+	parse := newParser(project, active.Run().Servers, clean, func(event Event) {
 		active.Log.Add(event)
 		if event.Play != nil {
 			g.forgetPasswords()

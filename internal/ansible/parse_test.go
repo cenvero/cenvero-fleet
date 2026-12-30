@@ -16,7 +16,7 @@ func parseAll(t *testing.T, structured bool, output string) Detail {
 	t.Helper()
 	var events []Event
 	run := Run{}
-	p := newParser("/p", func(s string) string { return strings.ReplaceAll(s, "hunter2", "[REDACTED]") },
+	p := newParser("/p", []string{"web-01", "web-02", "web-03", "db-01"}, func(s string) string { return strings.ReplaceAll(s, "hunter2", "[REDACTED]") },
 		func(e Event) { e.Seq = len(events) + 1; events = append(events, e) },
 		func(stats []Recap) {
 			for i := range stats {
@@ -164,7 +164,7 @@ web-02                     : ok=0    changed=0    unreachable=1    failed=0    s
 // What a server sends must not reach a terminal as control characters, and
 // large results are cut.
 func TestTextsAreMadeSafe(t *testing.T) {
-	p := newParser("/p", func(s string) string { return s }, func(Event) {}, func([]Recap) {})
+	p := newParser("/p", nil, func(s string) string { return s }, func(Event) {}, func([]Recap) {})
 	if got := p.text("a\x1b[2Jb\u202e", 100); strings.ContainsAny(got, "\x1b\u202e") {
 		t.Errorf("%q", got)
 	}
@@ -188,6 +188,31 @@ func TestWhatFailed(t *testing.T) {
 	} {
 		if got := whatFailed(last); got != want {
 			t.Errorf("%q: %q, want %q", last, got, want)
+		}
+	}
+}
+
+// Only what is said of the run's servers, and of the controller itself, is a result.
+func TestResultsAreOfTheServersOfTheRun(t *testing.T) {
+	for _, structured := range []bool{false, true} {
+		text := "PLAY [p] ****\nTASK [t] ****\nok: [localhost]\nchanged: [web-01]\nchanged: [w\x05\xff]\nfatal: [other]: UNREACHABLE! => {}\n" +
+			"PLAY RECAP ****\nlocalhost : ok=1 changed=0 unreachable=0 failed=0\nother : ok=0 changed=0 unreachable=1 failed=0\n"
+		if structured {
+			text = `{"_event":"v2_playbook_on_play_start","play":{"name":"p"}}` + "\n"
+			for _, host := range []string{"localhost", "web-01", `w\u0005`, "other"} {
+				text += `{"_event":"v2_runner_on_ok","task":{"id":"1","name":"t"},"hosts":{"` + host + `":{}}}` + "\n"
+			}
+			text += `{"_event":"v2_playbook_on_stats","stats":{"localhost":{"ok":1},"other":{"unreachable":1}}}` + "\n"
+		}
+		d := parseAll(t, structured, text)
+		if results := resultsOf(d, "t"); len(results) != 2 || results["localhost"].Status != StatusOK || results["web-01"].Server == "" {
+			t.Errorf("%v: %+v", structured, results)
+		}
+		if len(d.Recap) != 1 || d.Recap[0].Server != "localhost" {
+			t.Errorf("%v: %+v", structured, d.Recap)
+		}
+		if len(d.Output) < 2 || strings.ContainsRune(fmt.Sprint(d.Output), 5) {
+			t.Errorf("%v: %+v", structured, d.Output)
 		}
 	}
 }
