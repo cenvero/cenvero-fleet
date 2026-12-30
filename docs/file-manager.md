@@ -286,6 +286,15 @@ In both file managers, *New file*, rename, move and duplicate never overwrite an
 file of that name — hidden files included, even when they are not shown — and a web upload
 named like an existing folder is refused rather than landing inside it.
 
+**Names that a server sends** are checked. What a file can't be called is left out of a listing, and the web console and the dashboard say how many
+that were (`left_out` in the JSON of `fleet file list`). A folder with such a name can't be copied, synced or moved as a whole, because
+nobody knows all that is in it.
+
+**The mark of a download.** What the web console and the apps bring from a server to a Mac or a Windows computer is marked as coming from elsewhere, as
+your browser does it, and so is what they unpack or copy from it. The system then asks before it runs such a file. `fleet file`, the
+dashboard and `fleet sync` don't set the mark, because scripts run what they fetch. A mark that is there stays on what is unpacked or copied, whatever
+does it. To take it away: `xattr -d com.apple.quarantine <file>` on a Mac, `Unblock-File <file>` in PowerShell.
+
 ## Defaults (global and per-server)
 
 Each transfer resolves its settings from per-server overrides, then global

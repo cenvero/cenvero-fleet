@@ -1673,6 +1673,10 @@ The places the file manager can show.
 
 - `type`: `file`, `directory`, `symlink` or `other`; old agents leave it out. `is_symlink` is set for links. `mode & 0777` are the permission bits.
 - A name that is not valid UTF-8 also has `name_b64` and `path_b64`; such an entry can be shown but not opened by its `name`.
+- `left_out` is there when a server has named files in a way that no file can be called: how many, with the first of the names in `left_out_names`,
+  made safe to show. They are no entries, and a folder that has some can't be copied or moved as a whole.
+- A `name` can still hold characters that can't be seen or that turn the order of the letters around. Write those out when you show it, and check a name
+  before you join it to the path of another place: it has to be one name there, without `/` or `\`.
 - 403 `forbidden` for the controller's own config directory, the backups of it and key files. A folder you chose for backups opens, without
   the backups in it, but cannot be copied, moved, deleted or kept the same as a whole. The [Backups](#backups) endpoints do work with them.
 
@@ -1708,7 +1712,8 @@ The archive formats for `/api/compress`: `["zip", "tar.gz", "tar.bz2", "tar.xz",
 
 ### Changing files
 
-All POST, all answer `{"status": "ok"}` unless stated. 409 `exists` when the target name is taken.
+All POST, all answer `{"status": "ok"}` unless stated. 409 `exists` when the target name is taken. A path with `.` or `..` as a part is refused (400), on this
+machine and on servers.
 
 | Endpoint | Parameters | Notes |
 |---|---|---|
@@ -1725,6 +1730,9 @@ All POST, all answer `{"status": "ok"}` unless stated. 409 `exists` when the tar
 
 `?srcServer=&srcPath=&dstServer=&dstPath=&recursive=1`. Between any two places; `recursive=1` for folders. `dstPath` is the full target path. Answer:
 `{"id": "0123456789abcdef0123456789abcdef"}`, a transfer.
+
+A file that comes from a server to a Mac or a Windows computer gets the mark that a browser gives to a download (`com.apple.quarantine`, `Zone.Identifier`), so the system
+asks before it runs it. What `/api/extract` unpacks from such an archive and what is copied from such a file has the mark, too.
 
 ### POST /api/upload
 

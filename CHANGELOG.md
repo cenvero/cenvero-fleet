@@ -272,6 +272,9 @@ Read this list before you upgrade if scripts call `fleet`.
   `release` environment.
 - **The repository is now `cenvero/cenvero-fleet`.** The installers, the agent install and the WinGet
   scripts take release addresses under the new name, and under the old one for earlier releases.
+- **The release workflows** stop when any branch may use the signing keys (`scripts/check-release-environment.sh`), and restore no
+  caches. GoReleaser is checked by its hash. The Mac app is built in one job and signed in another, and its packages are named by their commit
+  (`apps/mac/Package.resolved`), those of the Windows app by their hash (`packages.lock.json`).
 - **Pre-release tags** need a dot: `v3.0.0-beta.2`, not `v3.0.0-beta2`.
 - **Release archives** have a build provenance record (`gh attestation verify`), and the manifest
   names a release only after its smoke test passed.
@@ -424,6 +427,13 @@ Read this list before you upgrade if scripts call `fleet`.
   which can hold a PowerShell profile. Other names of the home folder are recognised on every system.
 - **Uploads to a Windows server** are installed only while the temporary file is still the one the agent
   wrote. Another user of that server who may change files in the folder could swap it before.
+- **Names of files on a server** are checked before anything is done with them. What a file can't be called is not listed as
+  one: the web console, the apps and the dashboard say how many names they leave out, and a folder with such a name is not
+  copied, synced or moved as a whole. A path on a server with `.` or `..` in it is refused in the web console and the apps, as one on this computer was before.
+- **Files that the web console or an app brings from a server** to a Mac or a Windows computer are marked as coming from elsewhere,
+  as a browser does it, and what is unpacked from them, too. The system then asks before it runs them. `fleet file`, the dashboard and
+  `fleet sync` don't mark anything.
+- **Links in a terminal of the apps** whose text is not their address show the address before they open.
 - **Backups of the controller,** and what a restore puts aside, are closed to the file managers, folder sync and scoped
   tokens, like the controller's own folder. Only files that are Fleet's backups are deleted as such.
 - **Approvals** show all of a request, each variable, argument and option by itself. One that is too long to read is

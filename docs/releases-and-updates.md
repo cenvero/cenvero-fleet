@@ -263,7 +263,7 @@ Maintainers should provision the signing key, release secrets, and GitHub releas
 
 ### Release signing keys
 
-The signing keys are secrets of the protected `release` environment on GitHub: `MINISIGN_SECRET_KEY`, `MINISIGN_PASSWORD` and `MINISIGN_PUBLIC_KEY`, and `RELEASE_MLDSA87_SECRET_KEY` for ML-DSA-87. A release is refused while no ML-DSA-87 public key is built in, or when a secret does not match its public key.
+The signing keys are secrets of the `release` environment on GitHub, which [has to be protected](#the-release-environment): `MINISIGN_SECRET_KEY`, `MINISIGN_PASSWORD` and `MINISIGN_PUBLIC_KEY`, and `RELEASE_MLDSA87_SECRET_KEY` for ML-DSA-87. A release is refused while no ML-DSA-87 public key is built in, or when a secret does not match its public key.
 
 To set up the ML-DSA-87 key:
 
@@ -276,6 +276,26 @@ To set up the ML-DSA-87 key:
 To replace a key, ship its successor first: add the new ML-DSA-87 key with status `next-reserved`, or the new minisign key to `nextMinisignPublicKeys`, one or more releases before you sign with it. `scripts/sync-signing-key.sh` refuses to replace the committed minisign key unless `FLEET_ROTATE_MINISIGN_KEY=1` is set; the release workflow never sets it.
 
 The weekly `resign-manifest` job in `release.yml` renews the manifest's 30 days (`FLEET_MANIFEST_LIFETIME_DAYS`, 1 to 90). Like every job with the keys it runs in the `release` environment, so if that needs approval, approve it. When nobody does for 30 days, the manifest expires and clients stop updating until it is signed again.
+
+### The release environment
+
+Whoever can use the `release` environment can sign as Fleet. Who that is, is a setting of the repository. **No workflow file can enforce it:** who may push
+a branch can push a workflow of their own with it. So set it on GitHub before the first release, and look at it again when somebody gets write access.
+
+1. *Settings → Environments → release*: allow only selected branches and tags: `main`, `v*` and `app-v*`.
+2. In the same place, add a **required reviewer**. Then nothing uses the keys before somebody has looked at the run. This is the safest setting, and it
+   costs an approval for each job that uses the environment, also every week for the two scheduled workflows (`resign-manifest` and `secrets-preflight.yml`).
+3. *Settings → Rules*: protect `main` against force pushes and deletion, and let only maintainers make tags that begin with `v` or `app-v`. Without a required reviewer
+   this step is not optional, or the first one is worth nothing. The release jobs push the manifest to `main` with the token of the workflow, so a rule that asks
+   for a pull request there needs an exception for them.
+4. Give nobody else write access who should not be able to release.
+
+`scripts/check-release-environment.sh` runs first in both release workflows and stops them while neither a reviewer nor step 1 with rules for `main` and for tags is set.
+It finds a setting that was forgotten; it doesn't replace one. The weekly signing of the manifest does not stop for it, because clients could not update any more after 30 days;
+`secrets-preflight.yml` reports it every week and at every push to `main`, without failing. When GitHub does not answer, the check fails and says so: run the job again.
+
+What the workflows do themselves: no job that builds or signs something restores a cache, programs of other projects are named by their hash, and the Mac app is built in a job without
+secrets and signed in another one that runs only scripts of this repository and tools of the system.
 
 ### Releasing the desktop apps
 

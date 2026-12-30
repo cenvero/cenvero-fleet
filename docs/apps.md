@@ -305,6 +305,9 @@ there, or type a path after Ctrl+L.
 - *Kept the same* copies every change from one side to the other as long as the controller runs. One side leads.
   When a lot would be deleted at once, it waits for your yes.
 - The menu with the dots also packs files into an archive, unpacks one, and downloads. **Download** puts a copy into your Downloads folder.
+- **What comes from a server is marked,** like a download of your browser: your computer asks before it runs such a program for the first time.
+- **"Not shown" at the lower edge** means that the server sends names that a file can't have. Something is wrong with that server or its agent. Characters in a name that
+  can't be seen are written out, such as `\u202e`.
 
 **Behind it:** `fleet file` and `fleet sync`. Copies are checked, and go on where they stopped after a break.
 
@@ -454,7 +457,9 @@ to talk to each other.
 - **Only your own user account can open it.** There is no network port, and nothing a website could reach.
 - The app starts only a `fleet` program that you, the system or an administrator put there. It passes over one that other
   users could change or replace, also through one of the folders above it.
-- A program on a server can neither read your clipboard nor put something on it.
+- A program on a server can neither read your clipboard nor put something on it. A link in a terminal that says something else than where it leads
+  shows its address before it opens.
+- A server says what its files are called. The controller and the app check that before they put anything anywhere.
 - Everything passes the same checks as the command line: rules, approvals, hidden secrets. The audit log marks
   what was done in an app with `(app)` after your name.
 - The app has the same power as you have in a terminal. A program that runs under your account
