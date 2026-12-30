@@ -42,7 +42,7 @@ var nextMinisignPublicKeys = []string{}
 //     one line: a TrustedKey literal with the key id and public key.
 //  2. Paste that line into this list (Status KeyStatusCurrent).
 //  3. Store the private key file's content as the RELEASE_MLDSA87_SECRET_KEY
-//     secret of the protected `release` GitHub environment, then delete or
+//     secret of the `release` GitHub environment, then delete or
 //     archive the file offline.
 //  4. For rotation, add the next key with Status KeyStatusNext one or more
 //     releases before signing with it; a signature by any listed key verifies.

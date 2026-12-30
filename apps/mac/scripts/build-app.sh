@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# build-app.sh [OUTPUT_FOLDER]: builds Fleet.app (release).
+# build-app.sh [OUTPUT_FOLDER]: builds Fleet.app (release), signed for this Mac only
+# (sign-app.sh signs it for others).
 #
 #   APP_VERSION     version of the app (default: the one in Info.plist)
 #   APP_UNIVERSAL=1 for Apple silicon and Intel; otherwise for this Mac only
-#   APP_IDENTITY    code signing identity ("Developer ID Application: ...");
-#                   without it the app is signed for this Mac only (ad hoc)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=${1:-.build/app}; mkdir -p "$out"; app="$(cd "$out" && pwd)/Fleet.app"
 arches=(); goarches=("$(go env GOARCH)")
 if [ "${APP_UNIVERSAL:-}" = 1 ]; then arches=(--arch arm64 --arch x86_64); goarches=(arm64 amd64); fi
-swift build -c release --product Fleet ${arches[@]+"${arches[@]}"} 2>&1 | tee "$out/build.log" ||
+# Package.resolved names the commit of every package. Nothing else is taken.
+swift build --only-use-versions-from-resolved-file -c release --product Fleet ${arches[@]+"${arches[@]}"} 2>&1 | tee "$out/build.log" ||
   { python3 scripts/who-crashed.py < "$out/build.log" || true; exit 1; }
-bin=$(swift build -c release --show-bin-path ${arches[@]+"${arches[@]}"})
+bin=$(swift build --only-use-versions-from-resolved-file -c release --show-bin-path ${arches[@]+"${arches[@]}"})
 
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Helpers"
 cp "$bin/Fleet" "$app/Contents/MacOS/Fleet"
@@ -42,10 +42,5 @@ xcrun actool Resources/Assets.xcassets --compile "$app/Contents/Resources" --acc
 # Without it the side bar and what is selected are blue: colour is for problems only.
 xcrun assetutil --info "$app/Contents/Resources/Assets.car" | grep '"AccentColor"' >/dev/null || { echo "the app has no accent colour" >&2; exit 1; }
 
-# From the inside out: the app's signature covers the helper's.
-sign=(--force --options runtime --sign "${APP_IDENTITY:--}")
-[ -z "${APP_IDENTITY:-}" ] || sign+=(--timestamp)
-codesign "${sign[@]}" "$app/Contents/Helpers/fleet-setup"
-codesign "${sign[@]}" "$app"
-codesign --verify --deep --strict "$app"
+scripts/sign-app.sh "$app"
 echo "$app"

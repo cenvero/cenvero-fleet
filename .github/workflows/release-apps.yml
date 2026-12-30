@@ -3,6 +3,9 @@ name: release-apps
 # The desktop apps have versions of their own: the tag app-v1.2.3 publishes the
 # app 1.2.3 and changes nothing about fleet. Both live in the same signed
 # manifest (scripts/update-manifest.sh --app).
+#
+# No job here restores a Go cache: any job on the main branch can fill it, and Go does
+# not compare what is in it with the source. The same goes for release.yml.
 on:
   push:
     tags: ["app-v*"]
@@ -14,6 +17,10 @@ jobs:
   check:
     name: Check the tag
     runs-on: ubuntu-latest
+    permissions:
+      # To read how the environment is protected.
+      actions: read
+      contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       channel: ${{ steps.version.outputs.channel }}
@@ -29,6 +36,10 @@ jobs:
             echo "::error::release tag commit is not an ancestor of origin/main"
             exit 1
           }
+      - name: Require a protected release environment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/check-release-environment.sh
       - name: Version and channel
         id: version
         run: |
@@ -37,30 +48,65 @@ jobs:
           channel="$(./scripts/release-channel.sh "${version}")"
           printf 'version=%s\nchannel=%s\n' "${version}" "${channel}" >>"${GITHUB_OUTPUT}"
 
-  mac:
+  # Packages of other projects run programs of their own while the app is built. So
+  # this job has no secrets, and the next one runs nothing of theirs.
+  mac-build:
     name: Mac app
     needs: check
     runs-on: macos-26
     timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build
+        id: build
+        run: |
+          set -euo pipefail
+          apps/mac/scripts/release-app.sh --build "${VERSION}" "${RUNNER_TEMP}/Fleet.app.zip"
+          echo "sha256=$(shasum -a 256 "${RUNNER_TEMP}/Fleet.app.zip" | cut -d ' ' -f 1)" >>"${GITHUB_OUTPUT}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsigned-darwin
+          path: ${{ runner.temp }}/Fleet.app.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  mac:
+    name: Sign the Mac app
+    needs: [check, mac-build]
+    runs-on: macos-26
+    timeout-minutes: 75
     environment: release
     env:
       VERSION: ${{ needs.check.outputs.version }}
       CHANNEL: ${{ needs.check.outputs.channel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          go-version-file: go.mod
+          name: unsigned-darwin
+          path: ${{ runner.temp }}/unsigned
+      - name: The app is the one that was built
+        env:
+          SHA256: ${{ needs.mac-build.outputs.sha256 }}
+        run: echo "${SHA256}  ${RUNNER_TEMP}/unsigned/Fleet.app.zip" | shasum -a 256 -c -
       # Without a Developer ID and Apple's notarization macOS refuses to open a
       # downloaded app, so a stable version must have both.
-      - name: Build, sign and notarize
+      - name: Sign and notarize
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
-        run: apps/mac/scripts/release-app.sh "${VERSION}" "${CHANNEL}" "${RUNNER_TEMP}/out"
+        run: apps/mac/scripts/release-app.sh "${VERSION}" "${CHANNEL}" "${RUNNER_TEMP}/unsigned/Fleet.app.zip" "${RUNNER_TEMP}/out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: app-darwin
@@ -85,6 +131,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
+          cache: false
       # Without a certificate Windows warns about an unknown publisher. That stops
       # a stable version only when the variable WINDOWS_SIGNING_REQUIRED is "true".
       - name: Build and sign
@@ -144,11 +191,23 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
+          cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: app-*
-          merge-multiple: true
-          path: dist
+          path: built
+      # Each job may make its own files only. One of them must not be able to put
+      # something in the place of what another has made.
+      - name: Take the files of each job
+        run: |
+          set -euo pipefail
+          version="${FLEET_VERSION#v}"
+          mkdir dist
+          mv "built/app-darwin/fleet-app_${version}_darwin_universal.zip" "built/app-darwin/Fleet-${version}.dmg" dist/
+          mv "built/app-windows-x64/fleet-app_${version}_windows_amd64.zip" "built/app-windows-x64/Fleet-${version}-setup-x64.exe" dist/
+          mv "built/app-windows-arm64/fleet-app_${version}_windows_arm64.zip" "built/app-windows-arm64/Fleet-${version}-setup-arm64.exe" dist/
+          left="$(find built -type f)"
+          [ -z "${left}" ] || { echo "::error::unexpected files: ${left}"; exit 1; }
       - name: Install minisign
         run: |
           sudo apt-get update -qq

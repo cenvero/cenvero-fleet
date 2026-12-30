@@ -5,6 +5,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -24,6 +25,7 @@ type workflowStep struct {
 	Name string            `yaml:"name"`
 	Uses string            `yaml:"uses"`
 	Env  map[string]string `yaml:"env"`
+	With map[string]string `yaml:"with"`
 	Run  string            `yaml:"run"`
 }
 
@@ -243,6 +245,101 @@ func TestSigningSecretsStayInTheReleaseEnvironment(t *testing.T) {
 	}
 	if !strings.Contains(secrets.If, "github.event_name != 'push'") {
 		t.Errorf("release-secrets runs on push (if: %q)", secrets.If)
+	}
+}
+
+// What is signed is built from the source and from packages that are named by their
+// hash. Nothing another job could have left behind takes part in it, and programs of
+// other projects run beside the keys only when they are exactly the known ones.
+func TestWhatIsSignedIsBuiltFromKnownParts(t *testing.T) {
+	t.Parallel()
+	for _, rel := range []string{".github/workflows/release.yml", ".github/workflows/release-apps.yml", ".github/workflows/secrets-preflight.yml"} {
+		for name, job := range loadWorkflow(t, rel).Jobs {
+			if strings.HasSuffix(rel, "preflight.yml") && job.Environment == "" {
+				continue
+			}
+			for _, step := range job.Steps {
+				action, _, _ := strings.Cut(step.Uses, "@")
+				if action == "actions/setup-go" && step.With["cache"] != "false" {
+					t.Errorf("%s job %s restores a Go cache", rel, name)
+				}
+				if strings.HasPrefix(action, "actions/cache") {
+					t.Errorf("%s job %s restores a cache", rel, name)
+				}
+			}
+		}
+	}
+
+	goreleaser := loadWorkflow(t, ".github/workflows/release.yml").Jobs["goreleaser"]
+	hash, _ := goreleaser.envValue("GORELEASER_SHA256")
+	if len(hash) != 64 || !strings.Contains(goreleaser.allRun(), `echo "${GORELEASER_SHA256}  goreleaser.tar.gz" | sha256sum -c -`) {
+		t.Error("GoReleaser is not checked before it runs")
+	}
+
+	apps := loadWorkflow(t, ".github/workflows/release-apps.yml")
+	build, sign := apps.Jobs["mac-build"], apps.Jobs["mac"]
+	if build.Environment != "" || !strings.Contains(build.allRun(), "release-app.sh --build") {
+		t.Error("the Mac app is not built in a job without secrets")
+	}
+	for _, step := range build.Steps {
+		for name, value := range step.Env {
+			if strings.Contains(value, "secrets.") {
+				t.Errorf("the job that builds the Mac app has the secret %s", name)
+			}
+		}
+	}
+	if run := sign.allRun(); strings.Contains(run, "--build") || strings.Contains(run, "go build") || !strings.Contains(run, "shasum -a 256 -c -") || strings.Index(run, "shasum -a 256 -c -") > strings.Index(run, "release-app.sh") {
+		t.Error("the job that signs the Mac app builds something, or does not check first what it signs")
+	}
+	if pins := repoText(t, "apps/mac/Package.swift") + repoText(t, "apps/mac/scripts/build-app.sh"); !regexp.MustCompile(`revision: "[0-9a-f]{40}"`).MatchString(pins) ||
+		regexp.MustCompile(`(exact|from|branch): "`).MatchString(pins) || strings.Count(pins, "swift build") != strings.Count(pins, "swift build --only-use-versions-from-resolved-file") {
+		t.Error("a package of the Mac app is not named by its commit")
+	}
+}
+
+// The check that starts a release tells a protected environment from an open one.
+func TestReleaseEnvironmentCheck(t *testing.T) {
+	t.Parallel()
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is not here")
+	}
+	if _, err := exec.LookPath("jq"); err != nil || os.PathSeparator != '/' {
+		t.Skip("jq is not here")
+	}
+	const (
+		open     = `{"protection_rules": [], "deployment_branch_policy": null}`
+		approved = `{"protection_rules": [{"type": "required_reviewers"}], "deployment_branch_policy": null}`
+		named    = `{"protection_rules": [{"type": "branch_policy"}], "deployment_branch_policy": {"custom_branch_policies": true}}`
+		tags     = `[{"target": "tag", "enforcement": "active"}]`
+	)
+	for _, c := range []struct{ name, environment, rules, branch, rulesets, want string }{
+		{"nothing is set", open, "[]", `{"protected": false}`, "[]", "any branch can use the signing keys"},
+		{"approvals", approved, "", "", "", ""},
+		{"named branches, no rules", named, "[]", `{"protected": false}`, tags, "no rule protects that"},
+		{"named branches, anybody makes tags", named, `[{"type": "update"}]`, "{}", `[{"target": "tag", "enforcement": "disabled"}]`, "who may make them"},
+		{"named branches and rules", named, `[{"type": "update"}]`, "{}", tags, ""},
+		{"named branches and the older protection", named, "[]", `{"protected": true}`, tags, ""},
+		{"no answer", "", "", "", "", "could not be read"},
+	} {
+		dir := t.TempDir()
+		for file, text := range map[string]string{"environments_release": c.environment, "rules_branches_main": c.rules, "branches_main": c.branch, "rulesets": c.rulesets} {
+			if text != "" {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		stub := "#!/bin/sh\ncat \"" + dir + "/$(echo \"${2#repos/a/b/}\" | tr / _)\"\n"
+		if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(stub), 0o700); err != nil { // #nosec G306 -- a program for the test
+			t.Fatal(err)
+		}
+		cmd := exec.Command(bash, filepath.Join("..", "..", "scripts", "check-release-environment.sh"))
+		cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "GITHUB_REPOSITORY=a/b", "FLEET_CHECK_PAUSE=0")
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != (c.want == "") || !strings.Contains(string(out), c.want) {
+			t.Errorf("%s: %v, want %q\n%s", c.name, err, c.want, out)
+		}
 	}
 }
 

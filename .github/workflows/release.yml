@@ -6,8 +6,11 @@ on:
   # The signed manifest expires (scripts/update-manifest.sh, 30 days by
   # default). resign-manifest renews its validity window every week, so
   # clients keep accepting it between releases; it is the only job these two
-  # events run. Like every signing job it needs the protected release
-  # environment, so its reviewers must approve each run.
+  # events run. Like every signing job it runs in the release environment, which
+  # holds the keys. Who may use that is a setting of the repository and nothing a
+  # workflow can enforce: see "The release environment" in
+  # docs/releases-and-updates.md. When it asks for approvals, this job needs one
+  # every week, too.
   schedule:
     - cron: "41 4 * * 3"
   workflow_dispatch:
@@ -15,10 +18,27 @@ on:
 permissions:
   contents: read
 
+# No job here restores a Go cache: any job on the main branch can fill it, and Go does
+# not compare what is in it with the source.
 jobs:
+  environment:
+    name: Check the release environment
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Require a protected release environment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/check-release-environment.sh
+
   goreleaser:
     name: Build and publish
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: environment
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -52,6 +72,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
+          cache: false
       - name: Install minisign
         run: |
           sudo apt-get update -qq
@@ -89,14 +110,24 @@ jobs:
         run: |
           ./scripts/sync-signing-key.sh
           ./scripts/validate-signing-assets.sh
+      # It runs beside the keys, so it has to be exactly this one. Its action would
+      # take the hash from the same place as the program. For another version change
+      # both lines, with the hash from its checksums.txt.
+      - name: Install GoReleaser v2.17.1
+        env:
+          GORELEASER_VERSION: v2.17.1
+          GORELEASER_SHA256: a99bbc7ae0d8d897b07c4c497a9b62f222558804715ef219d1af05a7e417bc80
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/goreleaser"
+          cd "${RUNNER_TEMP}/goreleaser"
+          curl -fsSL --proto '=https' --retry 3 -o goreleaser.tar.gz "https://github.com/goreleaser/goreleaser/releases/download/${GORELEASER_VERSION}/goreleaser_Linux_x86_64.tar.gz"
+          echo "${GORELEASER_SHA256}  goreleaser.tar.gz" | sha256sum -c -
+          tar -xzf goreleaser.tar.gz goreleaser
       # Every archive gets <archive>.minisig and <archive>.mldsa87.sig
       # (hybrid post-quantum signing, .goreleaser.yml signs).
-      - name: Release with GoReleaser v2.17.1
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
-        with:
-          distribution: goreleaser
-          version: v2.17.1
-          args: release --clean
+      - name: Release with GoReleaser
+        run: '"${RUNNER_TEMP}/goreleaser/goreleaser" release --clean'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TOKEN: ${{ secrets.HOMEBREW_TOKEN }}
@@ -179,6 +210,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
+          cache: false
       - name: Install minisign
         run: |
           sudo apt-get update -qq
@@ -241,6 +273,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
+          cache: false
       - name: Build the release verification tool
         run: go build -o "${RUNNER_TEMP}/releasesign" ./tools/releasesign
       - name: Install minisign
@@ -386,6 +419,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
+          cache: false
       - name: Install minisign
         run: |
           sudo apt-get update -qq
