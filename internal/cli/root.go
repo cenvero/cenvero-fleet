@@ -3144,7 +3144,7 @@ func newConfigCommand(configDir *string) *cobra.Command {
 	}
 	backupCmd.Flags().String("output", "", "backup path")
 	configCmd.AddCommand(backupCmd)
-	configCmd.AddCommand(&cobra.Command{
+	restoreCmd := &cobra.Command{
 		Use:   "restore <file>",
 		Short: "Restore the config directory from a backup archive",
 		Long: "Replace the config directory with what is in a backup.\n\n" +
@@ -3154,23 +3154,24 @@ func newConfigCommand(configDir *string) *cobra.Command {
 			"stopped for it; the next fleet command starts it again.\n\n" +
 			"The archive is checked first. The directory it replaces is kept beside it, as\n" +
 			"<config-dir>.pre-restore-<time>.\n\n" +
-			"On a new computer this works at once, without `fleet init`.",
+			"On a new computer this works at once, without `fleet init`. What Fleet would then do\n" +
+			"by itself comes back paused: folders that are kept the same, tunnels, and scheduled\n" +
+			"backups to a folder of your own. What leads out of the config directory is listed.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			result, err := core.RestoreBackupKeepingPrevious(args[0], *configDir)
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Restored %s from %s\n", result.ConfigDir, args[0])
-			if result.MadeFor != "" {
-				fmt.Fprintf(cmd.OutOrStdout(), "The backup was made of %s; its paths lead to the new place now. Paths outside of it, such as folders that are kept the same, stay as they were.\n", safetext.Terminal(result.MadeFor, false))
+			if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+				return writeJSON(cmd, result)
 			}
-			if result.PreviousDir != "" {
-				fmt.Fprintf(cmd.OutOrStdout(), "The configuration it replaced is kept in %s (it holds the previous keys and secrets; delete it once the restore is verified).\n", result.PreviousDir)
-			}
+			printRestored(cmd.OutOrStdout(), args[0], result)
 			return nil
 		},
-	})
+	}
+	restoreCmd.Flags().Bool("json", false, "print the result as JSON")
+	configCmd.AddCommand(restoreCmd)
 	var exportShowSecrets bool
 	exportCmd := &cobra.Command{
 		Use:   "export",

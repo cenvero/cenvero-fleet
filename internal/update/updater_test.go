@@ -904,11 +904,20 @@ func TestRecoverInterruptedApplyRestoresOriginal(t *testing.T) {
 		RollbackStatePath: statePath,
 		AppliedVersion:    "v2.0.0",
 	}
+	ops := defaultUpdateFileOps()
+	ops.executablePath = executablePath
+	// Without the checksum nobody knows what the backup is.
 	if err := writeJSONAtomic(updateJournalPath(configDir), journal, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ops := defaultUpdateFileOps()
-	ops.executablePath = executablePath
+	if _, err := recoverInterruptedUpdate(configDir, ops); err == nil || !strings.Contains(err.Error(), "no checksum") {
+		t.Fatalf("a journal without a checksum: %v", err)
+	}
+	assertFileContent(t, executablePath, []byte("replacement-before-crash"), "without a checksum")
+	journal.RecoverySHA256 = sha256Of(original)
+	if err := writeJSONAtomic(updateJournalPath(configDir), journal, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// A completed recovery is not an error: the apply or rollback that ran it
 	// carries on (FND-0112).
 	recovered, err := recoverInterruptedUpdate(configDir, ops)
@@ -925,4 +934,9 @@ func TestRecoverInterruptedApplyRestoresOriginal(t *testing.T) {
 	if _, err := os.Stat(updateJournalPath(configDir)); !os.IsNotExist(err) {
 		t.Fatalf("recovered journal remains: %v", err)
 	}
+}
+
+func sha256Of(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }

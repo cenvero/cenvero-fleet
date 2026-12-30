@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -128,22 +127,10 @@ type session struct {
 }
 
 // kept is a tunnel on disk.
-type kept struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Server    string `json:"server"`
-	Host      string `json:"host"`
-	Port      int    `json:"port"`
-	LocalPort int    `json:"local_port"`
-	Closed    bool   `json:"closed,omitempty"`
-}
-
-type keptFile struct {
-	Tunnels []kept `json:"tunnels"`
-}
+type kept = core.KeptTunnel
 
 // Path is the file with the tunnels that are opened again.
-func Path(configDir string) string { return filepath.Join(configDir, "data", "tunnels.json") }
+func Path(configDir string) string { return core.TunnelsPath(configDir) }
 
 func readKept(path string) ([]kept, error) {
 	data, err := fsx.ReadFile(path) // fixed file beneath the controller data directory
@@ -153,7 +140,7 @@ func readKept(path string) ([]kept, error) {
 	if err != nil {
 		return nil, err
 	}
-	var file keptFile
+	var file core.KeptTunnels
 	if err := json.Unmarshal(data, &file); err != nil {
 		return nil, fmt.Errorf("read the tunnels to open again: %w", err)
 	}
@@ -212,7 +199,7 @@ func newKeeper(ctx context.Context, app *core.App, changed func(), dial func(con
 
 // save writes the tunnels to open again. The caller holds mu.
 func (k *Keeper) save() error {
-	file := keptFile{Tunnels: []kept{}}
+	file := core.KeptTunnels{Tunnels: []kept{}}
 	for _, l := range k.lines {
 		if l.Keep {
 			file.Tunnels = append(file.Tunnels, kept{ID: l.ID, Name: l.Name, Server: l.Server, Host: l.Host, Port: l.Port, LocalPort: l.wanted, Closed: l.State == StateClosed})

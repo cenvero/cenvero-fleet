@@ -1356,7 +1356,7 @@ fleet console stop
 fleet config restore /backups/fleet-20260417.tar.gz
 ```
 
-The archive is checked before anything changes. The config directory it replaces is kept as `<config-dir>.pre-restore-<time>`, and the command prints that path; delete it when you no longer need it. See [Backup and Restore](configuration-and-storage.md#backup-and-restore) for the limits and for databases outside the config directory.
+What a backup leads to outside of the config directory is listed, and what Fleet would do by itself comes back paused when the backup is not known to be of this controller. The archive is checked before anything changes. The config directory it replaces is kept as `<config-dir>.pre-restore-<time>`, and the command prints that path; delete it when you no longer need it. See [Backup and Restore](configuration-and-storage.md#backup-and-restore) for the limits and for databases outside the config directory.
 
 After reinstalling the OS or moving to a new machine, re-attach fleet to an existing config directory:
 

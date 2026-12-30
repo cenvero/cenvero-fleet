@@ -134,6 +134,7 @@ func TestRollbackAfterInterruptedApplyStopsAtRecovery(t *testing.T) {
 		HadPreviousState:      true,
 		PreviousRollbackState: stateBefore,
 		AppliedVersion:        "v3.0.0",
+		RecoverySHA256:        sha256Of(v2),
 	}
 	if err := writeJSONAtomic(updateJournalPath(configDir), journal, 0o600); err != nil {
 		t.Fatal(err)
@@ -174,6 +175,7 @@ func TestApplyContinuesAfterRecoveringInterruptedApply(t *testing.T) {
 		StagedPath:        executablePath + ".new",
 		RollbackStatePath: rollbackStatePath(configDir),
 		AppliedVersion:    "v2.0.0",
+		RecoverySHA256:    sha256Of(original),
 	}
 	if err := writeJSONAtomic(updateJournalPath(configDir), journal, 0o600); err != nil {
 		t.Fatal(err)

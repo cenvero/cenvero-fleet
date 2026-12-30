@@ -141,30 +141,17 @@ type mirror struct {
 }
 
 // kept is a sync on disk.
-type kept struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Server   string `json:"server"`
-	Local    string `json:"local"`
-	Remote   string `json:"remote"`
-	From     string `json:"from"`
-	NoDelete bool   `json:"no_delete,omitempty"`
-	Paused   bool   `json:"paused,omitempty"`
-}
-
-type keptFile struct {
-	Syncs []kept `json:"syncs"`
-}
+type kept = core.KeptSync
 
 // Path is the file with the syncs that go on after a restart.
-func Path(configDir string) string { return filepath.Join(configDir, "data", "syncs.json") }
+func Path(configDir string) string { return core.SyncsPath(configDir) }
 
 func readKept(path string) ([]kept, error) {
 	data, err := fsx.ReadFile(path) // fixed file beneath the controller data directory
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
-	var file keptFile
+	var file core.KeptSyncs
 	if err == nil {
 		err = json.Unmarshal(data, &file)
 	}
@@ -205,10 +192,10 @@ func newKeeper(ctx context.Context, app *core.App, opts Options, interval, maxPa
 
 // save records those that are to be kept. The caller holds mu.
 func (k *Keeper) save() error {
-	file := keptFile{Syncs: []kept{}}
+	file := core.KeptSyncs{Syncs: []kept{}}
 	for _, m := range k.items {
 		if m.Keep {
-			file.Syncs = append(file.Syncs, kept{m.ID, m.Name, m.Server, m.Local, m.Remote, m.From, m.NoDelete, m.stop == nil})
+			file.Syncs = append(file.Syncs, kept{ID: m.ID, Name: m.Name, Server: m.Server, Local: m.Local, Remote: m.Remote, From: m.From, NoDelete: m.NoDelete, Paused: m.stop == nil})
 		}
 	}
 	data, err := json.MarshalIndent(file, "", "  ")

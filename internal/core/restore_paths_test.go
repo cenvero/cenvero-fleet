@@ -4,8 +4,10 @@
 package core
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -92,5 +94,142 @@ func TestRestoreSomewhereElseLeadsThere(t *testing.T) {
 	_ = app.Close()
 	if result, err := RestoreBackupKeepingPrevious(archive+"2", fresh); err != nil || result.MadeFor != "" {
 		t.Errorf("in its own place: %+v, %v", result, err)
+	}
+}
+
+// addToArchive writes a copy of a backup that has these files, too.
+func addToArchive(t *testing.T, archive string, files map[string]string) string {
+	t.Helper()
+	var members []testArchiveMember
+	for name, body := range readTarGzFiles(t, archive) {
+		if _, replaced := files[name]; !replaced {
+			members = append(members, testArchiveMember{name: name, body: body})
+		}
+	}
+	for name, body := range files {
+		members = append(members, testArchiveMember{name: name, body: []byte(body)})
+	}
+	return writeTestArchive(t, members)
+}
+
+func asJSON(t *testing.T, v any) string {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// A backup that could be from somebody else sets nothing going, puts no program
+// into place, and what it leads to is told. One of the controller that is here goes
+// on as before, but for the programs.
+func TestRestoreSetsNothingGoing(t *testing.T) {
+	home := t.TempDir()
+	theirs, live := filepath.Join(home, "theirs"), filepath.Join(home, "live")
+	for _, dir := range []string{theirs, live} {
+		if _, err := Initialize(InitOptions{ConfigDir: dir, Alias: "fleet", DefaultMode: transport.ModeDirect, CryptoAlgorithm: "ed25519", UpdateChannel: "stable", UpdatePolicy: "notify-only"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outside := filepath.Join(home, "elsewhere")
+	backUp := func(dir string) string {
+		t.Helper()
+		archive := filepath.Join(t.TempDir(), "b.tar.gz")
+		if _, err := Backup(dir, BackupOptions{OutputPath: archive}); err != nil {
+			t.Fatal(err)
+		}
+		return addToArchive(t, archive, map[string]string{
+			"data/syncs.json":              asJSON(t, KeptSyncs{[]KeptSync{{ID: "a", Name: "Pictures", Server: "web", Local: outside, Remote: "/srv", From: "local"}}}),
+			"data/tunnels.json":            asJSON(t, KeptTunnels{[]KeptTunnel{{ID: "b", Name: "Shop", Server: "web", Host: "localhost", Port: 80}}}),
+			"data/backups.json":            asJSON(t, BackupIndex{Schedule: BackupSchedule{Every: "day", Keep: 3, Folder: outside}}),
+			"data/update-transaction.json": "{}", "data/update-rollback.json": "{}", "backups/updates/fleet.x.bak": "x",
+			"data/ansible/environment.json": "{}", "data/ansible/env-1/bin/ansible-playbook": "x", "data/ansible/library.json": "{}",
+			"automations/default.sh": "true\n",
+		})
+	}
+	look := func(dir string) (syncs KeptSyncs, tunnels KeptTunnels, backups BackupIndex) {
+		t.Helper()
+		for name, into := range map[string]any{"syncs.json": &syncs, "tunnels.json": &tunnels, "backups.json": &backups} {
+			data, err := os.ReadFile(filepath.Join(dir, "data", name))
+			if err == nil {
+				err = json.Unmarshal(data, into)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, wanted := range map[string]bool{"data/update-transaction.json": false, "data/update-rollback.json": false, "backups/updates": false,
+			"data/ansible/environment.json": false, "data/ansible/env-1": false, "data/ansible/library.json": true, "automations/default.sh": true} {
+			if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(name))); (err == nil) != wanted {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		return syncs, tunnels, backups
+	}
+	fresh := filepath.Join(home, "new", "fleet")
+	for name, c := range map[string]struct {
+		archive, to string
+		known       bool
+	}{
+		"a new computer":           {backUp(theirs), fresh, false},
+		"over another controller":  {backUp(theirs), live, false},
+		"over the same controller": {backUp(live), live, true},
+	} {
+		// The one before may have replaced it.
+		if name == "over the same controller" {
+			c.to = filepath.Join(home, "same")
+			if _, err := RestoreBackupKeepingPrevious(c.archive, c.to); err != nil {
+				t.Fatal(err)
+			}
+		}
+		result, err := RestoreBackupKeepingPrevious(c.archive, c.to)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		syncs, tunnels, backups := look(c.to)
+		if len(syncs.Syncs) != 1 || syncs.Syncs[0].Paused == c.known || syncs.Syncs[0].Local != outside || len(tunnels.Tunnels) != 1 || tunnels.Tunnels[0].Closed == c.known ||
+			(backups.Schedule.Every == "day") != c.known || backups.Schedule.Folder != outside {
+			t.Errorf("%s: %+v %+v %+v", name, syncs, tunnels, backups)
+		}
+		if want := map[bool]int{false: 3, true: 0}[c.known]; len(result.Paused) != want {
+			t.Errorf("%s: paused %+v", name, result.Paused)
+		}
+		var told []string
+		for _, item := range result.Outside {
+			told = append(told, item.Line())
+		}
+		if want := []string{"A folder that is kept the same as /srv of the server web: " + outside, "The folder for scheduled backups: " + outside,
+			"A script that new shells run if `fleet shell-init` was set up: default"}; !slices.Equal(told, want) {
+			t.Errorf("%s: %q", name, told)
+		}
+	}
+}
+
+func TestRestoreTellsWhatLeadsOutside(t *testing.T) {
+	dir := newBackupTestConfig(t)
+	cfg, err := LoadConfig(ConfigPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := filepath.Join(t.TempDir(), "x")
+	cfg.Crypto.KnownHostsPath, cfg.Runtime.LogDir, cfg.Crypto.PrimaryKey = elsewhere, "logs", "../../id"
+	if err := SaveConfig(ConfigPath(dir), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewNotifyStore(dir).write(notifyDocument{Targets: []NotifyTarget{{Kind: "webhook", URL: "https://hooks.example/very-secret"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&App{ConfigDir: dir}).writeServerFile(ServerRecord{Name: "web", Address: "192.0.2.1", Mode: transport.ModeDirect, KeyPath: elsewhere}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := leadsOutside(dir, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []RestoredItem{{"The list of known servers", elsewhere}, {"A key of the controller", filepath.Join(filepath.Dir(dir), "id")}, {"The folder for logs", "logs"},
+		{"The key for the server web", elsewhere}, {"Where notifications go", "hooks.example"}}
+	if !slices.Equal(out, want) {
+		t.Errorf("%+v", out)
 	}
 }

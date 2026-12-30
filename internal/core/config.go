@@ -771,6 +771,11 @@ type RestoreResult struct {
 	// MadeFor is the config directory the backup was made of, when it is another
 	// one: the paths in the configuration lead to ConfigDir now.
 	MadeFor string `json:"made_for,omitempty"`
+	// Paused is what the daemon would have gone on with by itself. It was stopped,
+	// as nothing here shows that the backup is of this controller.
+	Paused []RestoredItem `json:"paused,omitempty"`
+	// Outside is what leads out of ConfigDir, and what other programs run of it.
+	Outside []RestoredItem `json:"outside,omitempty"`
 }
 
 // RestoreBackup replaces outputDir with the contents of the backup archive at
@@ -783,7 +788,8 @@ func RestoreBackup(inputPath, outputDir string) error {
 // RestoreBackupKeepingPrevious replaces outputDir with the contents of the
 // backup archive at inputPath. The archive is extracted and checked in a
 // private staging directory first: it must hold a config.toml that LoadConfig
-// accepts and that this binary is new enough for. The restore refuses to run
+// accepts and that this binary is new enough for. What would do something by itself
+// is left out or paused, see restore_check.go. The restore refuses to run
 // while a daemon, background console or background helper holds the
 // directory, and holds their locks while it works so none can start. The
 // directory it replaces is renamed to <outputDir>.pre-restore-<time> and
@@ -853,6 +859,18 @@ func restoreBackupWithLimits(inputPath, outputDir string, limits restoreLimits, 
 	if err != nil {
 		return RestoreResult{}, fmt.Errorf("prepare the restored configuration (nothing was changed): %w", err)
 	}
+	result := RestoreResult{ConfigDir: absOutput, MadeFor: madeFor}
+	if err := dropWorkOf(stage); err != nil {
+		return RestoreResult{}, fmt.Errorf("prepare the restored configuration (nothing was changed): %w", err)
+	}
+	if !sameController(absOutput, stage) {
+		if result.Paused, err = pauseWork(stage, absOutput); err != nil {
+			return RestoreResult{}, fmt.Errorf("prepare the restored configuration (nothing was changed): %w", err)
+		}
+	}
+	if result.Outside, err = leadsOutside(stage, absOutput); err != nil {
+		return RestoreResult{}, fmt.Errorf("prepare the restored configuration (nothing was changed): %w", err)
+	}
 	if err := syncRestoreTree(stage); err != nil {
 		return RestoreResult{}, fmt.Errorf("sync restore staging tree: %w", err)
 	}
@@ -870,7 +888,6 @@ func restoreBackupWithLimits(inputPath, outputDir string, limits restoreLimits, 
 	if err != nil {
 		return RestoreResult{}, err
 	}
-	result := RestoreResult{ConfigDir: absOutput, MadeFor: madeFor}
 	if keptPrevious {
 		result.PreviousDir = previous
 		keepBackupList(previous, absOutput)

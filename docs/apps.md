@@ -419,6 +419,8 @@ fleet console stop      # only if you use the web console
 fleet config restore /path/to/fleet-backup.tar.gz
 ```
 
+On a new computer, folders that are kept the same, tunnels and backups to a folder of your own are paused afterwards. Look at them in the app and turn them on again.
+
 ## The two updates
 
 There are two programs, and they update separately:

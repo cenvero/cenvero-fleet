@@ -56,7 +56,8 @@ type updateJournal struct {
 	AppliedVersion        string          `json:"applied_version,omitempty"`
 	PreviousVersion       string          `json:"previous_version,omitempty"`
 	// RecoverySHA256 is the SHA-256 of RecoveryPath when the journal was
-	// written; recovery refuses a backup whose content no longer matches.
+	// written; recovery refuses a backup whose content no longer matches, and one
+	// without it.
 	RecoverySHA256 string `json:"recovery_sha256,omitempty"`
 	// ExecutableMode is the permission bits of the executable before the
 	// transaction; a restored executable gets them back.
@@ -520,11 +521,14 @@ func abortUpdateTransaction(journalPath string, journal updateJournal, ops *upda
 // so a target that cannot be replaced does not also fail the restore. It
 // reports whether it replaced the executable.
 func restoreUpdateTransaction(journalPath string, journal updateJournal, ops *updateFileOps) (bool, error) {
+	// Without the checksum nothing says that the backup is what it was. Fleet up to
+	// v2.7 wrote none.
+	if journal.RecoverySHA256 == "" {
+		return false, fmt.Errorf("the update transaction journal %s has no checksum of %s, so that was not put back (check the executable, then remove the journal to discard it)", journalPath, journal.RecoveryPath)
+	}
 	restoreBinary := true
-	if journal.RecoverySHA256 != "" {
-		if current, err := fileSHA256(journal.ExecutablePath); err == nil && current == journal.RecoverySHA256 {
-			restoreBinary = false
-		}
+	if current, err := fileSHA256(journal.ExecutablePath); err == nil && current == journal.RecoverySHA256 {
+		restoreBinary = false
 	}
 	if restoreBinary {
 		mode := os.FileMode(journal.ExecutableMode).Perm()

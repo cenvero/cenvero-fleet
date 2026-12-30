@@ -295,7 +295,13 @@ fleet console stop
 fleet config restore /path/to/fleet-backup.tar.gz
 ```
 
-**On a new computer:** install fleet and run only the last line. No `fleet init` is needed before. The paths in the configuration are adjusted to the new place, also between Windows, macOS and Linux. Check the ones outside the config directory yourself: your own key files, folders that are kept the same, and a folder for backups.
+**On a new computer:** install fleet and run only the last line. No `fleet init` is needed before. The paths in the configuration are adjusted to the new place, also between Windows, macOS and Linux.
+
+**A backup is a whole configuration, so restore only one you trust.** Fleet helps you to look at it first:
+
+- The restore lists what leads out of the config directory (your own key files, databases, logs, folders that are kept the same, where notifications go) and the scripts that new shells run. `--json` has the same as `outside`.
+- Folders that are kept the same, tunnels, and scheduled backups to a folder of your own come back **paused** (`paused` with `--json`). Turn them on again in the app, or with `fleet backup schedule`. When you restore a backup of the same controller over its own config directory, they go on: Fleet knows it by the private keys that are here.
+- An update that was going on, the program versions to go back to, and the Ansible that `fleet ansible install` made are never restored. Run that again if you use it.
 
 **After a change of the key, make a new backup.** After `fleet key rotate`, or once `fleet key migrate` has retired the old key, the servers accept only the new one. A backup from before still brings back your servers and settings, but it can't sign in to them. `fleet errors` says so, and scheduled backups make a new one by themselves.
 
