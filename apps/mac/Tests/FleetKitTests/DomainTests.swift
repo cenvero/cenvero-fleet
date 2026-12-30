@@ -47,6 +47,24 @@ import Testing
         #expect(Wording.fleet(2, troubled: 0, resting: 2) == ("Two servers are not running", ""))
     }
 
+    @Test func aNameIsNeverAPath() throws {
+        for name in ["", ".", "..", "a/b", "../a", "/a", "a\\b", "a/\u{338}b", "a\nb", "a\0b"] {
+            #expect(FileNames.problem(name, windows: false) != nil, "\(name.debugDescription)")
+            #expect(throws: FleetError.self) { try FileNames.child(name, in: "/srv", windows: false) }
+        }
+        for name in ["notes.txt", ".env", "..config", "two words", "Größe.txt", "a:b", "nul.txt", "end."] { #expect(FileNames.problem(name, windows: false) == nil, "\(name)") }
+        for name in ["a:b", "nul.txt", "COM1", "lpt².log", "end.", "end ", "what?"] { #expect(FileNames.problem(name, windows: true) != nil, "\(name)") }
+        for name in ["notes.txt", ".env", "com.txt", "null", "COM10"] { #expect(FileNames.problem(name, windows: true) == nil, "\(name)") }
+        #expect(try FileNames.child("a.txt", in: "/", windows: false) == "/a.txt")
+        #expect(try FileNames.child("a.txt", in: "/srv", windows: false) == "/srv/a.txt")
+        #expect(try FileNames.child("a.txt", in: "C:\\", windows: true) == "C:\\a.txt")
+    }
+
+    @Test func whatCannotBeSeenInANameIsWrittenOut() {
+        #expect(FileNames.shown("Größe 1 👨‍👩‍👧.txt") == "Größe 1 👨‍👩‍👧.txt")
+        #expect(FileNames.shown("a\u{202e}txt.exe\n") == "a\\u202etxt.exe\\u000a")
+    }
+
     @Test func readingsAreSaidInWords() {
         let calm = Array(repeating: 0.3, count: 60)
         #expect(Course.processor.words(calm) == "Calm all day")

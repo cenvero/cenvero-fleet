@@ -12,10 +12,10 @@ struct Place: Identifiable, Hashable {
     /// Inside a sentence.
     var spoken: String { server.isEmpty ? "this Mac" : server }
 
-    /// The full path of something in it.
-    func child(_ relative: String) -> String {
-        let windows = path.contains("\\"), separator = windows ? "\\" : "/"
-        return path + (path.hasSuffix(separator) ? "" : separator) + (windows ? relative.replacing("/", with: "\\") : relative)
+    /// The full path of something in it, step by step, so that it stays in it.
+    func child(_ relative: String) throws -> String {
+        let windows = path.contains("\\")
+        return try relative.split(separator: "/", omittingEmptySubsequences: false).reduce(path) { try FileNames.child(String($1), in: $0, windows: windows) }
     }
 }
 
@@ -268,7 +268,7 @@ struct FolderCompare: View {
     private func bring(_ entry: Feature.FolderDiff.Entry, from: Place, to: Place, folder: Bool) {
         guard let client = model.client else { return }
         model.attempt {
-            let id = try await client.copy(from: (from.server, from.child(entry.path)), to: (to.server, to.child(entry.path)), isFolder: folder)
+            let id = try await client.copy(from: (from.server, try from.child(entry.path)), to: (to.server, try to.child(entry.path)), isFolder: folder)
             try await model.transfer(id, way: "\(from.title) to \(to.title)", to: to.server)
             done.insert(entry.path)
         }

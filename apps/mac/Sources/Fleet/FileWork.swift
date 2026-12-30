@@ -43,6 +43,8 @@ extension AppModel {
         }
         guard !things.isEmpty else { return }
         attempt { [self] in
+            // Before anything is asked or copied.
+            for thing in things { _ = try FileNames.child(thing.name, in: folder, windows: browser.windows) }
             let there = folder == browser.path ? browser.entries : client == nil ? (try? DemoFiles.shared.list(browser.server, folder)) ?? [] : try await client!.folder(browser.server, folder, hidden: true).entries.map { FileEntry($0) }
             var errand = Errand(things: things, browser: browser, folder: folder, moving: moving, taken: Set(there.map(\.name)))
             // A copy beside the original always gets a name of its own.
@@ -63,7 +65,7 @@ extension AppModel {
             }
         }
         guard !plan.isEmpty else { return }
-        work(in: browser, "\(plan.count == 1 ? "“\(plan[0].name)”" : "\(plan.count) items") \(errand.moving ? "moved" : "copied") to \(place)", demo: { demo in
+        work(in: browser, "\(plan.count == 1 ? "“\(FileNames.shown(plan[0].name))”" : "\(plan.count) items") \(errand.moving ? "moved" : "copied") to \(place)", demo: { demo in
             for (thing, name, _) in plan {
                 let entry = demo.find(thing.path, thing.server) ?? FileEntry(name: thing.name, isFolder: thing.folder, size: ((try? FileManager.default.attributesOfItem(atPath: thing.path))?[.size] as? Int64) ?? 0, modified: Demo.now)
                 demo.copy(entry, from: thing.server, to: browser.server, folder: errand.folder, as: name)
@@ -71,7 +73,7 @@ extension AppModel {
             }
         }) { [self] client in
             for (thing, name, replaces) in plan {
-                let target = Browser.child(name, in: errand.folder, windows: browser.windows)
+                let target = try FileNames.child(name, in: errand.folder, windows: browser.windows)
                 if errand.moving, thing.server == browser.server, !replaces { try await client.move(thing.path, to: target, server: browser.server); continue }
                 let id = try await client.copy(from: (thing.server, thing.path), to: (browser.server, target), isFolder: thing.folder, moving: errand.moving)
                 try await transfer(id, way: "\(thing.server.isEmpty ? "This Mac" : thing.server) to \(place)", to: browser.server)
@@ -84,10 +86,10 @@ extension AppModel {
         guard let client else { throw FleetError(code: "demo", message: "The demo has no real files") }
         if server.isEmpty { return URL(filePath: path) }
         let place = FileManager.default.temporaryDirectory.appending(path: "Fleet/\(UUID().uuidString)")
+        let target = try FileNames.child(name, in: place.path(percentEncoded: false), windows: false)
         try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
-        let target = place.appending(path: name)
-        try await transfer(try await client.copy(from: (server, path), to: ("", target.path(percentEncoded: false)), isFolder: folder), way: "\(server) to this Mac")
-        return target
+        try await transfer(try await client.copy(from: (server, path), to: ("", target), isFolder: folder), way: "\(server) to this Mac")
+        return URL(filePath: target)
     }
 
     /// What is dragged or copied. Other programs get the file itself, once they ask for it.

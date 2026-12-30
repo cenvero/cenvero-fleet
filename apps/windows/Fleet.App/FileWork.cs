@@ -103,10 +103,12 @@ public sealed class FileWork(AppModel model)
             // Into the folder it is in already: a copy gets another name, and moving it there changes nothing.
             if (isHere && moves) files = [.. files.Where(f => !style.IsSame(style.Parent(f.Path), folder))];
             if (files.Count == 0) return true;
-            if (isHere && files.FirstOrDefault(f => f.IsFolder && style.IsWithin(folder, f.Path)) is { } loop) throw new FleetError(0, "into-itself", $"“{loop.Name}” can’t go into itself", "Choose a folder outside of it.");
+            if (isHere && files.FirstOrDefault(f => f.IsFolder && style.IsWithin(folder, f.Path)) is { } loop) throw new FleetError(0, "into-itself", $"“{loop.Shown}” can’t go into itself", "Choose a folder outside of it.");
             var inside = (await all.Folder(to, folder, hidden: true)).Entries.Select(e => e.ToEntry(model.Now)).ToList();
             HashSet<string> taken = new(inside.Select(e => e.Name), there.CaseInsensitive ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             var clashes = files.Count(f => taken.Contains(f.Name) && !(isHere && !moves && style.IsSame(style.Parent(f.Path), folder)));
+            // Before anything is asked or copied.
+            if (!style.Windows) foreach (var file in files) _ = style.Child(folder, file.Name);
             List<Way> ways = [];
             foreach (var file in files)
             {
@@ -124,19 +126,19 @@ public sealed class FileWork(AppModel model)
                 clashes--;
                 if (answer == Clash.Skip) continue;
                 if (answer == Clash.Both) { name = FileNames.Free(name, file.IsFolder, taken); taken.Add(name); }
-                else if (old.IsFolder != file.IsFolder) { wrong.Add($"“{file.Name}” is a {(old.IsFolder ? "folder" : "file")} there"); continue; }
+                else if (old.IsFolder != file.IsFolder) { wrong.Add($"“{file.Shown}” is a {(old.IsFolder ? "folder" : "file")} there"); continue; }
                 ways.Add(new(file, name, answer == Clash.Replace));
             }
             if (ways.Count == 0) return wrong.Count == 0;
-            var what = ways.Count == 1 ? $"“{ways[0].File.Name}”" : $"{ways.Count} items";
+            var what = ways.Count == 1 ? $"“{ways[0].File.Shown}”" : $"{ways.Count} items";
             job = new($"{(moves ? "Moving" : "Copying")} {what} to {(to.Length > 0 ? to : "this PC")}") { Files = all };
             Jobs.Add(job);
             foreach (var (at, way) in ways.Index())
             {
                 job.Ends.Token.ThrowIfCancellationRequested();
-                job.Say(at, ways.Count, way.File.Name, 0);
-                try { await One(all, job, from, way, to, style.Child(folder, way.Name), moves, (share, done, size) => job.Say(at, ways.Count, way.File.Name, share, done, size)); }
-                catch (FleetError problem) when (ways.Count > 1 && !problem.IsUnreachable) { wrong.Add($"{way.File.Name}: {problem.Message}"); }
+                job.Say(at, ways.Count, way.File.Shown, 0);
+                try { await One(all, job, from, way, to, style.Child(folder, way.Name), moves, (share, done, size) => job.Say(at, ways.Count, way.File.Shown, share, done, size)); }
+                catch (FleetError problem) when (ways.Count > 1 && !problem.IsUnreachable) { wrong.Add($"{way.File.Shown}: {problem.Message}"); }
             }
         }
         catch (OperationCanceledException) { return false; }
@@ -181,7 +183,7 @@ public sealed class FileWork(AppModel model)
     {
         var all = model.Files ?? throw FleetError.Unreachable();
         var folder = Directory.CreateDirectory(Path.Combine(Temporary, Guid.NewGuid().ToString("N"))).FullName;
-        var job = new FileJob($"Fetching {(files.Count == 1 ? $"“{files[0].Name}”" : $"{files.Count} items")} from {server}") { Files = all };
+        var job = new FileJob($"Fetching {(files.Count == 1 ? $"“{files[0].Shown}”" : $"{files.Count} items")} from {server}") { Files = all };
         Jobs.Add(job);
         List<string> here = [];
         try
@@ -193,7 +195,7 @@ public sealed class FileWork(AppModel model)
                 taken.Add(name);
                 var target = Path.Combine(folder, name);
                 job.Transfer = await all.Fetch(server, file.Path, file.IsFolder, target);
-                await all.Follow(job.Transfer, t => job.Say(at, files.Count, file.Name, t.Percent / 100, t.BytesDone, t.TotalBytes), job.Ends.Token);
+                await all.Follow(job.Transfer, t => job.Say(at, files.Count, file.Shown, t.Percent / 100, t.BytesDone, t.TotalBytes), job.Ends.Token);
                 here.Add(target);
             }
             return here;

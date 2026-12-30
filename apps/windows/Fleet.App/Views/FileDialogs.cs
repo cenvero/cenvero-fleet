@@ -18,7 +18,7 @@ internal sealed partial class ClashDialog : ContentDialog
         CloseButtonText = "Cancel";
         DefaultButton = ContentDialogButton.None;
         var what = file.IsFolder ? "folder" : "file";
-        var list = new StackPanel { Width = 440, Spacing = 4, Children = { new TextBlock { Text = $"{(to.Length > 0 ? to : "This PC")} already has a {what} named “{file.Name}” there.", TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 10) } } };
+        var list = new StackPanel { Width = 440, Spacing = 4, Children = { new TextBlock { Text = $"{(to.Length > 0 ? to : "This PC")} already has a {what} named “{file.Shown}” there.", TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 10) } } };
         if (!file.IsFolder && !old.IsFolder)
         {
             // Which one is newer or larger is what one decides by.
@@ -47,7 +47,7 @@ internal sealed partial class ClashDialog : ContentDialog
         if (file.IsFolder) Add("\uE8DE", "Put both together", "What is only in one of them stays, and files with the same name are replaced", Clash.Replace);
         else Add("\uE8AB", "Replace the file", "The one that is there now is gone then", Clash.Replace);
         Add("\uE72B", $"Skip this {what}", "Nothing is copied", Clash.Skip);
-        Add("\uE8C8", "Keep both", $"The new one gets another name, such as “{FileNames.Free(file.Name, file.IsFolder, new HashSet<string> { file.Name })}”", Clash.Both);
+        Add("\uE8C8", "Keep both", $"The new one gets another name, such as “{FileNames.Shown(FileNames.Free(file.Name, file.IsFolder, new HashSet<string> { file.Name }))}”", Clash.Both);
         if (count > 1) { all.Content = $"Do this for all {count} with a name that is taken"; list.Children.Add(all); }
         Content = list;
     }
@@ -67,7 +67,7 @@ internal sealed partial class PropertiesDialog : ContentDialog
     {
         Style = Paint.Style("DefaultContentDialogStyle");
         var one = files.Count == 1 ? files[0] : null;
-        (Title, CloseButtonText, DefaultButton) = (one is null ? $"{files.Count} items" : $"{one.Name} – Properties", "Close", ContentDialogButton.Close);
+        (Title, CloseButtonText, DefaultButton) = (one is null ? $"{files.Count} items" : $"{one.Shown} – Properties", "Close", ContentDialogButton.Close);
         var sharp = main.Content.XamlRoot.RasterizationScale;
         var pairs = new Grid { ColumnSpacing = 18, RowSpacing = 7, ColumnDefinitions = { new() { Width = new(104) }, new() } };
         TextBlock Add(string name, string text)
@@ -195,7 +195,7 @@ internal sealed partial class FilePreview : UserControl
         shown = next;
         var mine = ++asked;
         (picture.Source, picture.Visibility, words.Text, nothing.Text) = (null, Visibility.Collapsed, "", "");
-        (name.Text, facts.Text) = (file?.Name ?? "", "");
+        (name.Text, facts.Text) = (file?.Shown ?? "", "");
         (sign.Source, sign.Visibility) = (file is null ? null : ShellIcons.For(file.Name, file.IsFolder, file.IsLink, 72, sharp), file is null ? Visibility.Collapsed : Visibility.Visible);
         if (file is null) { nothing.Text = count == 0 ? "Choose a file to see what is in it." : $"{count} items are chosen."; return; }
         facts.Text = string.Join(Environment.NewLine, new[] { ShellIcons.Type(file), file.IsFolder ? "" : Numbers.Bytes(file.Size), file.At is { Year: > 1601 } at ? at.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture) : "" }.Where(t => t.Length > 0));
@@ -216,7 +216,7 @@ internal sealed partial class FilePreview : UserControl
                 await bitmap.SetSourceAsync(stream.AsRandomAccessStream());
                 if (mine != asked) return;
                 (picture.Source, picture.Visibility, sign.Visibility) = (bitmap, Visibility.Visible, Visibility.Collapsed);
-                AutomationProperties.SetName(picture, $"Preview of {file.Name}");
+                AutomationProperties.SetName(picture, $"Preview of {file.Shown}");
                 return;
             }
             if (file.IsArchive) { nothing.Text = "There is no preview of an archive. “Unpack here” in the menu of the file shows what is in it."; return; }

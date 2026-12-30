@@ -141,6 +141,8 @@ public sealed partial class FilesPanel : UserControl
     /// <summary>The name of the folder, or of the place when it is its top.</summary>
     public string Named => now.Path.Length == 0 || Paths.Parts(now.Path).Count == 0 ? Called : Paths.Name(now.Path);
     public int Count => rows.Count;
+    /// <summary>How many more the server has named in a way that a file can’t be called.</summary>
+    public int LeftOut { get; private set; }
     /// <summary>In the order in which they are shown, for the test.</summary>
     internal List<string> Names => [.. rows.Select(r => r.Name)];
     internal ListViewItem? Row(string name) { Now.UpdateLayout(); return rows.FirstOrDefault(r => r.Name == name) is { } row ? Now.ContainerFromItem(row) as ListViewItem : null; }
@@ -282,7 +284,7 @@ public sealed partial class FilesPanel : UserControl
             Unname();
             (place, now, isRead) = (there, to, true);
             spots = IsTop ? FileSpot.All(main.Model) : [];
-            entries = [.. folder.Entries.Select(e => e.ToEntry(main.Model.Now))];
+            (entries, LeftOut) = ([.. folder.Entries.Select(e => e.ToEntry(main.Model.Now))], folder.LeftOut);
             if (!isSame) rows.Clear();
             Show();
             if (chosen.Count > 0) Choose(chosen, moves: false); else if (!isSame && rows.Count > 0) Now.ScrollIntoView(rows[0]);
@@ -295,7 +297,7 @@ public sealed partial class FilesPanel : UserControl
             if (mine != asked) return false;
             // What is shown stays, and what is wrong with the other folder is said. Without anything to stay it is said here.
             if (isRead && how is not How.Again) { main.Model.Report(problem); return false; }
-            (entries, spots) = ([], []);
+            (entries, spots, LeftOut) = ([], [], 0);
             if (!isRead) now = target;
             Show(problem.Message);
         }
@@ -336,7 +338,7 @@ public sealed partial class FilesPanel : UserControl
         foreach (var list in Lists) list.IsTabStop = rows.Count == 0;
         if (hasKeys && rows.Count > 0) DispatcherQueue.TryEnqueue(KeepKeys);
         Head.Show(Order);
-        NothingText.Text = problem ?? (rows.Count > 0 ? "" : words.Length > 0 ? $"Nothing in this folder has “{words}” in its name." : "This folder is empty.");
+        NothingText.Text = problem ?? (rows.Count > 0 ? "" : words.Length > 0 ? $"Nothing in this folder has “{words}” in its name." : LeftOut > 0 ? "Nothing here can be shown." : "This folder is empty.");
         (Nothing.Visibility, Retry.Visibility) = (NothingText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed, problem is null ? Visibility.Collapsed : Visibility.Visible);
         var parts = Paths.Parts(now.Path);
         address.Show(Called, PlaceIcon, now.Server.Length == 0 ? "" : Paths.Windows ? place.BrowseRoot : "/", parts, now.Path);
@@ -478,7 +480,7 @@ public sealed partial class FilesPanel : UserControl
         }
         if (isFolder) { await Load(new(Server, entry.Path), How.New); return; }
         if (Server.Length > 0 || main.Model.IsDemo) { Read(entry); return; }
-        if (FileNames.Runs(entry.Name) && !await main.Confirm($"Open “{entry.Name}”?", "This is a program, or something that can start one. It can change this PC.", "Open")) return;
+        if (FileNames.Runs(entry.Name) && !await main.Confirm($"Open “{entry.Shown}”?", "This is a program, or something that can start one. It can change this PC.", "Open")) return;
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(entry.Path) { UseShellExecute = true, WorkingDirectory = now.Path })?.Dispose(); }
         catch (Exception problem) when (problem is System.ComponentModel.Win32Exception or IOException) { Read(entry); }
     }
@@ -608,7 +610,7 @@ public sealed partial class FilesPanel : UserControl
         if (IsTop || chosen.Count == 0) return;
         var hasBin = Work.HasBin(Server, chosen);
         // As the system does it: what can be fetched back is not asked about.
-        if (!hasBin && !await main.Confirm(chosen.Count == 1 ? $"Delete “{chosen[0].Name}” permanently?" : $"Delete these {chosen.Count} items permanently?", $"There is no recycle bin for them on {InWords}, so this can’t be undone.", "Delete")) return;
+        if (!hasBin && !await main.Confirm(chosen.Count == 1 ? $"Delete “{chosen[0].Shown}” permanently?" : $"Delete these {chosen.Count} items permanently?", $"There is no recycle bin for them on {InWords}, so this can’t be undone.", "Delete")) return;
         var server = Server;
         main.Model.Attempt(() => Work.Delete(server, chosen, hasBin));
     }

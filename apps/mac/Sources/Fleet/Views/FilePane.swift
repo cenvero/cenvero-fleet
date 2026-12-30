@@ -51,10 +51,10 @@ struct FilePane: View {
         .quickLookPreview($preview)
         .sheet(item: $reading) { Reader(server: browser.server, entry: $0).environment(model) }
         .sheet(item: $about) { FileInfo(browser: browser, entry: $0).environment(model) }
-        .confirmationDialog(deleting.count == 1 ? "Delete “\(deleting[0].name)”?" : "Delete \(deleting.count) items?", isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } })) {
+        .confirmationDialog(deleting.count == 1 ? "Delete “\(deleting[0].shown)”?" : "Delete \(deleting.count) items?", isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } })) {
             Button("Delete", role: .destructive) { delete(deleting) }
         } message: { Text("There is no trash \(browser.server.isEmpty ? "here" : "on \(browser.server)"). This can’t be undone.") }
-        .confirmationDialog(files.clash.map { $0.clashes.count == 1 ? "“\($0.clashes[0])” is already there" : "\($0.clashes.count) of these names are already there" } ?? "", isPresented: Binding(get: { files.clash?.browser === browser }, set: { if !$0 { files.clash = nil } }), presenting: files.clash) { errand in
+        .confirmationDialog(files.clash.map { $0.clashes.count == 1 ? "“\(FileNames.shown($0.clashes[0]))” is already there" : "\($0.clashes.count) of these names are already there" } ?? "", isPresented: Binding(get: { files.clash?.browser === browser }, set: { if !$0 { files.clash = nil } }), presenting: files.clash) { errand in
             Button("Keep Both") { model.carry(errand, .both) }
             Button("Replace", role: .destructive) { model.carry(errand, .replace) }
             if errand.things.count > errand.clashes.count { Button("Skip These") { model.carry(errand, .skip) } }
@@ -75,7 +75,7 @@ struct FilePane: View {
             if let problem = browser.problem {
                 ContentUnavailableView { Label("This folder can’t be shown", systemImage: "folder.badge.questionmark") } description: { Text(problem) } actions: { Button("Try again") { Task { await browser.again(model.client) } } }.background(Ink.ground)
             } else if browser.shown.isEmpty, !browser.loading, !browser.path.isEmpty {
-                ContentUnavailableView(browser.search.isEmpty ? "Empty folder" : "Nothing found", systemImage: browser.search.isEmpty ? "folder" : "magnifyingglass", description: Text(browser.search.isEmpty ? "Drop files here, or paste them" : "Only this folder was searched")).allowsHitTesting(false)
+                ContentUnavailableView(!browser.search.isEmpty ? "Nothing found" : browser.leftOut > 0 ? "Nothing here can be shown" : "Empty folder", systemImage: browser.search.isEmpty ? "folder" : "magnifyingglass", description: Text(browser.search.isEmpty ? "Drop files here, or paste them" : "Only this folder was searched")).allowsHitTesting(false)
             }
         }
     }
@@ -116,7 +116,7 @@ struct FilePane: View {
                 Button("Get Info") { about = one }
                 Button("Rename") { browser.renaming = one.name }
             }
-            Button(entries.count == 1 ? "Compress “\(one.name)”" : "Compress \(entries.count) Items") { compress(entries) }
+            Button(entries.count == 1 ? "Compress “\(one.shown)”" : "Compress \(entries.count) Items") { compress(entries) }
             if entries.count == 1, one.isArchive { Button("Unpack Here") { model.work(in: browser, demo: { $0.add(FileNames.split(one.name).stem, folder: true, in: browser.path, browser.server) }) { try await $0.unpack(one.path, server: browser.server) } } }
             Button("Duplicate") { duplicate(entries) }
             Divider()
@@ -149,7 +149,7 @@ struct FilePane: View {
     private func look(_ entry: FileEntry? = nil) {
         guard let entry = entry ?? browser.chosen.first, !entry.isFolder else { return }
         if FileNames.type(of: entry.name).conforms(to: .text) || model.client == nil { reading = entry; return }
-        guard entry.size < 200_000_000 else { return model.report(FleetError(code: "large", message: "“\(entry.name)” is too large to look at", hint: "Download it instead: \(entry.size.size)")) }
+        guard entry.size < 200_000_000 else { return model.report(FleetError(code: "large", message: "“\(entry.shown)” is too large to look at", hint: "Download it instead: \(entry.size.size)")) }
         fetching = true
         model.attempt { defer { fetching = false }; preview = try await model.fetch(entry.path, entry.name, from: browser.server, folder: false) }
     }
@@ -183,7 +183,7 @@ struct FilePane: View {
             for entry in entries {
                 // Never over a file that is there already.
                 let taken = Set((try? FileManager.default.contentsOfDirectory(atPath: target.path(percentEncoded: false))) ?? []), name = FileNames.free(entry.name, among: taken)
-                try await model.transfer(try await client.copy(from: (browser.server, entry.path), to: ("", target.appending(path: name).path(percentEncoded: false)), isFolder: entry.isFolder), way: "\(browser.server) to Downloads")
+                try await model.transfer(try await client.copy(from: (browser.server, entry.path), to: ("", try FileNames.child(name, in: target.path(percentEncoded: false), windows: false)), isFolder: entry.isFolder), way: "\(browser.server) to Downloads")
             }
         }
     }
@@ -267,7 +267,7 @@ struct NameField: View {
             TextField("Name", text: $text).textFieldStyle(.roundedBorder).focused($typing)
                 .onAppear { text = entry.name; typing = true }.onSubmit(save).onExitCommand { browser.renaming = nil }
                 .onChange(of: typing) { was, now in if was, !now { save() } }
-        } else { Text(entry.name).truncationMode(.middle) }
+        } else { Text(entry.shown).truncationMode(.middle) }
     }
     private func save() {
         guard browser.renaming == entry.name else { return }
@@ -297,7 +297,7 @@ private struct PathBar: View {
             }
             if let one = browser.chosen.first, browser.chosen.count == 1, !one.isFolder {
                 Image(systemName: "chevron.right").font(.sized(8, .semibold)).foregroundStyle(Ink.text3)
-                Image(nsImage: FileIcons.icon(one)).resizable().scaledToFit().frame(width: 14, height: 14); Text(one.name)
+                Image(nsImage: FileIcons.icon(one)).resizable().scaledToFit().frame(width: 14, height: 14); Text(one.shown)
             }
             Spacer(minLength: 16)
             if let moving = model.moving.first(where: { $0.to == browser.server || $0.way.hasPrefix(browser.server) }) {
@@ -313,7 +313,8 @@ private struct PathBar: View {
     }
     private var summary: String {
         let chosen = browser.chosen, all = browser.shown.count
-        guard !chosen.isEmpty else { return all == 1 ? "1 item" : "\(all) items" }
+        let odd = browser.leftOut > 0 ? ", \(browser.leftOut) not shown: the server sends names that a file can’t have" : ""
+        guard !chosen.isEmpty else { return (all == 1 ? "1 item" : "\(all) items") + odd }
         let size = chosen.contains(where: \.isFolder) ? "" : ", " + chosen.reduce(0) { $0 + $1.size }.size
         return "\(chosen.count) of \(all) selected" + size
     }
@@ -364,7 +365,7 @@ private struct IconGrid<Commands: View>: View {
             Image(nsImage: FileIcons.icon(entry)).resizable().scaledToFit().frame(width: 64 * Metrics.zoom, height: 64 * Metrics.zoom).padding(6).background(picked ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             Group {
                 if browser.renaming == entry.name { NameField(model: model, browser: browser, entry: entry) } else {
-                    Text(entry.name).lineLimit(2).multilineTextAlignment(.center).truncationMode(.middle).padding(.horizontal, 5).padding(.vertical, 1)
+                    Text(entry.shown).lineLimit(2).multilineTextAlignment(.center).truncationMode(.middle).padding(.horizontal, 5).padding(.vertical, 1)
                         .foregroundStyle(picked ? Ink.onStrong : Ink.text).background(picked ? Ink.strong : .clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
             }
@@ -376,7 +377,7 @@ private struct IconGrid<Commands: View>: View {
         .gesture(TapGesture(count: 2).onEnded { open(entry) }).simultaneousGesture(TapGesture().onEnded { pick(entry.name) })
         .onDrag { if !browser.selection.contains(entry.name) { browser.selection = [entry.name] }; return model.provider(browser.chosen, from: browser.server) } preview: { Image(nsImage: FileIcons.icon(entry)).resizable().scaledToFit().frame(width: 48, height: 48) }
         .contextMenu { menu(browser.selection.contains(entry.name) ? browser.selection : [entry.name]) }
-        .accessibilityElement(children: .ignore).accessibilityLabel("\(entry.name), \(entry.kind)").accessibilityAddTraits(picked ? .isSelected : []).accessibilityAction { open(entry) }
+        .accessibilityElement(children: .ignore).accessibilityLabel("\(entry.shown), \(entry.kind)").accessibilityAddTraits(picked ? .isSelected : []).accessibilityAction { open(entry) }
     }
 
     private func pick(_ name: String) {
@@ -442,7 +443,7 @@ private struct ColumnView<Commands: View>: View {
             ForEach(entries) { entry in
                 HStack(spacing: 6) {
                     Image(nsImage: FileIcons.icon(entry)).resizable().scaledToFit().frame(width: 18, height: 18)
-                    if here { NameField(model: model, browser: browser, entry: entry) } else { Text(entry.name).truncationMode(.middle) }
+                    if here { NameField(model: model, browser: browser, entry: entry) } else { Text(entry.shown).truncationMode(.middle) }
                     Spacer(minLength: 0)
                     if entry.isFolder { Image(systemName: "chevron.right").font(.sized(9, .semibold)).foregroundStyle(Ink.text3) }
                 }
@@ -457,7 +458,7 @@ private struct ColumnView<Commands: View>: View {
         ScrollView {
             VStack(spacing: 14) {
                 Image(nsImage: FileIcons.icon(entry)).resizable().scaledToFit().frame(width: 128, height: 128)
-                VStack(spacing: 3) { Text(entry.name).font(.sized(14, .semibold)).multilineTextAlignment(.center); Text("\(entry.kind) – \(entry.size.size)").foregroundStyle(Ink.text2) }
+                VStack(spacing: 3) { Text(entry.shown).font(.sized(14, .semibold)).multilineTextAlignment(.center); Text("\(entry.kind) – \(entry.size.size)").foregroundStyle(Ink.text2) }
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 6) { GridRow { Text("Modified").foregroundStyle(Ink.text2); Text(FileIcons.words(entry.modified)) } }
                 Button("Open") { open(entry) }.controlSize(.large)
             }
@@ -482,7 +483,7 @@ private struct FileInfo: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
                 Image(nsImage: FileIcons.icon(entry)).resizable().scaledToFit().frame(width: 56, height: 56)
-                VStack(alignment: .leading, spacing: 2) { Text(entry.name).font(.sized(15, .semibold)).textSelection(.enabled); Text(entry.kind).foregroundStyle(Ink.text2) }
+                VStack(alignment: .leading, spacing: 2) { Text(entry.shown).font(.sized(15, .semibold)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled); Text(entry.kind).foregroundStyle(Ink.text2) }
             }
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 7) {
                 if !entry.isFolder { row("Size", "\(entry.size.size) (\(entry.size.formatted()) bytes)") }

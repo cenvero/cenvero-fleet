@@ -19,6 +19,8 @@ final class Browser {
     let server: String
     private(set) var path = ""
     private(set) var entries: [FileEntry] = []
+    /// How many more the server has named in a way that a file can't be called.
+    private(set) var leftOut = 0
     private(set) var loading = false
     private(set) var problem: String?
     var selection: Set<String> = []
@@ -89,14 +91,14 @@ final class Browser {
         loading = true
         defer { if mine == asked { loading = false } }
         do {
-            let now: (path: String, entries: [FileEntry])
-            if let client { let folder = try await client.folder(server, target, hidden: hidden); now = (folder.path, folder.entries.map { FileEntry($0) }) } else { now = (target, try DemoFiles.shared.list(server, target)) }
+            let now: (path: String, entries: [FileEntry], leftOut: Int)
+            if let client { let folder = try await client.folder(server, target, hidden: hidden); now = (folder.path, folder.entries.map { FileEntry($0) }, folder.leftOut ?? 0) } else { now = (target, try DemoFiles.shared.list(server, target), 0) }
             guard mine == asked else { return false }
             if now.path != path {
                 if remember, !path.isEmpty { back.append(path); ahead = [] }
                 (selection, search, renaming) = ([], "", nil)
             } else { selection.formIntersection(now.entries.map(\.name)) }
-            (path, entries, problem) = (now.path, now.entries, nil)
+            (path, entries, leftOut, problem) = (now.path, now.entries, now.leftOut, nil)
             above[now.path] = now.entries
             return true
         } catch is CancellationError {
@@ -130,12 +132,6 @@ final class Browser {
         if await load(parent, client) { selection = [from] }
     }
 
-    /// The full path of a new name in this folder.
-    func child(_ name: String) -> String { Self.child(name, in: path, windows: windows) }
-    static func child(_ name: String, in folder: String, windows: Bool) -> String {
-        let separator = windows ? "\\" : "/"
-        return folder.hasSuffix(separator) ? folder + name : folder + separator + name
-    }
 }
 
 /// The icons of the system, each asked for once. The program of the system that has
@@ -239,16 +235,18 @@ final class DemoFiles {
     private func change(_ server: String, _ folder: String, _ work: (inout [FileEntry]) -> Void) { var all = tree(server); work(&all[folder, default: []]); folders[server] = all }
     private func under(_ server: String, _ path: String) -> [String: [FileEntry]] { tree(server).filter { $0.key == path || $0.key.hasPrefix(path + "/") } }
 
+    private static func join(_ folder: String, _ name: String) -> String { folder.hasSuffix("/") ? folder + name : folder + "/" + name }
+
     func add(_ name: String, folder: Bool, in path: String, _ server: String) {
-        change(server, path) { $0.append(FileEntry(name: name, isFolder: folder, size: 0, modified: Demo.now, mode: folder ? 0o755 : 0o644, path: Browser.child(name, in: path, windows: false))) }
-        if folder { folders[server]?[Browser.child(name, in: path, windows: false)] = [] }
+        change(server, path) { $0.append(FileEntry(name: name, isFolder: folder, size: 0, modified: Demo.now, mode: folder ? 0o755 : 0o644, path: Self.join(path, name))) }
+        if folder { folders[server]?[Self.join(path, name)] = [] }
     }
     func remove(_ entry: FileEntry, in path: String, _ server: String) {
         change(server, path) { $0.removeAll { $0.name == entry.name } }
         for key in under(server, entry.path).keys { folders[server]?[key] = nil }
     }
     func copy(_ entry: FileEntry, from server: String, to other: String, folder: String, as name: String) {
-        let path = Browser.child(name, in: folder, windows: false), below = under(server, entry.path)
+        let path = Self.join(folder, name), below = under(server, entry.path)
         change(other, folder) { $0.removeAll { $0.name == name }; $0.append(FileEntry(name: name, isFolder: entry.isFolder, isLink: entry.isLink, size: entry.size, modified: entry.modified, mode: entry.mode, path: path)) }
         for (key, files) in below {
             let new = path + key.dropFirst(entry.path.count)

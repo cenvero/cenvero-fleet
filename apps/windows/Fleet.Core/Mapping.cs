@@ -374,5 +374,10 @@ public sealed record PathStyle(bool Windows)
         return at < 0 ? path : at == 0 || (Windows && at == 2) ? path[..(at + 1)] : path[..at];
     }
 
-    public string Child(string folder, string name) => folder.EndsWith(Separator) ? folder + name : folder + Separator + name;
+    /// <summary>
+    /// The full path of a name in a folder. A server says what its files are called, so a name that is
+    /// none is refused: it would lead somewhere else.
+    /// </summary>
+    public string Child(string folder, string name) => FileNames.Problem(name, this) is { } wrong ? throw new FleetError(0, "name", $"“{FileNames.Shown(name)}” can’t be put there", wrong)
+        : folder.EndsWith(Separator) ? folder + name : folder + Separator + name;
 }

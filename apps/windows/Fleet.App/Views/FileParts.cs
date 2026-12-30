@@ -39,11 +39,13 @@ public sealed partial class FileRow(FileEntry entry, FileColumns columns, double
     internal FileEntry Entry { get; private set; } = entry;
     public FileColumns Columns { get; } = columns;
     public string Name => Entry.Name;
+    /// <summary>The name as it is shown.</summary>
+    public string Shown => Entry.Shown;
     public string Type => spot?.Type ?? Controls.ShellIcons.Type(Entry);
     public string Date => Entry.At is { Year: > 1601 } at ? at.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture) : "";
     public string Size => Entry.IsFolder ? "" : Numbers.Kilobytes(Entry.Size);
-    public string Spoken => string.Join(", ", new[] { Name, Type, Date, Size }.Where(t => t.Length > 0));
-    public string More => string.Join(Environment.NewLine, new[] { Name, $"Type: {Type}", Entry.IsFolder ? "" : $"Size: {Numbers.Bytes(Entry.Size)}", Date.Length > 0 ? $"Date modified: {Date}" : "" }.Where(t => t.Length > 0));
+    public string Spoken => string.Join(", ", new[] { Shown, Type, Date, Size }.Where(t => t.Length > 0));
+    public string More => string.Join(Environment.NewLine, new[] { Shown, $"Type: {Type}", Entry.IsFolder ? "" : $"Size: {Numbers.Bytes(Entry.Size)}", Date.Length > 0 ? $"Date modified: {Date}" : "" }.Where(t => t.Length > 0));
     public ImageSource? Small => spot is not null ? spot.Icon(16, scale) : Controls.ShellIcons.For(Entry.Name, Entry.IsFolder, Entry.IsLink, 16, scale);
     public ImageSource? Large => spot is not null ? spot.Icon(72, scale) : Controls.ShellIcons.For(Entry.Name, Entry.IsFolder, Entry.IsLink, 72, scale);
     /// <summary>What is hidden or was cut is only half there.</summary>

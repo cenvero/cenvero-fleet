@@ -33,9 +33,15 @@ const term = new Terminal({
   scrollback: 10000,
   minimumContrastRatio: 4.5,
   rightClickSelectsWord: false,
-  linkHandler: { activate: (_, uri) => app.postMessage({ type: "link", text: uri }) },
+  // A program on the server can give a link any text, so the app is told whether it says where it leads.
+  linkHandler: { activate: (_, uri, range) => app.postMessage({ type: "link", text: uri, on: linkText(range) === uri }) },
   theme: themes.dark,
 });
+const linkText = ({ start, end }) => {
+  let text = "";
+  for (let y = start.y; y <= end.y; y++) text += term.buffer.active.getLine(y - 1)?.translateToString(y < end.y, y === start.y ? start.x - 1 : 0, y === end.y ? end.x : undefined) ?? "";
+  return text;
+};
 const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open(document.getElementById("terminal"));

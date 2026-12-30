@@ -174,9 +174,28 @@ public sealed partial class TerminalPanel : UserControl, Controls.IDrawn
             case "float": Floats?.Invoke(server); break;
             case "bell": Native.MessageBeep(0); break;
             case "link":
-                if (Uri.TryCreate(message.Text, UriKind.Absolute, out var link) && link.Scheme is "http" or "https") _ = Windows.System.Launcher.LaunchUriAsync(link);
+                if (Uri.TryCreate(message.Text, UriKind.Absolute, out var link) && link.Scheme is "http" or "https") Browse(link, isPlain: message.On == true);
                 break;
         }
+    }
+
+    /// <summary>Opens a page in the browser. When its link says something else than where it leads, that is shown first.</summary>
+    private async void Browse(Uri link, bool isPlain)
+    {
+        try
+        {
+            if (!isPlain)
+            {
+                var ask = new ContentDialog
+                {
+                    Title = "Open this page in your browser?", Content = new TextBlock { Text = FileNames.Shown(link.AbsoluteUri), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }, PrimaryButtonText = "Open", CloseButtonText = "Cancel",
+                    DefaultButton = ContentDialogButton.Close, XamlRoot = XamlRoot, RequestedTheme = ActualTheme, Style = Controls.Paint.Style("DefaultContentDialogStyle"),
+                };
+                if (await ask.ShowAsync() != ContentDialogResult.Primary) return;
+            }
+            await Windows.System.Launcher.LaunchUriAsync(link);
+        }
+        catch (System.Runtime.InteropServices.COMException problem) { Log.Write("link", problem); } // another question is open here
     }
 
     private async void Paste()

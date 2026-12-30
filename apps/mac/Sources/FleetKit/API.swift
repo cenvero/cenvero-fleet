@@ -169,6 +169,8 @@ public enum API {
         }
         public var path: String
         public var entries: [Entry]
+        /// How many more the server has named in a way that a file can't be called.
+        public var leftOut: Int?
     }
 
     /// A text file, and by what to recognise it when it is written back.

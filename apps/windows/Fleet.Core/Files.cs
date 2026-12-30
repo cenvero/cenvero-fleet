@@ -77,11 +77,18 @@ public static class FileNames
     {
         if (name.Trim().Length == 0) return "Type a name";
         if (name is "." or "..") return "This name is taken by the system";
-        if (!style.Windows) return name.Contains('/') || name.Contains('\0') ? "A name can’t contain a slash" : null;
+        if (!style.Windows) return name.Contains('/') || name.Contains('\\') ? "A name can’t contain a slash" : name.Any(char.IsControl) ? "A name can’t contain characters that can’t be seen" : null;
         if (name.IndexOfAny([.. Forbidden]) >= 0 || name.Any(c => c < ' ')) return "A file name can’t contain any of these characters: \\ / : * ? \" < > |";
         if (name[^1] is '.' or ' ') return "A name can’t end with a dot or a space";
         return Reserved.Contains(name.Split('.')[0]) ? "This name is taken by the system" : null;
     }
+
+    /// <summary>
+    /// A name for the eyes: what can't be seen in it, or turns the order of the letters around, is
+    /// written out.
+    /// </summary>
+    public static string Shown(string name) => name.Any(Hides) ? string.Concat(name.Select(c => Hides(c) ? $"\\u{(int)c:x4}" : c.ToString())) : name;
+    private static bool Hides(char c) => char.IsControl(c) || c is '\u061c' or '\u200b' or '\u200e' or '\u200f' or (>= '\u2028' and <= '\u202e') or (>= '\u2060' and <= '\u206f') or '\ufeff';
 
     /// <summary>A name this computer can have, for something from a server.</summary>
     public static string Here(string name)
@@ -91,7 +98,10 @@ public static class FileNames
     }
 
     /// <summary>Whether something is a program or can be one, so that opening it does more than show it.</summary>
-    public static bool Runs(string name) => Split(name, false).Ending.ToLowerInvariant() is ".exe" or ".com" or ".bat" or ".cmd" or ".ps1" or ".msi" or ".msix" or ".appx" or ".msc" or ".scr" or ".cpl" or ".vbs" or ".vbe" or ".js" or ".jse" or ".wsf" or ".wsh" or ".hta" or ".reg" or ".lnk" or ".url" or ".pif" or ".jar" or ".py" or ".scf" or ".application" or ".gadget" or ".inf" or ".chm" or ".iso" or ".img" or ".vhd" or ".vhdx" or ".library-ms" or ".search-ms";
+    public static bool Runs(string name) => Split(name, false).Ending.ToLowerInvariant() is ".exe" or ".com" or ".bat" or ".cmd" or ".ps1" or ".msi" or ".msix" or ".appx" or ".msc" or ".scr" or ".cpl" or ".vbs" or ".vbe" or ".js" or ".jse" or ".wsf" or ".wsh" or ".hta" or ".reg" or ".lnk" or ".url" or ".pif" or ".jar" or ".py" or ".scf" or ".application" or ".gadget" or ".inf" or ".chm" or ".iso" or ".img" or ".vhd" or ".vhdx" or ".library-ms" or ".search-ms" or ".searchconnector-ms"
+        or ".msp" or ".mst" or ".msixbundle" or ".appxbundle" or ".appinstaller" or ".appref-ms" or ".settingcontent-ms" or ".diagcab" or ".website" or ".theme" or ".themepack" or ".deskthemepack" or ".rdp" or ".grp" or ".job"
+        or ".psm1" or ".psd1" or ".ps1xml" or ".cdxml" or ".pyw" or ".pyc" or ".pyz" or ".pyzw" or ".rb" or ".pl" or ".vb" or ".ws" or ".wsc" or ".sct" or ".shb" or ".shs" or ".xbap" or ".sys" or ".dll" or ".ocx" or ".jnlp"
+        or ".xll" or ".xla" or ".xlam" or ".xlsm" or ".xltm" or ".xlsb" or ".docm" or ".dotm" or ".pptm" or ".potm" or ".ppam" or ".ppsm" or ".sldm" or ".accdb" or ".accde" or ".mdb" or ".mde" or ".slk" or ".iqy" or ".one";
 }
 
 public enum FileColumn { Name, Date, Type, Size }

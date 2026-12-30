@@ -298,6 +298,8 @@ public sealed class Folder
 {
     public string Path { get; set => field = value ?? ""; } = "";
     public List<FolderEntry> Entries { get; set => field = value ?? []; } = [];
+    /// <summary>How many more the server has named in a way that a file can't be called.</summary>
+    public int LeftOut { get; set; }
 }
 
 public sealed class FolderEntry

@@ -308,7 +308,7 @@ public sealed partial class FilesView : UserControl, IDrawn
             AutomationProperties.SetItemStatus(button, isOn ? "On" : "Off");
         }
         var chosen = active.Chosen;
-        var count = active.Count == 1 ? "1 item" : $"{active.Count} items";
+        var count = (active.Count == 1 ? "1 item" : $"{active.Count} items") + (active.LeftOut > 0 ? $", {active.LeftOut} not shown: the server sends names that a file can’t have" : "");
         Summary.Text = instead is not null ? "" : chosen.Count == 0 ? count : $"{count}    |    {(chosen.Count == 1 ? "1 item" : $"{chosen.Count} items")} selected{(chosen.Exists(f => f.IsFolder) ? "" : $"  {Numbers.Bytes(chosen.Sum(f => f.Size))}")}";
         if (instead is null) tree?.Mark(active.Server, active.Folder); else tree?.Mark("", null);
         if (PreviewPlace.Visibility == Visibility.Visible) preview.Show(active.Server, chosen is [var one] && !active.IsTop ? one : null, chosen.Count, active.Sharp);

@@ -31,13 +31,38 @@ public sealed class FileTests
     [InlineData("a:b", true, false)]
     [InlineData("a:b", false, true)]
     [InlineData("a/b", false, false)]
-    [InlineData("a\\b", false, true)]
+    [InlineData("a\\b", false, false)]
+    [InlineData("a\nb", false, false)]
+    [InlineData("..config", false, true)]
     [InlineData("..", false, false)]
     [InlineData("nul.txt", true, false)]
     [InlineData("nul.txt", false, true)]
     [InlineData("end.", true, false)]
     [InlineData(" ", false, false)]
     public void ANameHasToFitItsPlace(string name, bool isWindows, bool isGood) => Assert.Equal(isGood, FileNames.Problem(name, new(isWindows)) is null);
+
+    [Theory]
+    [InlineData("/srv", "a.txt", "/srv/a.txt")]
+    [InlineData("/", "a.txt", "/a.txt")]
+    [InlineData("/srv", "../a.txt", null)]
+    [InlineData("/srv", "sub/a.txt", null)]
+    [InlineData("/srv", "..", null)]
+    [InlineData("/srv", "", null)]
+    [InlineData(@"C:\srv", "a.txt", @"C:\srv\a.txt")]
+    [InlineData(@"C:\srv", @"..\a.txt", null)]
+    [InlineData(@"C:\srv", "D:a.txt", null)]
+    public void WhatIsJoinedToAFolderStaysInIt(string folder, string name, string? path)
+    {
+        PathStyle style = new(folder.Contains('\\'));
+        if (path is null) Assert.Throws<FleetError>(() => style.Child(folder, name)); else Assert.Equal(path, style.Child(folder, name));
+    }
+
+    [Fact]
+    public void WhatCannotBeSeenInANameIsWrittenOut()
+    {
+        Assert.Equal("Größe 1 \U0001F468‍\U0001F469.txt", FileNames.Shown("Größe 1 \U0001F468‍\U0001F469.txt"));
+        Assert.Equal(@"a\u202etxt.exe\u000a", FileNames.Shown("a\u202etxt.exe\n"));
+    }
 
     [Theory]
     [InlineData("a:b?.txt", "a_b_.txt")]
@@ -48,7 +73,7 @@ public sealed class FileTests
     public void NamesOfServersBecomeNamesOfThisComputer(string name, string here) => Assert.Equal(here, FileNames.Here(name));
 
     [Fact]
-    public void AProgramIsKnownByItsEnding() => Assert.Equal([true, true, false, false], new[] { "a.EXE", "b.lnk", "c.txt", "exe" }.Select(FileNames.Runs));
+    public void AProgramIsKnownByItsEnding() => Assert.Equal([true, true, true, true, false, false], new[] { "a.EXE", "b.lnk", "c.docm", "d.appref-ms", "c.txt", "exe" }.Select(FileNames.Runs));
 
     private static FileEntry File(string name, long size = 0, int day = 1, bool isFolder = false) => new(name, "/" + name, isFolder, false, size, "") { At = new DateTimeOffset(2026, 1, day, 0, 0, 0, TimeSpan.Zero) };
     private static string Sorted(FileOrder order, params FileEntry[] files) => string.Join(' ', order.Sort(files, f => f, f => f.IsFolder ? "File folder" : f.Name[(f.Name.LastIndexOf('.') + 1)..]).Select(f => f.Name));

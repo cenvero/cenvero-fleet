@@ -143,6 +143,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         (self.name, self.isFolder, self.isLink, self.size, self.modified, self.mode, self.path) = (name, isFolder, isLink, size, modified, mode, path)
         kind = isFolder ? "Folder" : isLink ? "Alias" : FileNames.kind(of: name)
     }
+    /// Its name as it is shown.
+    public var shown: String { FileNames.shown(name) }
     /// To sort by; without a date it comes last.
     public var moment: Date { modified ?? .distantPast }
     public var isArchive: Bool { !isFolder && [".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz"].contains { name.lowercased().hasSuffix($0) } }
@@ -150,6 +152,43 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
 
 /// What can be told and made from the name of a file.
 public enum FileNames {
+    /// What is wrong with a name in a place, as a sentence; nil when it can be had. A
+    /// server says what its files are called, so this is asked before a name is joined
+    /// to a folder. It looks at bytes: a slash with an accent is no slash to Swift.
+    public static func problem(_ name: String, windows: Bool) -> String? {
+        if name.isEmpty || name == "." || name == ".." { return "This name is taken by the system" }
+        if name.utf8.contains(where: { $0 == UInt8(ascii: "/") || $0 == UInt8(ascii: "\\") }) { return "A name can’t contain a slash" }
+        if name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) { return "A name can’t contain characters that can’t be seen" }
+        guard windows else { return nil }
+        if name.unicodeScalars.contains(where: { "<>:\"|?*".unicodeScalars.contains($0) }) { return "On Windows a name can’t contain any of these characters: < > : \" | ? *" }
+        if name.hasSuffix(".") || name.hasSuffix(" ") { return "On Windows a name can’t end with a dot or a space" }
+        let stem = name.prefix { $0 != "." }.trimmingCharacters(in: .whitespaces).uppercased()
+        let numbered = stem.count == 4 && ["COM", "LPT"].contains(String(stem.prefix(3))) && "123456789¹²³".contains(String(stem.suffix(1)))
+        return numbered || ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(stem) ? "This name is taken by the system" : nil
+    }
+    /// The full path of a name in a folder. It is never a path to somewhere else.
+    public static func child(_ name: String, in folder: String, windows: Bool) throws -> String {
+        if let wrong = problem(name, windows: windows) { throw FleetError(code: "name", message: "“\(shown(name))” can’t be put there", hint: wrong) }
+        let separator = windows ? "\\" : "/"
+        return folder.hasSuffix(separator) ? folder + name : folder + separator + name
+    }
+    /// A name for the eyes: what can't be seen in it, or turns the order of the letters
+    /// around, is written out.
+    public static func shown(_ name: String) -> String {
+        guard name.unicodeScalars.contains(where: hides) else { return name }
+        var all = String.UnicodeScalarView()
+        for one in name.unicodeScalars {
+            if hides(one) { let code = String(one.value, radix: 16); all.append(contentsOf: ("\\u" + String(repeating: "0", count: max(0, 4 - code.count)) + code).unicodeScalars) } else { all.append(one) }
+        }
+        return String(all)
+    }
+    private static func hides(_ one: Unicode.Scalar) -> Bool {
+        switch one.value {
+        case 0..<0x20, 0x7f..<0xa0, 0x61c, 0x200b, 0x200e, 0x200f, 0x2028...0x202e, 0x2060...0x206f, 0xfeff: true
+        default: false
+        }
+    }
+
     /// Two endings that belong together stay together: "shop.tar.gz".
     public static func split(_ name: String) -> (stem: String, ending: String) {
         let lower = name.lowercased()

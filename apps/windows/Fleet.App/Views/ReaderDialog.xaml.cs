@@ -25,7 +25,7 @@ public sealed partial class ReaderDialog : ContentDialog, Controls.IDrawn
         (this.client, this.server, this.entry) = (client, server, entry);
         InitializeComponent();
         Loaded += (_, _) => Fit();
-        Title = entry.Name;
+        Title = entry.Shown;
         Words.TextChanged += (_, _) => { if (step == Step.Change) ShowStep(); };
         Closing += Press;
         KeyboardAccelerator save = new() { Key = Windows.System.VirtualKey.S, Modifiers = Windows.System.VirtualKeyModifiers.Control };
@@ -149,7 +149,7 @@ public sealed partial class ReaderDialog : ContentDialog, Controls.IDrawn
         (this.server, this.entry) = (server, entry);
         InitializeComponent();
         Loaded += (_, _) => Fit();
-        Title = entry.Name;
+        Title = entry.Shown;
         TextEdit now = new(content);
         (Words.Text, Words.Visibility, Busy.IsActive) = (typed ?? now.Shown, Visibility.Visible, false);
         if (typed is not null) edit = now;

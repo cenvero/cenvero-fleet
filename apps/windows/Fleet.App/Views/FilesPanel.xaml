@@ -15,7 +15,7 @@
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <Image Width="16" Height="16" Source="{x:Bind Small, Mode=OneWay}" />
-                    <TextBlock Grid.Column="1" Style="{StaticResource FileText}" Tag="name" Text="{x:Bind Name, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind More, Mode=OneWay}" />
+                    <TextBlock Grid.Column="1" Style="{StaticResource FileText}" Tag="name" Text="{x:Bind Shown, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind More, Mode=OneWay}" />
                 </Grid>
                 <TextBlock Style="{StaticResource FileFact}" Text="{x:Bind Date, Mode=OneWay}" />
                 <TextBlock Style="{StaticResource FileFact}" Text="{x:Bind Type, Mode=OneWay}" />
@@ -30,7 +30,7 @@
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <Image Width="16" Height="16" Source="{x:Bind Small, Mode=OneWay}" />
-                    <TextBlock Grid.Column="1" Style="{StaticResource FileText}" Tag="name" Text="{x:Bind Name, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind More, Mode=OneWay}" />
+                    <TextBlock Grid.Column="1" Style="{StaticResource FileText}" Tag="name" Text="{x:Bind Shown, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind More, Mode=OneWay}" />
                 </Grid>
             </Grid>
         </DataTemplate>
@@ -38,7 +38,7 @@
             <Grid AutomationProperties.Name="{x:Bind Spoken, Mode=OneWay}" Opacity="{x:Bind Dim, Mode=OneWay}">
                 <StackPanel Margin="2,6,2,4" Background="Transparent" Tag="drag" HorizontalAlignment="Center" Spacing="6">
                     <Image Width="72" Height="72" Source="{x:Bind Large, Mode=OneWay}" />
-                    <TextBlock MaxLines="2" HorizontalTextAlignment="Center" Style="{StaticResource FileText}" Tag="name" Text="{x:Bind Name, Mode=OneWay}" TextWrapping="Wrap" ToolTipService.ToolTip="{x:Bind More, Mode=OneWay}" VerticalAlignment="Top" />
+                    <TextBlock MaxLines="2" HorizontalTextAlignment="Center" Style="{StaticResource FileText}" Tag="name" Text="{x:Bind Shown, Mode=OneWay}" TextWrapping="Wrap" ToolTipService.ToolTip="{x:Bind More, Mode=OneWay}" VerticalAlignment="Top" />
                 </StackPanel>
             </Grid>
         </DataTemplate>

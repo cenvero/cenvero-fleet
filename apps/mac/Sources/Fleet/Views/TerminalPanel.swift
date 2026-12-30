@@ -206,7 +206,19 @@ extension TerminalSession: @preconcurrency TerminalViewDelegate {
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
     func scrolled(source: TerminalView, position: Double) {}
     func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-        if let url = URL(string: link), ["http", "https"].contains(url.scheme) { NSWorkspace.shared.open(url) }
+        guard let url = URL(string: link), ["http", "https"].contains(url.scheme) else { return }
+        // A program on the server can give a link any text. When the address can't be read
+        // where one clicks, it is shown first.
+        let terminal = source.getTerminal()
+        let seen = (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }.joined()
+        if !seen.contains(link) {
+            let ask = NSAlert()
+            (ask.messageText, ask.informativeText) = ("Open this page in your browser?", FileNames.shown(link))
+            ask.addButton(withTitle: "Open")
+            ask.addButton(withTitle: "Cancel")
+            guard ask.runModal() == .alertFirstButtonReturn else { return }
+        }
+        NSWorkspace.shared.open(url)
     }
     func bell(source: TerminalView) { NSSound.beep() }
     /// This is a program on the server asking, not somebody pressing Copy. It

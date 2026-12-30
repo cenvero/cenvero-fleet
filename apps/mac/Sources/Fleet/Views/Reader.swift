@@ -26,7 +26,7 @@ struct Reader: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(entry.name).font(.heading).lineLimit(1)
+                    Text(entry.shown).font(.heading).lineLimit(1)
                     Text(original != nil ? "On \(server.isEmpty ? "this Mac" : server)\(changed ? ", not saved yet" : "")" : "\(server.isEmpty ? "This Mac" : server), \(entry.size.size)" + (file?.truncated == true ? ", the first 256 KB" : "")).font(.quiet).foregroundStyle(Ink.text3)
                 }
                 Spacer()

@@ -81,6 +81,8 @@ public sealed record Answer(IReadOnlyList<string> Servers, string Status, int Ex
 public sealed record FileEntry(string Name, string Path, bool IsFolder, bool IsLink, long Size, string Changed)
 {
     private static readonly string[] Archives = [".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz"];
+    /// <summary>Its name as it is shown.</summary>
+    public string Shown => FileNames.Shown(Name);
     /// <summary>Something Fleet can unpack.</summary>
     public bool IsArchive => !IsFolder && Archives.Any(end => Name.EndsWith(end, StringComparison.OrdinalIgnoreCase));
     /// <summary>When it was changed last.</summary>

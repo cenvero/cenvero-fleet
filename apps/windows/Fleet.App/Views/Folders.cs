@@ -13,12 +13,8 @@ internal sealed record FolderSpot(string Server, string Path)
     /// <summary>Inside a sentence.</summary>
     public string Spoken => Server.Length > 0 ? Server : "this PC";
 
-    /// <summary>The full path of something in it.</summary>
-    public string Child(string relative)
-    {
-        var separator = Path.Contains('\\') ? '\\' : '/';
-        return Path + (Path.EndsWith(separator) ? "" : separator) + relative.Replace('/', separator);
-    }
+    /// <summary>The full path of something in it, step by step, so that it stays in it.</summary>
+    public string Child(string relative) => relative.Split('/').Aggregate(Path, new PathStyle(Path.Contains('\\')).Child);
 
     /// <summary>The side of a pair of folders that is copied, and the other one.</summary>
     public static (FolderSpot From, FolderSpot To) Of(Feature.Sync sync)
