@@ -204,14 +204,18 @@ func Parse(data []byte) (pb Playbook, comments bool, err error) {
 
 var yamlLine = regexp.MustCompile(`^yaml: (?:line (\d+): )?`)
 
-// maxSearchedLines bounds the files that are searched for the line of an error.
-const maxSearchedLines = 500
+// Bounds on the files that are searched for the line of an error: each line means
+// reading the file up to there once more.
+const (
+	maxSearchedLines = 500
+	maxSearchedBytes = 8 << 20 // read in all
+)
 
 // brokenLine finds the line from which on a file cannot be read. The parser
 // often names the line where the list or the block begins that has the mistake.
 func brokenLine(data []byte, otherwise int) int {
 	lines := strings.SplitAfter(string(data), "\n")
-	if len(lines) > maxSearchedLines {
+	if len(lines) > maxSearchedLines || len(lines)*len(data) > maxSearchedBytes {
 		return otherwise
 	}
 	for n := len(lines); n > 0; n-- {
@@ -348,6 +352,7 @@ func (r *reader) mapping(n *yaml.Node, field, what string) []pair {
 		r.fail(n, field, "%s has to be a list of names and values", what)
 	}
 	var pairs, merged []pair
+	there := map[string]bool{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		if r.nodes++; r.nodes > maxNodes {
 			r.fail(n, field, "it repeats itself too often")
@@ -366,13 +371,15 @@ func (r *reader) mapping(n *yaml.Node, field, what string) []pair {
 		if key.Kind != yaml.ScalarNode {
 			r.fail(key, field, "%s has something that is not a name before a colon", what)
 		}
-		if slices.ContainsFunc(pairs, func(p pair) bool { return p.key.Value == key.Value }) {
+		if there[key.Value] {
 			r.fail(key, field, "%q is there twice", key.Value)
 		}
+		there[key.Value] = true
 		pairs = append(pairs, pair{key, value})
 	}
 	for _, m := range merged {
-		if !slices.ContainsFunc(pairs, func(p pair) bool { return p.key.Value == m.key.Value }) {
+		if !there[m.key.Value] {
+			there[m.key.Value] = true
 			pairs = append(pairs, m)
 		}
 	}
