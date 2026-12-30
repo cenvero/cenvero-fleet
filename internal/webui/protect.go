@@ -678,10 +678,15 @@ func (s *Server) pathGuard() localGuard {
 	// A new schedule or backup counts at once: a folder that is kept the same is
 	// copied right after a change in it.
 	list, _ := os.Stat(core.BackupsPath(s.app.ConfigDir))
-	if !s.guardAt.IsZero() && time.Since(s.guardAt) < guardTTL && sameList(list, s.guardList) {
+	// So does a restore, which puts another folder in the place of the config dir.
+	dir, _ := os.Stat(s.app.ConfigDir)
+	if !s.guardAt.IsZero() && time.Since(s.guardAt) < guardTTL && sameList(list, s.guardList) && samePlace(dir, s.guardDir) {
 		return s.guardSnap
 	}
-	s.guardList = list
+	if !samePlace(dir, s.guardDir) {
+		s.guardIDs = nil
+	}
+	s.guardList, s.guardDir = list, dir
 	g := s.newGuard(true)
 	// Walking the protected trees for their identities costs more than the
 	// rest of the guard, so the walk is reused for identityTTL while the
@@ -695,6 +700,14 @@ func (s *Server) pathGuard() localGuard {
 	s.guardSnap = g
 	s.guardAt = time.Now()
 	return s.guardSnap
+}
+
+// samePlace reports whether two looks at a folder, nil without one, found the same.
+func samePlace(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return os.SameFile(a, b)
 }
 
 // sameList reports whether two looks at the list of backups, nil without one, found

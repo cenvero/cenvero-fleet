@@ -64,6 +64,7 @@ type Server struct {
 	guardAt          time.Time
 	guardSnap        localGuard
 	guardList        os.FileInfo // of the list of backups the snapshot was made with
+	guardDir         os.FileInfo // of the config dir at that time
 	serverKeys       []string
 	serverKeysLoaded bool
 	// backupPlaces is where the controller's backups were when their list was
