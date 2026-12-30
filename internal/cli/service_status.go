@@ -135,7 +135,8 @@ parses systemctl/journalctl directly over the live agent transport.
 
 	for _, action := range []string{"restart", "start", "stop", "enable", "disable"} {
 		action := action
-		cmd.AddCommand(&cobra.Command{
+		var confirm bool
+		c := &cobra.Command{
 			Use:          action + " <server> <unit>",
 			Short:        titleAction(action) + " a systemd unit",
 			Args:         cobra.ExactArgs(2),
@@ -149,10 +150,8 @@ parses systemctl/journalctl directly over the live agent transport.
 				// an arbitrary state change that lives outside exec's preflight. Route the
 				// resulting command through the SAME cmd-policy deny/confirm gate exec uses
 				// so e.g. a deny pattern of `systemctl stop` (or `* nginx`) blocks it.
-				// svc has no --confirm flag, so a confirm-required pattern blocks it
-				// (fail-safe) until the operator amends the policy.
 				policyCmd := fmt.Sprintf("systemctl %s %s", action, unit)
-				if err := enforceCmdPolicy(*configDir, policyCmd, false); err != nil {
+				if err := enforceCmdPolicy(*configDir, policyCmd, confirm); err != nil {
 					return err
 				}
 				app, err := openApp(*configDir)
@@ -172,7 +171,9 @@ parses systemctl/journalctl directly over the live agent transport.
 				fmt.Fprintf(cmd.OutOrStdout(), "%s %s on %s: active=%s enabled=%s\n", action, unit, server, status.Active, status.Enabled)
 				return nil
 			},
-		})
+		}
+		addConfirmFlag(c, &confirm)
+		cmd.AddCommand(c)
 	}
 
 	return cmd

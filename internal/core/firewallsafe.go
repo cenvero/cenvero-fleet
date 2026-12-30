@@ -509,8 +509,23 @@ func (e *FirewallEngine) EnableSafe(backend FirewallBackend, forceIHaveConsole b
 // EnableSafeOptions are the choices of EnableFirewallSafe.
 type EnableSafeOptions struct {
 	ForceIHaveConsole bool
+	Confirmed         bool // see FirewallGuardOptions
 	UndoDelaySecs     int
 	Arm               func(undo string, delaySecs int) error // see FirewallEngine.Arm
+}
+
+// EnableCommand is what stands for switching a firewall on, for the command policy.
+// The commands themselves depend on the rules that are there.
+func EnableCommand(backend FirewallBackend) string {
+	switch backend {
+	case FirewallBackendFirewalld:
+		return "systemctl enable --now firewalld"
+	case FirewallBackendNftables:
+		return "nft chain inet fleet input '{ policy drop ; }'"
+	case FirewallBackendIptables:
+		return "iptables -P INPUT DROP"
+	}
+	return agentFirewallCommand(true)
 }
 
 // EnableFirewallSafe is FirewallEngine.EnableSafe for a server of the fleet, with
@@ -534,6 +549,9 @@ func (a *App) EnableFirewallSafe(serverName string, opts EnableSafeOptions) (res
 	}
 	if backend == FirewallBackendUnknown {
 		return result, nil, fmt.Errorf("%w on %q", ErrNoFirewall, serverName)
+	}
+	if err := a.CheckCommands(opts.Confirmed, EnableCommand(backend)); err != nil {
+		return result, nil, err
 	}
 	entry := func(action, details string) error {
 		return a.AuditLog.Append(logs.AuditEntry{Action: action, Target: serverName, Operator: a.operator(), Details: details})

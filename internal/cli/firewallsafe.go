@@ -99,7 +99,8 @@ func newFirewallSafeStatusCommand(configDir *string) *cobra.Command {
 }
 
 func newFirewallSafeAllowCommand(configDir *string) *cobra.Command {
-	return &cobra.Command{
+	var confirm bool
+	cmd := &cobra.Command{
 		Use:   "allow <server> <port>[/<proto>]",
 		Short: "Allow inbound traffic to a port (tcp by default)",
 		Args:  cobra.ExactArgs(2),
@@ -113,7 +114,7 @@ func newFirewallSafeAllowCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			change, err := app.AllowPort(args[0], spec, nil)
+			change, err := app.AllowPort(args[0], spec, core.FirewallGuardOptions{Confirmed: confirm})
 			if err != nil {
 				return err
 			}
@@ -121,11 +122,13 @@ func newFirewallSafeAllowCommand(configDir *string) *cobra.Command {
 			return nil
 		},
 	}
+	addConfirmFlag(cmd, &confirm)
+	return cmd
 }
 
 func newFirewallSafeEnableCommand(configDir *string) *cobra.Command {
 	var safe bool
-	var forceConsole bool
+	var forceConsole, confirm bool
 	var undoAfter int
 	var asJSON bool
 	cmd := &cobra.Command{
@@ -156,7 +159,7 @@ func newFirewallSafeEnableCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			result, auditErr, err := app.EnableFirewallSafe(args[0], core.EnableSafeOptions{ForceIHaveConsole: forceConsole, UndoDelaySecs: undoAfter})
+			result, auditErr, err := app.EnableFirewallSafe(args[0], core.EnableSafeOptions{ForceIHaveConsole: forceConsole, Confirmed: confirm, UndoDelaySecs: undoAfter})
 			if err != nil {
 				// The enable step itself failed (or the connection dropped
 				// during it) after the timer was armed: say so, with how to
@@ -199,6 +202,7 @@ func newFirewallSafeEnableCommand(configDir *string) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&safe, "safe", false, "required acknowledgement that this is a guarded, agent-safe enable")
 	addForceConsoleFlag(cmd, &forceConsole)
+	addConfirmFlag(cmd, &confirm)
 	cmd.Flags().IntVar(&undoAfter, "undo-after", 60, fmt.Sprintf("seconds before the self-revert timer restores the previous firewall state unless cancelled (at least %d)", core.MinUndoDelaySecs))
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the result as JSON instead of the summary")
 	return cmd

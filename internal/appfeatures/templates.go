@@ -150,7 +150,7 @@ func templatesFeature(s *shared) appapi.Extension {
 			})
 			r.Handle(http.MethodPost, "/apply", func(w http.ResponseWriter, req *http.Request) {
 				body, t, steps, found := plan(w, req)
-				if !found || r.Refused(w, body.Confirmed, templateCommands(t)...) {
+				if !found || r.Refused(w, body.Confirmed, t.Commands()...) {
 					return
 				}
 				if !body.Confirmed {
@@ -167,7 +167,7 @@ func templatesFeature(s *shared) appapi.Extension {
 					appapi.WriteQuestion(w, message, conditions)
 					return
 				}
-				err := app.ApplyTemplate(body.Server, body.Name)
+				err := app.ApplyTemplate(body.Server, body.Name, body.Confirmed)
 				if record, recordErr := app.GetServer(body.Server); recordErr == nil {
 					s.ports.again(record)
 				}
@@ -248,27 +248,6 @@ func saveTemplate(r *appapi.Registrar, w http.ResponseWriter, req *http.Request)
 // tidyTemplate makes two that say the same the same.
 func tidyTemplate(t templateText) templateText { return showTemplate("", t.template()) }
 
-// templateCommands are what the agent runs for a template, for the command
-// policy.
-func templateCommands(t core.ServerTemplate) []string {
-	var out []string
-	for _, port := range t.Firewall.OpenPorts {
-		out = append(out, fmt.Sprintf("ufw allow %d", port))
-	}
-	for _, rule := range t.Firewall.Rules {
-		out = append(out, "ufw "+rule)
-	}
-	if on := t.Firewall.Enabled; on != nil {
-		out = append(out, map[bool]string{true: "ufw --force enable", false: "ufw disable"}[*on])
-	}
-	for _, s := range t.Services {
-		if s.Action != "" {
-			out = append(out, "systemctl "+s.Action+" "+s.Name)
-		}
-	}
-	return out
-}
-
 // planTemplate says what a template would change on a server. It changes nothing.
 func planTemplate(ctx context.Context, app *core.App, server core.ServerRecord, t core.ServerTemplate) ([]planned, error) {
 	steps := []planned{}
@@ -309,8 +288,13 @@ func planTemplate(ctx context.Context, app *core.App, server core.ServerRecord, 
 }
 
 func templateFailed(r *appapi.Registrar, w http.ResponseWriter, err error) {
+	var refusal *appapi.PolicyError
 	var lockout *core.AgentLockoutError
-	if errors.As(err, &lockout) {
+	switch {
+	case errors.As(err, &refusal): // the rules have just been changed
+		r.Failed(w, refusal)
+		return
+	case errors.As(err, &lockout):
 		appapi.WriteError(w, http.StatusConflict, "lockout", "Fleet would lose this server, so it was stopped there", r.Redact(err.Error()))
 		return
 	}

@@ -107,7 +107,7 @@ action = "start"
 		t.Fatalf("AddServer() error = %v", err)
 	}
 
-	if err := app.ApplyTemplate("loopback", "web.toml"); err != nil {
+	if err := app.ApplyTemplate("loopback", "web.toml", false); err != nil {
 		t.Fatalf("ApplyTemplate() error = %v", err)
 	}
 

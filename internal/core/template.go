@@ -128,7 +128,30 @@ func (a *App) RemoveTemplate(name string) error {
 	return a.Audit("template.remove", name, "")
 }
 
-func (a *App) ApplyTemplate(serverName, templateName string) error {
+// Commands are what the agent runs for a template, in this order, for the command
+// policy.
+func (t ServerTemplate) Commands() []string {
+	var out []string
+	for _, port := range t.Firewall.OpenPorts {
+		out = append(out, agentPortCommand(port, true))
+	}
+	for _, rule := range t.Firewall.Rules {
+		out = append(out, agentRuleCommand(rule))
+	}
+	if t.Firewall.Enabled != nil {
+		out = append(out, agentFirewallCommand(*t.Firewall.Enabled))
+	}
+	for _, service := range t.Services {
+		if action := strings.TrimSpace(service.Action); action != "" {
+			out = append(out, "systemctl "+action+" "+service.Name)
+		}
+	}
+	return out
+}
+
+// ApplyTemplate sets a server up as a template says. confirmed says that somebody
+// has agreed to what the command policy asks about.
+func (a *App) ApplyTemplate(serverName, templateName string, confirmed bool) error {
 	server, err := a.GetServer(serverName)
 	if err != nil {
 		return err
@@ -139,22 +162,28 @@ func (a *App) ApplyTemplate(serverName, templateName string) error {
 		return err
 	}
 
+	// All of it before anything is changed, so that no half of it is done.
+	if err := a.CheckCommands(confirmed, tpl.Commands()...); err != nil {
+		return err
+	}
+	opts := FirewallGuardOptions{Confirmed: confirmed}
+
 	// Firewall first, and within it ports, then rules, then enabling: the
 	// agent-lockout gate then sees the ports the template opens (a template
 	// that allows the agent port can enable the firewall on a fresh host),
 	// and a refusal stops the template before any service was touched.
 	for _, port := range tpl.Firewall.OpenPorts {
-		if err := a.SetPort(serverName, port, true); err != nil {
+		if err := a.SetPortGuarded(serverName, port, true, opts); err != nil {
 			return err
 		}
 	}
 	for _, rule := range tpl.Firewall.Rules {
-		if err := a.AddFirewallRule(serverName, rule); err != nil {
+		if err := a.AddFirewallRuleGuarded(serverName, rule, opts); err != nil {
 			return err
 		}
 	}
 	if tpl.Firewall.Enabled != nil {
-		if err := a.SetFirewall(serverName, *tpl.Firewall.Enabled); err != nil {
+		if err := a.SetFirewallGuarded(serverName, *tpl.Firewall.Enabled, opts); err != nil {
 			return err
 		}
 	}
@@ -164,7 +193,7 @@ func (a *App) ApplyTemplate(serverName, templateName string) error {
 			return err
 		}
 		if action := strings.TrimSpace(service.Action); action != "" {
-			if err := a.ControlService(serverName, service.Name, action); err != nil {
+			if err := a.ControlService(serverName, service.Name, action, confirmed); err != nil {
 				return err
 			}
 		}

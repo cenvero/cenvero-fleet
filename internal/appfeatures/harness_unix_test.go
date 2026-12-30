@@ -63,7 +63,6 @@ type daemon struct {
 	mu     sync.Mutex
 	answer func(ctx context.Context, server, command string) (proto.ExecResult, error)
 	agent  func(server string, env proto.Envelope) (proto.Envelope, error) // everything but commands
-	policy func(command string) error
 }
 
 func newController(t *testing.T) *core.App {
@@ -136,14 +135,7 @@ func startDaemon(t *testing.T, app *core.App) *daemon {
 		Journal: func(context.Context, *core.App, string, string, string, int, io.Writer) error {
 			return errors.New("no journal")
 		},
-		Policy: func(_, command string) error {
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			if d.policy == nil {
-				return nil
-			}
-			return d.policy(command)
-		}})
+		Policy: func(dir, command string) error { return core.CheckCommandPolicy(dir, false, command) }})
 	listener, err := appsock.Listen(shortDir(t))
 	if err != nil {
 		t.Fatal(err)
@@ -179,10 +171,19 @@ func (d *daemon) play(answer func(ctx context.Context, server, command string) (
 	d.mu.Unlock()
 }
 
-func (d *daemon) rule(policy func(command string) error) {
-	d.mu.Lock()
-	d.policy = policy
-	d.mu.Unlock()
+// rule sets the command policy: one that deny or ask returns, or none.
+func (d *daemon) rule(set func(*core.CmdPolicyStore) error) {
+	d.t.Helper()
+	store, err := core.NewCmdPolicyStore(d.core.ConfigDir)
+	if err == nil {
+		err = errors.Join(store.SetDenyPatterns(nil), store.SetConfirmPatterns(nil))
+	}
+	if err == nil && set != nil {
+		err = set(store)
+	}
+	if err != nil {
+		d.t.Fatal(err)
+	}
 }
 
 func (d *daemon) send(method, path string, body any) (int, m) {
@@ -320,20 +321,10 @@ func list(answer m, key string) []m {
 }
 
 // deny and ask are command policies.
-func deny(pattern string) func(string) error {
-	return func(command string) error {
-		if strings.Contains(command, pattern) {
-			return &appapi.PolicyError{Pattern: pattern}
-		}
-		return nil
-	}
+func deny(pattern string) func(*core.CmdPolicyStore) error {
+	return func(store *core.CmdPolicyStore) error { return store.SetDenyPatterns([]string{pattern}) }
 }
 
-func ask(pattern string) func(string) error {
-	return func(command string) error {
-		if strings.Contains(command, pattern) {
-			return &appapi.PolicyError{Pattern: pattern, Confirm: true}
-		}
-		return nil
-	}
+func ask(pattern string) func(*core.CmdPolicyStore) error {
+	return func(store *core.CmdPolicyStore) error { return store.SetConfirmPatterns([]string{pattern}) }
 }

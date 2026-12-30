@@ -97,24 +97,24 @@ func TestPortsOnFirewalld(t *testing.T) {
 *--list-all*) echo "public (active)"; echo "  target: default" ;;
 esac`
 	app, _ := firewallHost(t, map[string]string{"firewall-cmd": firewalld, "systemctl": "echo enabled"})
-	change, err := app.AllowPort("web", PortSpec{Port: 8080, Proto: ProtoTCP}, nil)
+	change, err := app.AllowPort("web", PortSpec{Port: 8080, Proto: ProtoTCP}, FirewallGuardOptions{})
 	if err != nil || change.Backend != FirewallBackendFirewalld || !change.Active {
 		t.Fatalf("open: %+v, %v", change, err)
 	}
-	if _, err := app.ClosePort("web", PortSpec{Port: 8080, Proto: ProtoTCP}, nil); err != nil {
+	if _, err := app.ClosePort("web", PortSpec{Port: 8080, Proto: ProtoTCP}, FirewallGuardOptions{}); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 	var still *PortStillOpenError
-	if _, err := app.ClosePort("web", PortSpec{Port: 443, Proto: ProtoTCP}, nil); !errors.As(err, &still) || !strings.Contains(still.Rule, "https") {
+	if _, err := app.ClosePort("web", PortSpec{Port: 443, Proto: ProtoTCP}, FirewallGuardOptions{}); !errors.As(err, &still) || !strings.Contains(still.Rule, "https") {
 		t.Errorf("a port that a service opens: %v", err)
 	}
 	if got, want := portActions(t, app), "port.open.attempt web/8080/tcp; port.open web/8080/tcp; port.close.attempt web/8080/tcp; port.close web/8080/tcp; port.close.attempt web/443/tcp; port.close.failed web/443/tcp"; got != want {
 		t.Errorf("audit log: %s", got)
 	}
-	refused := errors.New("not allowed")
-	seen := ""
-	if _, err := app.AllowPort("web", PortSpec{Port: 1, Proto: ProtoUDP}, func(command string) error { seen = command; return refused }); !errors.Is(err, refused) || !strings.Contains(seen, "--add-port='1/udp'") {
-		t.Errorf("a command that is refused: %v, saw %q", err, seen)
+	denyCommands(t, app, "add-port=1/udp")
+	var refused *PolicyError
+	if _, err := app.AllowPort("web", PortSpec{Port: 1, Proto: ProtoUDP}, FirewallGuardOptions{Confirmed: true}); !errors.As(err, &refused) || !strings.Contains(refused.Command, "--add-port='1/udp'") {
+		t.Errorf("a command that is refused: %v", err)
 	}
 }
 
@@ -125,19 +125,19 @@ func TestPortsOnUFW(t *testing.T) {
 status*) echo "Status: active" ;;
 esac`
 	app, actions := firewallHost(t, map[string]string{"ufw": ufw})
-	if _, err := app.ClosePort("web", PortSpec{Port: 53, Proto: ProtoUDP}, nil); err != nil {
+	if _, err := app.ClosePort("web", PortSpec{Port: 53, Proto: ProtoUDP}, FirewallGuardOptions{}); err != nil {
 		t.Errorf("close a UDP port: %v", err)
 	}
 	if len(*actions) == 0 || strings.Contains(strings.Join(*actions, " "), "port.set") {
 		t.Errorf("the agent would have closed the TCP port too: %v", *actions)
 	}
 	// A TCP port is closed by the agent.
-	if _, err := app.ClosePort("web", PortSpec{Port: 80, Proto: ProtoTCP}, nil); err != nil || (*actions)[len(*actions)-1] != "port.set" {
+	if _, err := app.ClosePort("web", PortSpec{Port: 80, Proto: ProtoTCP}, FirewallGuardOptions{}); err != nil || (*actions)[len(*actions)-1] != "port.set" {
 		t.Errorf("close a TCP port: %v, %v", err, *actions)
 	}
 	app, _ = firewallHost(t, map[string]string{"ufw": strings.Replace(ufw, `[ -e "$BOX/both" ]`, "true", 1)})
 	var still *PortStillOpenError
-	if _, err := app.ClosePort("web", PortSpec{Port: 53, Proto: ProtoUDP}, nil); !errors.As(err, &still) || still.Rule != "ufw allow 53" {
+	if _, err := app.ClosePort("web", PortSpec{Port: 53, Proto: ProtoUDP}, FirewallGuardOptions{}); !errors.As(err, &still) || still.Rule != "ufw allow 53" {
 		t.Errorf("a rule for both protocols: %v", err)
 	}
 }
@@ -152,15 +152,15 @@ esac`
 		app, _ := firewallHost(t, map[string]string{"iptables": strings.Replace(iptables, `$(cat "$BOX/policy")`, policy, 1)})
 		return app
 	}
-	if _, err := host("ACCEPT").ClosePort("web", PortSpec{Port: 443, Proto: ProtoTCP}, nil); !errors.Is(err, ErrFirewallAcceptsAll) {
+	if _, err := host("ACCEPT").ClosePort("web", PortSpec{Port: 443, Proto: ProtoTCP}, FirewallGuardOptions{}); !errors.Is(err, ErrFirewallAcceptsAll) {
 		t.Errorf("a firewall that lets everything in: %v", err)
 	}
 	app := host("DROP")
-	if _, err := app.ClosePort("web", PortSpec{Port: 443, Proto: ProtoTCP}, nil); err != nil {
+	if _, err := app.ClosePort("web", PortSpec{Port: 443, Proto: ProtoTCP}, FirewallGuardOptions{}); err != nil {
 		t.Errorf("close: %v", err)
 	}
 	var still *PortStillOpenError
-	if _, err := app.ClosePort("web", PortSpec{Port: 8080, Proto: ProtoTCP}, nil); !errors.As(err, &still) {
+	if _, err := app.ClosePort("web", PortSpec{Port: 8080, Proto: ProtoTCP}, FirewallGuardOptions{}); !errors.As(err, &still) {
 		t.Errorf("a port in a range: %v", err)
 	}
 	const nft = `case "$*" in
@@ -171,11 +171,11 @@ esac`
 "delete rule inet fleet input handle 7") : >"$BOX/gone" ;;
 esac`
 	app, _ = firewallHost(t, map[string]string{"nft": nft})
-	if _, err := app.ClosePort("web", PortSpec{Port: 443, Proto: ProtoTCP}, nil); err != nil {
+	if _, err := app.ClosePort("web", PortSpec{Port: 443, Proto: ProtoTCP}, FirewallGuardOptions{}); err != nil {
 		t.Errorf("nftables: %v", err)
 	}
 	app, _ = firewallHost(t, nil)
-	if _, err := app.AllowPort("web", PortSpec{Port: 443, Proto: ProtoTCP}, nil); !errors.Is(err, ErrNoFirewall) {
+	if _, err := app.AllowPort("web", PortSpec{Port: 443, Proto: ProtoTCP}, FirewallGuardOptions{}); !errors.Is(err, ErrNoFirewall) {
 		t.Errorf("no firewall: %v", err)
 	}
 }
@@ -189,7 +189,7 @@ func TestClosePortKeepsTheAgentsPort(t *testing.T) {
 			manager := &fakeFirewallManager{status: proto.FirewallInfo{Enabled: true}}
 			app := directFirewallHarness(t, manager)
 			var lockout *AgentLockoutError
-			if _, err := app.ClosePort("loopback", PortSpec{Port: 2222, Proto: ProtoTCP}, nil); !errors.As(err, &lockout) {
+			if _, err := app.ClosePort("loopback", PortSpec{Port: 2222, Proto: ProtoTCP}, FirewallGuardOptions{}); !errors.As(err, &lockout) {
 				t.Errorf("closing the agent's port: %v", err)
 			}
 			calls, _ := os.ReadFile(filepath.Join(bin, "calls")) // #nosec G304 -- of this test

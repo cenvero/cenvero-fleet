@@ -644,7 +644,7 @@ func (a *API) handleTaskStart(w http.ResponseWriter, r *http.Request) {
 			a.refusedByPolicy(w, command, req.Confirm)
 			return
 		}
-		question = refusal.Error()
+		question = policyWords(refusal)
 	}
 	if question = strings.TrimSpace(task.Confirm + " " + question); question != "" && !req.Confirm {
 		WriteError(w, http.StatusConflict, "confirm-required", question, "")

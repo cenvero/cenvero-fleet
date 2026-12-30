@@ -204,17 +204,17 @@ func TestAPortIsChangedOnlyAfterBefore(t *testing.T) {
 		return strings.Contains(strings.Join(*actions, " "), "port.set") || strings.Contains(portActions(t, app), "port.open")
 	}
 	tcp := func(port int) PortSpec { return PortSpec{Port: port, Proto: ProtoTCP} }
-	if _, err := app.AllowPortGuarded("web", tcp(3306), nil, hooks(stop)); !errors.Is(err, stop) || changed() {
+	if _, err := app.AllowPort("web", tcp(3306), hooks(stop)); !errors.Is(err, stop) || changed() {
 		t.Errorf("open: %v, changed %t", err, changed())
 	}
-	if _, err := app.ClosePortGuarded("web", tcp(5432), nil, hooks(stop)); !errors.Is(err, stop) || changed() {
+	if _, err := app.ClosePort("web", tcp(5432), hooks(stop)); !errors.Is(err, stop) || changed() {
 		t.Errorf("close: %v, changed %t", err, changed())
 	}
 	calls = nil
-	if c, err := app.AllowPortGuarded("web", tcp(22), nil, hooks(nil)); err != nil || !c.Unchanged || len(calls) != 0 || changed() {
+	if c, err := app.AllowPort("web", tcp(22), hooks(nil)); err != nil || !c.Unchanged || len(calls) != 0 || changed() {
 		t.Errorf("a port that is open: %+v, %v, %q", c, err, calls)
 	}
-	if c, err := app.ClosePortGuarded("web", tcp(5432), nil, hooks(nil)); err != nil || c.Unchanged || len(calls) != 1 || !changed() {
+	if c, err := app.ClosePort("web", tcp(5432), hooks(nil)); err != nil || c.Unchanged || len(calls) != 1 || !changed() {
 		t.Errorf("close for good: %+v, %v, %q", c, err, calls)
 	}
 	// The port of the agent is refused before anything is prepared.
@@ -233,15 +233,16 @@ func TestSwitchingAFirewallOff(t *testing.T) {
 	app, actions := firewallHost(t, map[string]string{"ufw": ufwActive})
 	undo := ""
 	opts := FirewallGuardOptions{Before: func(u string) error { undo = u; return nil }}
-	if c, err := app.SwitchOffFirewall("web", nil, opts); err != nil || c.Unchanged || undo != "ufw --force enable" || (*actions)[len(*actions)-1] != "firewall.disable" {
+	if c, err := app.SwitchOffFirewall("web", opts); err != nil || c.Unchanged || undo != "ufw --force enable" || (*actions)[len(*actions)-1] != "firewall.disable" {
 		t.Errorf("ufw: %+v, %v, %q, %v", c, err, undo, *actions)
 	}
-	refused := errors.New("policy")
-	if _, err := app.SwitchOffFirewall("web", func(string) error { return refused }, opts); !errors.Is(err, refused) {
+	denyCommands(t, app, "ufw disable")
+	var refused *PolicyError
+	if _, err := app.SwitchOffFirewall("web", opts); !errors.As(err, &refused) {
 		t.Errorf("the policy: %v", err)
 	}
 	app, _ = firewallHost(t, map[string]string{"nft": "true"})
-	if _, err := app.SwitchOffFirewall("web", nil, opts); !errors.Is(err, ErrCannotSwitchOff) {
+	if _, err := app.SwitchOffFirewall("web", opts); !errors.Is(err, ErrCannotSwitchOff) {
 		t.Errorf("nftables: %v", err)
 	}
 }

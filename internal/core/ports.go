@@ -76,13 +76,8 @@ func (e *FirewallEngine) before(spec PortSpec, open bool, opts FirewallGuardOpti
 	return false, opts.Before(undo)
 }
 
-// AllowPort opens a port. check, when set, may refuse the command first.
-func (a *App) AllowPort(serverName string, spec PortSpec, check func(command string) error) (PortChange, error) {
-	return a.AllowPortGuarded(serverName, spec, check, FirewallGuardOptions{})
-}
-
-// AllowPortGuarded is AllowPort with options.
-func (a *App) AllowPortGuarded(serverName string, spec PortSpec, check func(command string) error, opts FirewallGuardOptions) (PortChange, error) {
+// AllowPort opens a port.
+func (a *App) AllowPort(serverName string, spec PortSpec, opts FirewallGuardOptions) (PortChange, error) {
 	engine, server, backend, err := a.portEngine(serverName)
 	if err != nil {
 		return PortChange{}, err
@@ -91,10 +86,8 @@ func (a *App) AllowPortGuarded(serverName string, spec PortSpec, check func(comm
 	if err != nil {
 		return PortChange{}, err
 	}
-	if check != nil {
-		if err := check(command); err != nil {
-			return PortChange{}, err
-		}
+	if err := a.CheckCommands(opts.Confirmed, command); err != nil {
+		return PortChange{}, err
 	}
 	if unchanged, err := engine.before(spec, true, opts); err != nil || unchanged {
 		return PortChange{Backend: backend, Active: true, Unchanged: unchanged}, err
@@ -134,13 +127,8 @@ func (a *App) auditedPortChange(action, word, server string, backend FirewallBac
 // ClosePort closes a port. Closing the one fleet reaches the agent through is
 // refused with an AgentLockoutError. It succeeds only when no rule opens the
 // port any more. On ufw a TCP port is closed by the agent, which closes the UDP
-// port of that number with it.
-func (a *App) ClosePort(serverName string, spec PortSpec, check func(command string) error) (PortChange, error) {
-	return a.ClosePortGuarded(serverName, spec, check, FirewallGuardOptions{})
-}
-
-// ClosePortGuarded is ClosePort with options, whose override it does not use.
-func (a *App) ClosePortGuarded(serverName string, spec PortSpec, check func(command string) error, opts FirewallGuardOptions) (PortChange, error) {
+// port of that number with it. It does not use the override of opts.
+func (a *App) ClosePort(serverName string, spec PortSpec, opts FirewallGuardOptions) (PortChange, error) {
 	opts.ForceIHaveConsole = false
 	engine, server, backend, err := a.portEngine(serverName)
 	if err != nil {
@@ -151,17 +139,15 @@ func (a *App) ClosePortGuarded(serverName string, spec PortSpec, check func(comm
 	if err != nil {
 		return change, err
 	}
-	if check != nil {
-		if err := check(command); err != nil {
-			return change, err
-		}
+	if err := a.CheckCommands(opts.Confirmed, command); err != nil {
+		return change, err
 	}
 	if backend == FirewallBackendUFW && spec.Proto == ProtoTCP {
 		change.Unchanged = opts.Before != nil
 		if before := opts.Before; before != nil {
 			opts.Before = func(undo string) error { change.Unchanged = false; return before(undo) }
 		}
-		err := a.SetPortGuarded(server.Name, spec.Port, false, opts)
+		err := a.setPort(server, spec.Port, false, opts)
 		return change, err
 	}
 	if spec.Proto == ProtoTCP { // the agent is never reached over UDP
@@ -204,8 +190,8 @@ func (a *App) ClosePortGuarded(serverName string, spec PortSpec, check func(comm
 var ErrCannotSwitchOff = errors.New("only ufw and firewalld can be switched off from here")
 
 // SwitchOffFirewall switches a server's firewall off, now and for the next
-// start of the server. check, when set, may refuse the command first.
-func (a *App) SwitchOffFirewall(serverName string, check func(command string) error, opts FirewallGuardOptions) (PortChange, error) {
+// start of the server.
+func (a *App) SwitchOffFirewall(serverName string, opts FirewallGuardOptions) (PortChange, error) {
 	engine, server, backend, err := a.portEngine(serverName)
 	if err != nil {
 		return PortChange{}, err
@@ -214,7 +200,7 @@ func (a *App) SwitchOffFirewall(serverName string, check func(command string) er
 	command, undo := "", ""
 	switch backend {
 	case FirewallBackendUFW:
-		command, undo = "ufw disable", "ufw --force enable"
+		command, undo = agentFirewallCommand(false), agentFirewallCommand(true)
 	case FirewallBackendFirewalld:
 		command, undo = "systemctl disable --now firewalld", "systemctl enable --now firewalld"
 	default:
@@ -231,10 +217,8 @@ func (a *App) SwitchOffFirewall(serverName string, check func(command string) er
 	if view.bootState == triNo {
 		undo = "systemctl start firewalld"
 	}
-	if check != nil {
-		if err := check(command); err != nil {
-			return change, err
-		}
+	if err := a.CheckCommands(opts.Confirmed, command); err != nil {
+		return change, err
 	}
 	if opts.Before != nil {
 		if err := opts.Before(undo); err != nil {
@@ -242,7 +226,7 @@ func (a *App) SwitchOffFirewall(serverName string, check func(command string) er
 		}
 	}
 	if backend == FirewallBackendUFW {
-		return change, a.SetFirewall(server.Name, false)
+		return change, a.setFirewall(server, false, FirewallGuardOptions{})
 	}
 	entry := logs.AuditEntry{Action: "firewall.disable.attempt", Target: server.Name, Operator: a.operator(), Details: "backend=" + string(backend)}
 	if err := a.AuditLog.Append(entry); err != nil {

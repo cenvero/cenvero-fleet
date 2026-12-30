@@ -120,20 +120,9 @@ func appFleetCommand(configDir string) func(ctx context.Context, args []string) 
 	}
 }
 
-// appCommandPolicy is enforceCmdPolicy for callers that tell a refusal from a
-// question.
+// appCommandPolicy is enforceCmdPolicy for the apps, which ask themselves.
 func appCommandPolicy(configDir, command string) error {
-	policy, err := loadCmdPolicyOrFailClosed(configDir)
-	if err != nil || policy == nil {
-		return err
-	}
-	if denied, pattern := policy.MatchDeny(command); denied {
-		return &appapi.PolicyError{Pattern: pattern}
-	}
-	if needs, pattern := policy.MatchConfirm(command); needs {
-		return &appapi.PolicyError{Pattern: pattern, Confirm: true}
-	}
-	return nil
+	return core.CheckCommandPolicy(configDir, false, command)
 }
 
 // followJournalFor is `fleet journal --follow` for the app.

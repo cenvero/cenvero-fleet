@@ -162,7 +162,7 @@ func (r *Registrar) Refused(w http.ResponseWriter, confirmed bool, commands ...s
 		conditions = append(conditions, r.api.policyConditions(refusal)...)
 	}
 	if question != nil {
-		WriteQuestion(w, question.Error(), conditions)
+		WriteQuestion(w, policyWords(question), conditions)
 	}
 	return question != nil
 }
@@ -288,17 +288,10 @@ type Options struct {
 }
 
 // PolicyError is a refusal by the command policy.
-type PolicyError struct {
-	Pattern string
-	// Confirm says that the command runs once the user has confirmed it.
-	Confirm bool
-	// Command is the command it is about, when it is known.
-	Command string
-	// Reason is why every command is refused: the policy cannot be read.
-	Reason string
-}
+type PolicyError = core.PolicyError
 
-func (e *PolicyError) Error() string {
+// policyWords says for people why the command policy refuses a command.
+func policyWords(e *PolicyError) string {
 	if e.Reason != "" {
 		return e.Reason
 	}
@@ -612,7 +605,7 @@ func (a *API) refusedByPolicy(w http.ResponseWriter, command string, confirmed b
 }
 
 func (a *API) writeRefusal(w http.ResponseWriter, refusal *PolicyError) {
-	message := a.web.RedactPaths(nil)(refusal.Error())
+	message := a.web.RedactPaths(nil)(policyWords(refusal))
 	if !refusal.Confirm {
 		WriteError(w, http.StatusForbidden, "blocked", message, "")
 		return

@@ -279,7 +279,7 @@ func TestFirewallGuardTemplateApply(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(app.ConfigDir, "templates", "locked.toml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	requireRefusal(t, app.ApplyTemplate("loopback", "locked.toml"), "fleet port open loopback 2222")
+	requireRefusal(t, app.ApplyTemplate("loopback", "locked.toml", false), "fleet port open loopback 2222")
 	if slices.Contains(manager.actions, "enable:true") {
 		t.Fatalf("template enabled the firewall without the agent port allowed; actions=%v", manager.actions)
 	}
@@ -302,7 +302,7 @@ func TestFirewallGuardTemplateOpensPortsBeforeEnabling(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(app.ConfigDir, "templates", "web.toml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.ApplyTemplate("loopback", "web.toml"); err != nil {
+	if err := app.ApplyTemplate("loopback", "web.toml", false); err != nil {
 		t.Fatalf("template that allows the agent port was refused: %v", err)
 	}
 	enable := slices.Index(manager.actions, "enable:true")

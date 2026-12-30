@@ -363,7 +363,7 @@ the service.
 ```
 
 `service` is left out when its new state could not be read. The command policy applies as to
-`systemctl <action> <unit>`: 403 `blocked`, or 409 `confirm-required`; send the request again with
+`systemctl <action> <unit>`, here and on the command line: 403 `blocked`, or 409 `confirm-required`; send the request again with
 `"confirm": true` once the user has agreed. 502 `failed` when the server refused.
 
 ### GET /api/app/logs/stream (stream)

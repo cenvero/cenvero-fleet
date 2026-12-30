@@ -1497,9 +1497,14 @@ func (a *App) ListServices(serverName string) ([]ServiceRecord, error) {
 	return mergeLiveServices(server.Services, live), nil
 }
 
-func (a *App) ControlService(serverName, serviceName, action string) error {
+// ControlService starts, stops or restarts a service. confirmed says that somebody
+// has agreed to what the command policy asks about.
+func (a *App) ControlService(serverName, serviceName, action string, confirmed bool) error {
 	server, err := a.GetServer(serverName)
 	if err != nil {
+		return err
+	}
+	if err := a.CheckCommands(confirmed, "systemctl "+action+" "+serviceName); err != nil {
 		return err
 	}
 
@@ -1649,12 +1654,41 @@ func (a *App) SetPort(serverName string, port int, open bool) error {
 	return a.SetPortGuarded(serverName, port, open, FirewallGuardOptions{})
 }
 
-// SetPortGuarded is SetPort with the agent-lockout override.
+// SetPortGuarded is SetPort with options.
 func (a *App) SetPortGuarded(serverName string, port int, open bool, opts FirewallGuardOptions) error {
 	server, err := a.GetServer(serverName)
 	if err != nil {
 		return err
 	}
+	if err := a.CheckCommands(opts.Confirmed, agentPortCommand(port, open)); err != nil {
+		return err
+	}
+	return a.setPort(server, port, open, opts)
+}
+
+// agentPortCommand is what the agent runs to open or close a port, for the command
+// policy.
+func agentPortCommand(port int, open bool) string {
+	if open {
+		return "ufw allow " + strconv.Itoa(port)
+	}
+	return "ufw --force delete allow " + strconv.Itoa(port)
+}
+
+// agentFirewallCommand is agentPortCommand for switching the firewall on or off.
+func agentFirewallCommand(enabled bool) string {
+	if enabled {
+		return "ufw --force enable"
+	}
+	return "ufw disable"
+}
+
+// agentRuleCommand is agentPortCommand for a rule.
+func agentRuleCommand(rule string) string { return "ufw " + rule }
+
+// setPort is SetPortGuarded once the command policy has let it through.
+func (a *App) setPort(server ServerRecord, port int, open bool, opts FirewallGuardOptions) error {
+	serverName := server.Name
 	if !open {
 		if err := a.firewallGate(server, "port.close", fmt.Sprintf("close port %d", port), opts, a.closeLockout(port)); err != nil {
 			return err
@@ -1778,7 +1812,7 @@ func (a *App) SetFirewall(serverName string, enabled bool) error {
 	return a.SetFirewallGuarded(serverName, enabled, FirewallGuardOptions{})
 }
 
-// SetFirewallGuarded is SetFirewall with the agent-lockout override. Before
+// SetFirewallGuarded is SetFirewall with options. Before
 // enabling it reads ufw's rules (including the ones pending while ufw is off)
 // and refuses unless the agent connection survives.
 func (a *App) SetFirewallGuarded(serverName string, enabled bool, opts FirewallGuardOptions) error {
@@ -1786,6 +1820,14 @@ func (a *App) SetFirewallGuarded(serverName string, enabled bool, opts FirewallG
 	if err != nil {
 		return err
 	}
+	if err := a.CheckCommands(opts.Confirmed, agentFirewallCommand(enabled)); err != nil {
+		return err
+	}
+	return a.setFirewall(server, enabled, opts)
+}
+
+// setFirewall is SetFirewallGuarded once the command policy has let it through.
+func (a *App) setFirewall(server ServerRecord, enabled bool, opts FirewallGuardOptions) error {
 	if enabled {
 		if err := a.firewallGate(server, "firewall.enable", "enable the firewall", opts, func(link AgentLink) *AgentLockoutError {
 			return enableLockout(link, a.ufwGuardState(link), FixPortOpenCommand(link.Server, link.Port))
@@ -1798,12 +1840,12 @@ func (a *App) SetFirewallGuarded(serverName string, enabled bool, opts FirewallG
 	if enabled {
 		actionName = "firewall.enable"
 	}
-	_, err = a.changeFirewall(server, proto.Envelope{
+	_, err := a.changeFirewall(server, proto.Envelope{
 		Action: actionName,
 		Payload: map[string]any{
-			"server": serverName,
+			"server": server.Name,
 		},
-	}, actionName, serverName, "")
+	}, actionName, server.Name, "")
 	return err
 }
 
@@ -1814,13 +1856,16 @@ func (a *App) AddFirewallRule(serverName, rule string) error {
 	return a.AddFirewallRuleGuarded(serverName, rule, FirewallGuardOptions{})
 }
 
-// AddFirewallRuleGuarded is AddFirewallRule with the agent-lockout override.
+// AddFirewallRuleGuarded is AddFirewallRule with options.
 // Allow rules and rules on other ports pass without reading the host; a rule
 // on the agent port, or one fleet cannot read, is refused; a broad block
 // passes only once the agent port is allowed ahead of it.
 func (a *App) AddFirewallRuleGuarded(serverName, rule string, opts FirewallGuardOptions) error {
 	server, err := a.GetServer(serverName)
 	if err != nil {
+		return err
+	}
+	if err := a.CheckCommands(opts.Confirmed, agentRuleCommand(rule)); err != nil {
 		return err
 	}
 	// An allow rule only opens traffic, so it needs no gate, not even a known
@@ -1875,9 +1920,11 @@ func (a *App) addFirewallRule(server ServerRecord, rule string, opts FirewallGua
 	return err
 }
 
-// FirewallGuardOptions carries the deliberate override for the agent-lockout
-// gate. The zero value never overrides.
+// FirewallGuardOptions are the options of a change of a firewall. The zero value
+// overrides nothing.
 type FirewallGuardOptions struct {
+	// Confirmed says that somebody has agreed to what the command policy asks about.
+	Confirmed bool
 	// ForceIHaveConsole skips a lockout refusal. Only a person with out-of-band
 	// console access to the server should set it; every use is audit-logged.
 	ForceIHaveConsole bool

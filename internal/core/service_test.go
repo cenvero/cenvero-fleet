@@ -80,7 +80,7 @@ func TestLiveServiceListAndControl(t *testing.T) {
 		t.Fatalf("expected active state to be populated")
 	}
 
-	if err := app.ControlService("loopback", "nginx.service", "restart"); err != nil {
+	if err := app.ControlService("loopback", "nginx.service", "restart", false); err != nil {
 		t.Fatalf("ControlService() error = %v", err)
 	}
 	if len(manager.actions) != 1 || manager.actions[0] != "restart:nginx.service" {

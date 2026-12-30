@@ -19,9 +19,10 @@ import (
 type Changer struct {
 	App    *core.App
 	Guards *guards.Keeper
-	// Policy may refuse a command.
-	Policy func(command string) error
-	After  time.Duration
+	// Confirmed says that somebody has agreed to what the command policy asks about,
+	// and to what Switch does.
+	Confirmed bool
+	After     time.Duration
 }
 
 var (
@@ -46,33 +47,26 @@ func (c Changer) Set(ctx context.Context, server string, spec core.PortSpec, ope
 	}
 	request := guards.Request{Server: server, Title: title + strings.TrimSuffix(spec.String(), "/tcp"), Command: title + spec.String(), After: c.After}
 	return c.Guards.Around(ctx, request, func(before func(undo string) error) error {
-		opts := core.FirewallGuardOptions{Before: before}
+		opts := core.FirewallGuardOptions{Confirmed: c.Confirmed, Before: before}
 		var err error
 		if open {
-			_, err = c.App.AllowPortGuarded(server, spec, c.Policy, opts)
+			_, err = c.App.AllowPort(server, spec, opts)
 		} else {
-			_, err = c.App.ClosePortGuarded(server, spec, c.Policy, opts)
+			_, err = c.App.ClosePort(server, spec, opts)
 		}
 		return err
 	})
 }
 
-// enabling is the command that stands for switching a firewall on, for the
-// command policy.
-var enabling = map[core.FirewallBackend]string{
-	core.FirewallBackendUFW: "ufw --force enable", core.FirewallBackendFirewalld: "systemctl enable --now firewalld",
-	core.FirewallBackendNftables: "nft chain inet fleet input '{ policy drop ; }'", core.FirewallBackendIptables: "iptables -P INPUT DROP",
-}
-
 // Switch switches the firewall on or off. Before it is switched on, a
-// CutOffError names what would not be reachable any more, unless confirmed. The
+// CutOffError names what would not be reachable any more, unless Confirmed. The
 // port through which fleet reaches the server is opened first where that is
 // needed.
-func (c Changer) Switch(ctx context.Context, server core.ServerRecord, on, confirmed bool) (*guards.Item, error) {
+func (c Changer) Switch(ctx context.Context, server core.ServerRecord, on bool) (*guards.Item, error) {
 	request := guards.Request{Server: server.Name, Title: "Switch the firewall off", Command: "Switch the firewall off", After: c.After}
 	if !on {
 		return c.Guards.Around(ctx, request, func(before func(undo string) error) error {
-			_, err := c.App.SwitchOffFirewall(server.Name, c.Policy, core.FirewallGuardOptions{Before: before})
+			_, err := c.App.SwitchOffFirewall(server.Name, core.FirewallGuardOptions{Confirmed: c.Confirmed, Before: before})
 			return err
 		})
 	}
@@ -87,10 +81,11 @@ func (c Changer) Switch(ctx context.Context, server core.ServerRecord, on, confi
 	case view.Active && view.DefaultDrop:
 		return nil, nil
 	}
-	if err := c.Policy(enabling[view.Backend]); err != nil {
+	// Before the question below: nobody is asked about what is not allowed.
+	if err := c.App.CheckCommands(c.Confirmed, core.EnableCommand(view.Backend)); err != nil {
 		return nil, err
 	}
-	if !confirmed {
+	if !c.Confirmed {
 		state, err := Ask(ctx, c.App, server)
 		if err != nil {
 			return nil, err
@@ -105,7 +100,7 @@ func (c Changer) Switch(ctx context.Context, server core.ServerRecord, on, confi
 	request.Title, request.Command = "Switch the firewall on", "Switch the firewall on"
 	return c.Guards.Around(ctx, request, func(before func(undo string) error) error {
 		enable := func() error {
-			_, auditErr, err := c.App.EnableFirewallSafe(server.Name, core.EnableSafeOptions{UndoDelaySecs: int(c.After / time.Second),
+			_, auditErr, err := c.App.EnableFirewallSafe(server.Name, core.EnableSafeOptions{Confirmed: c.Confirmed, UndoDelaySecs: int(c.After / time.Second),
 				Arm: func(undo string, _ int) error { return before(undo) }})
 			return errors.Join(err, auditErr)
 		}
@@ -113,7 +108,7 @@ func (c Changer) Switch(ctx context.Context, server core.ServerRecord, on, confi
 		var refusal *core.AgentLockoutError
 		if errors.As(err, &refusal) && view.AgentPort > 0 && refusal.Fix == core.FixFwAllowCommand(server.Name, view.AgentPort) {
 			// What the refusal says has to be done first.
-			if _, err := c.App.AllowPort(server.Name, core.PortSpec{Port: view.AgentPort, Proto: core.ProtoTCP}, c.Policy); err != nil {
+			if _, err := c.App.AllowPort(server.Name, core.PortSpec{Port: view.AgentPort, Proto: core.ProtoTCP}, core.FirewallGuardOptions{Confirmed: c.Confirmed}); err != nil {
 				return err
 			}
 			err = enable()
@@ -142,11 +137,8 @@ func (c Changer) AddRule(ctx context.Context, server, rule string) (*guards.Item
 	if view.Backend != core.FirewallBackendUFW {
 		return nil, ErrOnlyUFW
 	}
-	if err := c.Policy("ufw " + rule); err != nil {
-		return nil, err
-	}
 	return c.Guards.Around(ctx, guards.Request{Server: server, Title: "New firewall rule", Command: "ufw " + rule, After: c.After},
 		func(before func(undo string) error) error {
-			return c.App.AddFirewallRuleGuarded(server, rule, core.FirewallGuardOptions{Before: before})
+			return c.App.AddFirewallRuleGuarded(server, rule, core.FirewallGuardOptions{Confirmed: c.Confirmed, Before: before})
 		})
 }

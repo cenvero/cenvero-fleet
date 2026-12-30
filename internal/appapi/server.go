@@ -187,7 +187,7 @@ func (a *API) handleServiceAction(w http.ResponseWriter, r *http.Request) {
 			a.failed(w, err)
 			return
 		}
-	} else if err := a.app.ControlService(server.Name, req.Unit, req.Action); err != nil {
+	} else if err := a.app.ControlService(server.Name, req.Unit, req.Action, req.Confirm); err != nil {
 		a.failed(w, err)
 		return
 	}

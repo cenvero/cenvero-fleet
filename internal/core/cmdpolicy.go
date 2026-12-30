@@ -48,8 +48,8 @@ import (
 // that matters ("of=/dev/sd*") instead.
 //
 // The store is a read/modify/write store opened from a config dir and kept off
-// *App so it does not require touching app.go. The main loop wires MatchDeny
-// (block) and MatchConfirm (require --confirm) into the exec path.
+// *App so it does not require touching app.go. CheckCommandPolicy is how a
+// command is held to it.
 type CmdPolicyStore struct {
 	path string
 
@@ -224,6 +224,55 @@ func (s *CmdPolicyStore) MatchConfirm(command string) (bool, string) {
 	patterns := s.confirm
 	s.mu.RUnlock()
 	return matchAny(command, patterns)
+}
+
+// PolicyError is a refusal by the command policy.
+type PolicyError struct {
+	Pattern string
+	// Confirm says that the command runs once somebody has confirmed it.
+	Confirm bool
+	// Command is the command it is about, when it is known.
+	Command string
+	// Reason is why every command is refused: the policy cannot be read.
+	Reason string
+}
+
+func (e *PolicyError) Error() string {
+	switch {
+	case e.Reason != "":
+		return e.Reason
+	case e.Confirm:
+		return fmt.Sprintf("command matches cmd-policy confirm pattern %q — pass --confirm to run it", e.Pattern)
+	}
+	return fmt.Sprintf("command blocked by cmd-policy deny pattern %q", e.Pattern)
+}
+
+// CheckCommandPolicy holds commands to the policy of a controller. The error is a
+// *PolicyError. confirmed lifts what the policy asks about, and never what it
+// denies. A policy that cannot be read refuses everything. Of several commands, one
+// that is denied counts more than one that is asked about.
+func CheckCommandPolicy(configDir string, confirmed bool, commands ...string) error {
+	policy, err := NewCmdPolicyStore(configDir)
+	if err != nil {
+		return &PolicyError{Reason: fmt.Sprintf("refusing to run: the command policy could not be loaded (fix or remove %s): %v", CmdPolicyPath(configDir), err)}
+	}
+	for _, command := range commands {
+		if denied, pattern := policy.MatchDeny(command); denied {
+			return &PolicyError{Pattern: pattern, Command: command}
+		}
+	}
+	for _, command := range commands {
+		if needs, pattern := policy.MatchConfirm(command); needs && !confirmed {
+			return &PolicyError{Pattern: pattern, Confirm: true, Command: command}
+		}
+	}
+	return nil
+}
+
+// CheckCommands is CheckCommandPolicy for this controller. What changes a service or a
+// firewall calls it, whoever asked for the change.
+func (a *App) CheckCommands(confirmed bool, commands ...string) error {
+	return CheckCommandPolicy(a.ConfigDir, confirmed, commands...)
 }
 
 // matchAny returns the first pattern in patterns that matches command.

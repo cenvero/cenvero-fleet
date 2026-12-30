@@ -2490,7 +2490,8 @@ func newServiceCommand(configDir *string) *cobra.Command {
 
 	for _, action := range []string{"start", "stop", "restart"} {
 		action := action
-		serviceCmd.AddCommand(&cobra.Command{
+		var confirm bool
+		c := &cobra.Command{
 			Use:   action + " <server> <name>",
 			Short: titleAction(action) + " a tracked service",
 			Args:  cobra.ExactArgs(2),
@@ -2500,9 +2501,11 @@ func newServiceCommand(configDir *string) *cobra.Command {
 					return err
 				}
 				defer app.Close()
-				return app.ControlService(args[0], args[1], action)
+				return app.ControlService(args[0], args[1], action, confirm)
 			},
-		})
+		}
+		addConfirmFlag(c, &confirm)
+		serviceCmd.AddCommand(c)
 	}
 
 	logsCmd := &cobra.Command{
@@ -2761,7 +2764,7 @@ func newPortCommand(configDir *string) *cobra.Command {
 	})
 	for _, action := range []string{"open", "close"} {
 		action := action
-		var forceConsole bool
+		var forceConsole, confirm bool
 		c := &cobra.Command{
 			Use:   action + " <server> <port>",
 			Short: titleAction(action) + " a tracked port",
@@ -2776,9 +2779,10 @@ func newPortCommand(configDir *string) *cobra.Command {
 					return err
 				}
 				defer app.Close()
-				return app.SetPortGuarded(args[0], port, action == "open", core.FirewallGuardOptions{ForceIHaveConsole: forceConsole})
+				return app.SetPortGuarded(args[0], port, action == "open", core.FirewallGuardOptions{Confirmed: confirm, ForceIHaveConsole: forceConsole})
 			},
 		}
+		addConfirmFlag(c, &confirm)
 		if action == "close" {
 			c.Long = "Close a port on the server's firewall. Closing the port fleet reaches a direct-mode\n" +
 				"agent through is refused: it would lock fleet out of the agent."
@@ -2810,7 +2814,7 @@ func newFirewallCommand(configDir *string) *cobra.Command {
 	})
 	for _, action := range []string{"enable", "disable"} {
 		action := action
-		var forceConsole bool
+		var forceConsole, confirm bool
 		c := &cobra.Command{
 			Use:   action + " <server>",
 			Short: titleAction(action) + " a server firewall",
@@ -2821,9 +2825,10 @@ func newFirewallCommand(configDir *string) *cobra.Command {
 					return err
 				}
 				defer app.Close()
-				return app.SetFirewallGuarded(args[0], action == "enable", core.FirewallGuardOptions{ForceIHaveConsole: forceConsole})
+				return app.SetFirewallGuarded(args[0], action == "enable", core.FirewallGuardOptions{Confirmed: confirm, ForceIHaveConsole: forceConsole})
 			},
 		}
+		addConfirmFlag(c, &confirm)
 		if action == "enable" {
 			c.Long = "Enable the server's firewall. fleet first reads the rules that will be in force and\n" +
 				"refuses unless the agent stays reachable: in direct mode the agent's port must be\n" +
@@ -2833,7 +2838,7 @@ func newFirewallCommand(configDir *string) *cobra.Command {
 		}
 		firewallCmd.AddCommand(c)
 	}
-	var forceConsole bool
+	var forceConsole, confirm bool
 	add := &cobra.Command{
 		Use:   "add <server> <rule>",
 		Short: "Add a firewall rule to the tracked state",
@@ -2848,10 +2853,11 @@ func newFirewallCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			return app.AddFirewallRuleGuarded(args[0], args[1], core.FirewallGuardOptions{ForceIHaveConsole: forceConsole})
+			return app.AddFirewallRuleGuarded(args[0], args[1], core.FirewallGuardOptions{Confirmed: confirm, ForceIHaveConsole: forceConsole})
 		},
 	}
 	addForceConsoleFlag(add, &forceConsole)
+	addConfirmFlag(add, &confirm)
 	firewallCmd.AddCommand(add)
 	return firewallCmd
 }
@@ -3238,7 +3244,8 @@ func newTemplateCommand(configDir *string) *cobra.Command {
 			return writeJSON(cmd, templates)
 		},
 	})
-	templateCmd.AddCommand(&cobra.Command{
+	var confirm bool
+	apply := &cobra.Command{
 		Use:   "apply <server> <template>",
 		Short: "Apply a template to a server record",
 		Args:  cobra.ExactArgs(2),
@@ -3248,9 +3255,11 @@ func newTemplateCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			defer app.Close()
-			return app.ApplyTemplate(args[0], args[1])
+			return app.ApplyTemplate(args[0], args[1], confirm)
 		},
-	})
+	}
+	addConfirmFlag(apply, &confirm)
+	templateCmd.AddCommand(apply)
 	return templateCmd
 }
 
@@ -4434,21 +4443,14 @@ func loadCmdPolicyOrFailClosed(configDir string) (*core.CmdPolicyStore, error) {
 // This is the shared chokepoint for every code path that runs an arbitrary
 // operator-supplied command but is NOT `fleet exec`: `job run`, `guard`, and
 // `cron add`. Without it those paths bypassed the deny/confirm policy entirely.
+// Services, ports, firewalls and templates are checked in core.
 func enforceCmdPolicy(configDir, command string, confirmed bool) error {
-	policy, err := loadCmdPolicyOrFailClosed(configDir)
-	if err != nil {
-		return err
-	}
-	if policy == nil {
-		return nil
-	}
-	if denied, pat := policy.MatchDeny(command); denied {
-		return fmt.Errorf("command blocked by cmd-policy deny pattern %q", pat)
-	}
-	if needs, pat := policy.MatchConfirm(command); needs && !confirmed {
-		return fmt.Errorf("command matches cmd-policy confirm pattern %q — pass --confirm to run it", pat)
-	}
-	return nil
+	return core.CheckCommandPolicy(configDir, confirmed, command)
+}
+
+// addConfirmFlag registers the yes to what the command policy asks about.
+func addConfirmFlag(cmd *cobra.Command, target *bool) {
+	cmd.Flags().BoolVar(target, "confirm", false, "confirm a change that the command policy asks about")
 }
 
 // enforceCommandPolicyForLeaf gates the operator-supplied command carried by the

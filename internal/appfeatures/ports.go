@@ -82,7 +82,7 @@ func portsFeature(s *shared) appapi.Extension {
 					return
 				}
 				s.changePorts(r, w, body.portChange, func(c ports.Changer, server core.ServerRecord) (*guards.Item, error) {
-					return c.Switch(req.Context(), server, *body.Enabled, body.Confirmed)
+					return c.Switch(req.Context(), server, *body.Enabled)
 				})
 			})
 			r.Handle(http.MethodPost, "/rule", func(w http.ResponseWriter, req *http.Request) {
@@ -147,7 +147,7 @@ func (s *shared) changePorts(r *appapi.Registrar, w http.ResponseWriter, body po
 	if !found {
 		return
 	}
-	item, err := change(ports.Changer{App: r.App(), Guards: s.guards, Policy: r.Policy(body.Confirmed), After: after}, server)
+	item, err := change(ports.Changer{App: r.App(), Guards: s.guards, Confirmed: body.Confirmed, After: after}, server)
 	s.ports.again(server)
 	if err != nil {
 		portsFailed(r, w, err)

@@ -226,7 +226,7 @@ func (a *API) doOne(ctx context.Context, run *taskRun, s *taskState) taskResult 
 	params := run.req.Params
 	switch task.ID {
 	case tasks.Service:
-		return a.doService(s.Server, params["unit"], params["action"])
+		return a.doService(s.Server, params["unit"], params["action"], run.req.Confirm)
 	case tasks.OpenPort, tasks.ClosePort:
 		return a.doPort(run, s.Server, params["port"])
 	case tasks.Compare:
@@ -288,9 +288,12 @@ func (a *API) redactText(text string) string {
 
 // ---- services and ports ----
 
-func (a *API) doService(server, unit, action string) taskResult {
+func (a *API) doService(server, unit, action string, confirmed bool) taskResult {
 	name := serviceTitle(unit)
-	if err := a.app.ControlService(server, unit, action); err != nil {
+	var refusal *PolicyError
+	if err := a.app.ControlService(server, unit, action, confirmed); errors.As(err, &refusal) {
+		return refusedTask("The command policy does not allow it", policyWords(refusal))
+	} else if err != nil {
 		text := a.redactText(err.Error())
 		_ = a.app.Audit("service."+action+".failed", server+"/"+unit, fmt.Sprintf("task=%q error=%q", tasks.Service, text))
 		switch lower := strings.ToLower(text); {
@@ -332,20 +335,14 @@ func (a *API) doPort(run *taskRun, server, port string) taskResult {
 		return failedTask("This is not a port", err.Error())
 	}
 	var refusal *PolicyError
-	allowed := func(command string) error {
-		err := a.opts.Policy(a.app.ConfigDir, command)
-		if errors.As(err, &refusal) && refusal.Confirm && run.req.Confirm {
-			return nil
-		}
-		return err
-	}
+	opts := core.FirewallGuardOptions{Confirmed: run.req.Confirm}
 	name := "Port " + portTitle(port)
 	var change core.PortChange
 	opening := run.summary.Task == tasks.OpenPort
 	if opening {
-		change, err = a.app.AllowPort(server, spec, allowed)
+		change, err = a.app.AllowPort(server, spec, opts)
 	} else {
-		change, err = a.app.ClosePort(server, spec, allowed)
+		change, err = a.app.ClosePort(server, spec, opts)
 	}
 	var lockout *core.AgentLockoutError
 	var still *core.PortStillOpenError
@@ -360,7 +357,7 @@ func (a *API) doPort(run *taskRun, server, port string) taskResult {
 		}
 		return taskResult{State: tasks.Done, Summary: name + " is closed"}
 	case errors.As(err, &refusal):
-		return refusedTask("The command policy does not allow it", err.Error())
+		return refusedTask("The command policy does not allow it", policyWords(refusal))
 	case errors.As(err, &lockout):
 		return refusedTask("Fleet needs this port to reach the server", err.Error())
 	case errors.Is(err, core.ErrNoFirewall) && opening:
