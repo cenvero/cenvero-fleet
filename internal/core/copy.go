@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/logs"
+	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/pkg/proto"
 )
 
@@ -32,6 +34,7 @@ func (a *App) ListRemoteDirHidden(serverName, remotePath string, showHidden bool
 		server.FileTransfer.RemoteDir = a.effectiveFileTransferDefaults(server).RemoteDir
 		remotePath = InitialRemotePath(server)
 	}
+	style := TargetPathStyleForServer(server)
 	var out proto.FileListResult
 	seen := make(map[string]bool)
 	cursor := ""
@@ -58,16 +61,22 @@ func (a *App) ListRemoteDirHidden(serverName, remotePath string, showHidden bool
 		}
 		for _, e := range res.Entries {
 			// A name created between pages can be listed twice.
-			if key := e.RawName(); !seen[key] {
-				seen[key] = true
-				out.Entries = append(out.Entries, e)
+			key := e.RawName()
+			if seen[key] {
+				continue
 			}
+			seen[key] = true
+			if err := errors.Join(checkListedName(style, key), checkListedName(style, e.Name)); err != nil {
+				leaveOut(&out, key)
+				continue
+			}
+			out.Entries = append(out.Entries, e)
 		}
 		if !res.More {
 			break
 		}
 		// Never return part of a directory: sync would act on it as complete.
-		if res.Cursor == "" || res.Cursor == cursor || len(out.Entries) > maxListedEntries {
+		if res.Cursor == "" || res.Cursor == cursor || len(seen) > maxListedEntries {
 			return proto.FileListResult{}, fmt.Errorf("list %s: the agent's paged listing did not advance or exceeded %d entries", remotePath, maxListedEntries)
 		}
 		cursor = res.Cursor
@@ -77,6 +86,16 @@ func (a *App) ListRemoteDirHidden(serverName, remotePath string, showHidden bool
 		out.Entries = []proto.FileEntry{}
 	}
 	return out, nil
+}
+
+// leaveOut notes a name that is not passed on as an entry. The first few are kept,
+// short and without anything that would change how they are shown.
+func leaveOut(res *proto.FileListResult, name string) {
+	const names, length = 5, 120
+	res.LeftOut++
+	if len(res.LeftOutNames) < names {
+		res.LeftOutNames = append(res.LeftOutNames, safetext.Terminal(safetext.Bound(name, length), false))
+	}
 }
 
 const (
@@ -757,9 +776,15 @@ func (a *App) mergeRemoteDir(serverName, srcPath, dstPath string, renameErr erro
 		if err != nil {
 			return refuse("list %s: %v", src, err)
 		}
+		if err := from.Complete(); err != nil {
+			return refuse("%v", err)
+		}
 		into, err := a.ListRemoteDirHidden(serverName, dst, true)
 		if err != nil {
 			return refuse("list %s: %v", dst, err)
+		}
+		if err := into.Complete(); err != nil {
+			return refuse("%v", err)
 		}
 		fold := style.IsWindows() || (into.CaseInsensitive != nil && *into.CaseInsensitive)
 		key := func(name string) string {

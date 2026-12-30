@@ -493,12 +493,18 @@ function componentNameError(name, style) {
   return "";
 }
 
+// shownName is a name for the eyes: characters that can't be seen, or that turn
+// the order of the others around, are written out. The name itself stays as it is.
+function shownName(name) {
+  return String(name).replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, (c) => "\\u" + c.codePointAt(0).toString(16).padStart(4, "0"));
+}
+
 function batchNamespaceError(items, style, caseInsensitive = normalizePathStyle(style) === "windows") {
   style = normalizePathStyle(style);
   const seen = new Map();
   for (const item of items) {
     const err = componentNameError(item.name, style);
-    if (err) return "“" + item.name + "”: " + err;
+    if (err) return "“" + shownName(item.name) + "”: " + err;
     const key = caseInsensitive ? item.name.toLowerCase() : item.name;
     if (seen.has(key) && seen.get(key) !== item.name) {
       return "Destination name collision: “" + seen.get(key) + "” and “" + item.name + "”";
@@ -829,7 +835,7 @@ function itemList(items, notes = {}) {
     const note = notes[it.name];
     list.append(h("li", null,
       icon(iconNameFor(it), it.is_dir ? "dir" : ""),
-      h("span", { class: "nm truncate", text: it.name, title: it.name }),
+      h("span", { class: "nm truncate", text: shownName(it.name), title: shownName(it.name) }),
       note ? h("span", { class: "note" + (note.warn ? " warn" : ""), text: note.text }) :
         h("span", { class: "note", text: it.is_dir ? "folder" : humanSize(it.size) })));
   }
@@ -1442,6 +1448,7 @@ async function loadListing(p, opts = {}) {
   const entries = result.entries || [];
   for (const it of entries) it._lc = it.name.toLowerCase();
   p.items = entries;
+  p.leftOut = result.left_out || 0;
   p.byName = new Map(entries.map((it) => [it.name, it]));
   for (const n of Array.from(p.sel)) if (!p.byName.has(n)) p.sel.delete(n);
   invalidate(p);
@@ -1460,7 +1467,8 @@ async function loadListing(p, opts = {}) {
   renderRows(p);
   if (p.cursor >= 0) scrollToIndex(p, p.cursor);
   renderSelectionInfo(p);
-  if (!entries.length) showGridState(p, "empty", { title: "This folder is empty", text: "Drop files here or use Upload to add some.", icon: "folder" });
+  if (!entries.length && p.leftOut) showGridState(p, "empty", { title: "Nothing here can be shown", text: leftOutText(p), icon: "alert" });
+  else if (!entries.length) showGridState(p, "empty", { title: "This folder is empty", text: "Drop files here or use Upload to add some.", icon: "folder" });
   rememberPath(p);
   saveLayout();
   if (preview.open && preview.p === p) syncPreviewToCursor(p);
@@ -1843,8 +1851,7 @@ function fillRow(p, el, item, idx) {
   el.setAttribute("aria-rowindex", String(idx + 1));
   r.use.setAttribute("href", "#i-" + v.icon);
   r.fi.setAttribute("class", "i fi" + (item.is_dir ? " dir" : item.is_symlink ? " link" : ""));
-  r.nm.textContent = item.name;
-  r.nm.title = item.name;
+  r.nm.textContent = r.nm.title = shownName(item.name);
   r.sym.hidden = !item.is_symlink;
   r.size.textContent = v.size;
   if (item.is_dir) r.size.setAttribute("aria-label", "Folder"); else r.size.removeAttribute("aria-label");
@@ -1856,11 +1863,11 @@ function buildCell(p, item, idx) {
   const v = entryView(item);
   const cell = h("div", {
     class: "cell " + v.kind, role: "gridcell", id: "p" + p.uid + "-" + idx,
-    dataset: { idx: String(idx) }, title: item.name,
+    dataset: { idx: String(idx) }, title: shownName(item.name),
   },
   h("span", { class: "check", "aria-hidden": "true" }, icon("check")),
   icon(v.icon, "fi " + (item.is_dir ? "dir" : item.is_symlink ? "link" : "")),
-  h("span", { class: "nm", text: item.name }),
+  h("span", { class: "nm", text: shownName(item.name) }),
   h("span", { class: "meta", text: item.is_dir ? "Folder" : v.size }));
   cell._item = item;
   return cell;
@@ -2013,7 +2020,12 @@ function renderSelectionInfo(p) {
     text = plural(total, "item").replace(String(total), total.toLocaleString()) + (total ? " · " + plural(dirs, "folder") + " · " + humanSize(bytes) : "");
   }
   r.status.textContent = text;
-  r.statusExtra.textContent = p.hidden ? "hidden files shown" : "";
+  r.statusExtra.textContent = [p.leftOut && !p.error ? leftOutText(p) : "", p.hidden ? "hidden files shown" : ""].filter(Boolean).join(" · ");
+}
+
+// leftOutText says that the server sent names the controller did not pass on.
+function leftOutText(p) {
+  return plural(p.leftOut, "item") + " not shown: the server sends names that a file can't have";
 }
 
 // ----------------------------------------------------------------- keyboard (grid)
@@ -2870,7 +2882,7 @@ async function transferDialog(p, kind) {
         if (clash.length) {
           conflictsBox.append(callout("warn", "alert",
             plural(clash.length, "item") + " already exist" + (clash.length === 1 ? "s" : "") + " there and will be replaced: " +
-            clash.slice(0, 5).map((it) => "“" + it.name + "”").join(", ") + (clash.length > 5 ? "…" : "")));
+            clash.slice(0, 5).map((it) => "“" + shownName(it.name) + "”").join(", ") + (clash.length > 5 ? "…" : "")));
         }
       }
     }
@@ -2883,7 +2895,7 @@ async function transferDialog(p, kind) {
   const bytes = items.reduce((a, it) => a + (it.is_dir ? 0 : it.size || 0), 0);
   const summary = plural(items.length, "item") + (bytes ? " · " + humanSize(bytes) : "") + (dirs ? " · " + plural(dirs, "folder") + " with all contents" : "");
   const res = await dialog({
-    title: verb + " " + (items.length === 1 ? "“" + items[0].name + "”" : plural(items.length, "item")),
+    title: verb + " " + (items.length === 1 ? "“" + shownName(items[0].name) + "”" : plural(items.length, "item")),
     className: "wide",
     body: [
       h("p", { class: "modal-desc" }, verb + " from ", h("strong", { text: locationLabel(p.server, p.path) }), " — " + summary),

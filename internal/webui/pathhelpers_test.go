@@ -78,6 +78,9 @@ check(Boolean(batchNamespaceError([{name: "CON"}], "windows")), true, "Windows b
 check(batchNamespaceError([{name: "README"}, {name: "Readme"}], "posix"), "", "POSIX case-distinct batch");
 check(Boolean(batchNamespaceError([{name: "README"}, {name: "Readme"}], "posix", true)), true, "case-insensitive POSIX batch collision");
 check(componentNameError("notes.txt", "posix"), "", "valid POSIX component");
+check(Boolean(componentNameError("a/b", "posix")), true, "a path is no name");
+check(shownName("Größe\u200d 1.txt"), "Größe\u200d 1.txt", "a usual name is shown as it is");
+check(shownName("a\u202etxt.exe\n"), "a\\u202etxt.exe\\u000a", "what can't be seen is written out");
 check(componentNameError("CON", "posix"), "", "Windows reserved is valid on POSIX");
 check(componentNameError("trailing.", "posix"), "", "trailing dot is valid on POSIX");
 for (const [name, label] of [

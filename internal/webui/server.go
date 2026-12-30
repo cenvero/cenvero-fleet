@@ -873,10 +873,11 @@ func initialLocalPath() string {
 // returned in cleaned form. An empty path starts in the controller's native
 // working directory rather than assuming a POSIX root on every host. Relative
 // paths are rejected so browser input cannot be resolved implicitly.
-// errDotComponent refuses a Local mutation whose raw path has a "." or ".."
+// errDotComponent refuses a mutation whose raw path has a "." or ".."
 // component. Such a path is never cleaned into a different target: after
 // cleaning, "/x/a/.." would silently become "/x" and a delete meant for "a"
-// would remove its parent. The agent refuses the same paths for servers.
+// would remove its parent. The agent refuses the same paths, but it gets only
+// what is left of one that was cleaned here first.
 var errDotComponent = errors.New(`invalid path: "." and ".." components are not allowed; give the full path`)
 
 // errEmptyMutationPath refuses a Local mutation with no path. cleanLocalPath
@@ -890,15 +891,34 @@ func validateLocalMutationPath(p string) error {
 	if strings.TrimSpace(p) == "" {
 		return errEmptyMutationPath
 	}
+	return refuseDotComponents(core.NativePathStyle(), p)
+}
+
+func refuseDotComponents(style core.TargetPathStyle, p string) error {
 	start := 0
 	for i := 0; i <= len(p); i++ {
-		if i < len(p) && p[i] != '/' && !os.IsPathSeparator(p[i]) {
+		if i < len(p) && p[i] != '/' && (p[i] != '\\' || !style.IsWindows()) {
 			continue
 		}
 		if part := p[start:i]; part == "." || part == ".." {
 			return fmt.Errorf("%w (%q)", errDotComponent, p)
 		}
 		start = i + 1
+	}
+	return nil
+}
+
+// checkRemotePaths is validateLocalMutationPath for paths on a server, which are
+// checked as they came, in the path style of that server.
+func (s *Server) checkRemotePaths(server string, paths ...string) error {
+	style, err := s.targetPathStyle(server)
+	if err != nil {
+		return err
+	}
+	for _, p := range paths {
+		if err := refuseDotComponents(style, p); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -952,6 +972,9 @@ func (s *Server) nameOnlyPath(server, dir, name string) (string, error) {
 			return "", err
 		}
 		return joined, nil
+	}
+	if err := refuseDotComponents(style, dir); err != nil {
+		return "", err
 	}
 	clean := style.Clean(dir)
 	if !style.IsAbs(clean) {
@@ -1243,6 +1266,9 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 			return
 		}
 		srcPath = clean
+	} else if err := s.checkRemotePaths(srcServer, srcPath); err != nil {
+		writeError(w, err)
+		return
 	}
 	if dstLocal {
 		clean, err := s.cleanLocalTree(dstPath)
@@ -1258,6 +1284,10 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, move boo
 	} else {
 		style, err := s.targetPathStyle(dstServer)
 		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if err := refuseDotComponents(style, dstPath); err != nil {
 			writeError(w, err)
 			return
 		}
@@ -1572,6 +1602,9 @@ func (s *Server) snapshotRemoteTree(server string, style core.TargetPathStyle, r
 			return fmt.Errorf("%s is nested too deeply to move", root)
 		}
 		res, err := ops.ListRemoteDirHidden(server, dir, true)
+		if err == nil {
+			err = res.Complete()
+		}
 		if err != nil {
 			return err
 		}
@@ -1723,6 +1756,10 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	// controller. This preserves Windows drive and UNC paths from any host OS.
 	style, err := s.targetPathStyle(server)
 	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := refuseDotComponents(style, rawDir); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -1984,6 +2021,10 @@ func (s *Server) handleWrite(w http.ResponseWriter, r *http.Request) {
 		}
 		s.notifyDestructive("upload", "local", "web console editor save")
 		writeJSON(w, map[string]string{"status": "ok", "sha256": sha256Hex(body)})
+		return
+	}
+	if err := s.checkRemotePaths(server, p); err != nil {
+		writeError(w, err)
 		return
 	}
 	res, err := s.app.EditRemoteFile(server, core.EditRequest{Path: p, Replace: true, Content: body, BaseSHA256: base, InPlace: inPlace})
@@ -2280,6 +2321,10 @@ func (s *Server) handleRemove(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]string{"status": "ok"})
 		return
 	}
+	if err := s.checkRemotePaths(server, p); err != nil {
+		writeError(w, err)
+		return
+	}
 	if err := s.app.RemoteDelete(server, p, recursive); err != nil {
 		writeError(w, err)
 		return
@@ -2292,6 +2337,12 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	server := q.Get("server")
 	from, to := q.Get("from"), q.Get("to")
+	if server != "" {
+		if err := s.checkRemotePaths(server, from, to); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
 	if _, rename := q["name"]; rename {
 		style, err := s.targetPathStyle(server)
 		if err != nil {
@@ -2420,6 +2471,10 @@ func (s *Server) handleCompress(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
+		if err := refuseDotComponents(style, dir); err != nil {
+			writeError(w, err)
+			return
+		}
 		dir = style.Clean(dir)
 		if !style.IsAbs(dir) {
 			http.Error(w, "dir must be an absolute path", http.StatusBadRequest)
@@ -2483,6 +2538,10 @@ func (s *Server) handleExtract(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]string{"status": "ok"})
 		return
 	}
+	if err := s.checkRemotePaths(server, p); err != nil {
+		writeError(w, err)
+		return
+	}
 	if err := s.app.ExtractArchive(server, p); err != nil {
 		writeError(w, err)
 		return
@@ -2514,6 +2573,10 @@ func (s *Server) handleChmod(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, map[string]string{"status": "ok"})
+		return
+	}
+	if err := s.checkRemotePaths(server, p); err != nil {
+		writeError(w, err)
 		return
 	}
 	if err := s.app.ChmodPath(server, p, mode); err != nil {
@@ -2643,6 +2706,9 @@ func (s *Server) handleDuplicate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	style, err := s.targetPathStyle(server)
+	if err == nil {
+		err = refuseDotComponents(style, p)
+	}
 	if err != nil {
 		writeError(w, err)
 		return

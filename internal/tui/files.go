@@ -509,6 +509,7 @@ type paneLoadedMsg struct {
 	items  []fileItem
 	err    error
 	free   int64
+	odd    int // how many names the server sent that a file can't have
 }
 
 type progressTickMsg struct {
@@ -627,7 +628,7 @@ func loadRemoteCmd(side int, app *core.App, server, cwd string, showHidden bool)
 				mode: e.Mode, modTime: e.ModTime, symlink: e.IsSymlink,
 			})
 		}
-		return paneLoadedMsg{side: side, source: server, cwd: resolved, req: cwd, items: items}
+		return paneLoadedMsg{side: side, source: server, cwd: resolved, req: cwd, items: items, odd: result.LeftOut}
 	}
 }
 
@@ -990,6 +991,9 @@ func (m filesModel) onPaneLoaded(msg paneLoadedMsg) (tea.Model, tea.Cmd) {
 	m.clampScroll(msg.side)
 	if !refresh {
 		m.rememberVisit(msg.side)
+		if msg.odd > 0 {
+			m.status = fmt.Sprintf("%d not shown: %s sends names that a file can't have", msg.odd, msg.source)
+		}
 	}
 	return m, nil
 }

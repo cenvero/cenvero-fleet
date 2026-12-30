@@ -5,6 +5,8 @@ package proto
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -128,6 +130,21 @@ type FileListResult struct {
 	// with any listing of a changing directory.
 	More   bool   `json:"more,omitempty"`
 	Cursor string `json:"cursor,omitempty"`
+	// LeftOut is how many entries the controller has left out of Entries,
+	// because what the server calls them can't be the name of a file there, and
+	// LeftOutNames are the first of those names, made safe to show. Only the
+	// controller sets them; what an agent says here is ignored.
+	LeftOut      int      `json:"left_out,omitempty"`
+	LeftOutNames []string `json:"left_out_names,omitempty"`
+}
+
+// Complete returns an error when entries were left out. Whoever acts on a folder
+// as a whole asks it first: what is missing in Entries may still be there.
+func (r FileListResult) Complete() error {
+	if r.LeftOut == 0 {
+		return nil
+	}
+	return fmt.Errorf("the server lists %d name(s) in %s that a file can't have, such as %q", r.LeftOut, r.Path, strings.Join(r.LeftOutNames[:min(1, len(r.LeftOutNames))], ""))
 }
 
 type FileStatPayload struct {

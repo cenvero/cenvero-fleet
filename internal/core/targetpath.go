@@ -214,6 +214,21 @@ func (s TargetPathStyle) HasTrailingSeparator(p string) bool {
 	return strings.HasSuffix(p, "/")
 }
 
+// checkListedName refuses what a server calls a file when it can't be the name of
+// one there: it would be read as a path as soon as it is joined to a folder. Names
+// that are only unusual, or that another system can't have, pass; whoever makes a
+// file of that name elsewhere asks ValidateTargetPathComponent.
+func checkListedName(style TargetPathStyle, name string) error {
+	separators := "/\x00"
+	if style.IsWindows() {
+		separators = "/\\:\x00"
+	}
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, separators) {
+		return fmt.Errorf("%q can't be the name of a file", name)
+	}
+	return nil
+}
+
 // ValidateTargetPathComponent rejects a value that cannot safely remain one
 // filename component when used by a target-style path operation. Both separator
 // forms are refused to keep cross-target transfers unambiguous. Windows targets

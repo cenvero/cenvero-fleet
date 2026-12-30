@@ -752,6 +752,9 @@ func (a *App) remotePathAbsent(serverName string, style TargetPathStyle, p strin
 	if err != nil {
 		return a.remotePathAbsent(serverName, style, parent, caseInsensitive)
 	}
+	if res.Complete() != nil {
+		return false
+	}
 	name := style.Base(p)
 	for _, e := range res.Entries {
 		got := e.RawName()
@@ -1494,6 +1497,9 @@ func (a *App) scanRemote(serverName, root string, forSync bool) (syncScan, error
 	if err != nil {
 		return syncScan{}, fmt.Errorf("list remote sync root %s: %w", root, err)
 	}
+	if err := rootRes.Complete(); err != nil {
+		return syncScan{}, err
+	}
 	resolvedRoot := rootRes.Path
 	if resolvedRoot == "" {
 		resolvedRoot = root
@@ -1533,6 +1539,9 @@ func (a *App) scanRemote(serverName, root string, forSync bool) (syncScan, error
 				defer wg.Done()
 				defer func() { <-sem }()
 				sub, err := a.ListRemoteDirHidden(serverName, dir, true)
+				if err == nil {
+					err = sub.Complete()
+				}
 				if err != nil {
 					errs.set(fmt.Errorf("list remote sync directory %s: %w", dir, err))
 					return
