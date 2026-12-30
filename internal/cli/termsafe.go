@@ -6,11 +6,14 @@ package cli
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/cenvero/fleet/internal/safetext"
 )
 
 // hasHiddenRunes reports whether s would not display as itself on a terminal:
@@ -65,6 +68,20 @@ func displayExact(s string) string {
 		return s
 	}
 	return strconv.Quote(s)
+}
+
+// plainWriter passes text on without anything that drives a terminal. A command
+// that prints what a server or a file from elsewhere says writes through it, so that
+// no single value can be forgotten. Such text shows escaped.
+type plainWriter struct{ w io.Writer }
+
+func plainText(w io.Writer) io.Writer { return plainWriter{w} }
+
+func (p plainWriter) Write(data []byte) (int, error) {
+	if _, err := io.WriteString(p.w, safetext.Terminal(string(data), true)); err != nil {
+		return 0, err
+	}
+	return len(data), nil
 }
 
 // displayArgs is shellJoin for review output: an argument with hidden

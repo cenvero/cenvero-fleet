@@ -185,7 +185,7 @@ func filterInventory(inv core.Inventory, server string) core.Inventory {
 }
 
 func writeInventoryTable(cmd *cobra.Command, inv core.Inventory) error {
-	out := cmd.OutOrStdout()
+	out := plainText(cmd.OutOrStdout())
 	if len(inv.Items) == 0 {
 		fmt.Fprintln(out, "no servers in inventory")
 		return nil

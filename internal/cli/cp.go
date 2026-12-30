@@ -100,7 +100,7 @@ func newCpCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "copied %s -> %s:%s (%s)\n", args[0], dstServer, res.Path, humanizeBytes(res.Size))
+			fmt.Fprintf(plainText(out), "copied %s -> %s:%s (%s)\n", args[0], dstServer, res.Path, humanizeBytes(res.Size))
 			return nil
 		},
 	}

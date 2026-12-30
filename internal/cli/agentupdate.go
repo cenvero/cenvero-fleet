@@ -275,7 +275,7 @@ func updateBatch(cmd *cobra.Command, app *core.App, servers []string) ([]core.Sy
 func updateOneAgent(cmd *cobra.Command, app *core.App, name string) (string, bool, core.SyncAgentResult) {
 	res, err := app.SyncAgent(cmd.Context(), []string{name}, nil)
 	if err != nil {
-		return fmt.Sprintf("  %-24s ERROR  %v\n", name, err), true, core.SyncAgentResult{Server: name, Error: err.Error()}
+		return fmt.Sprintf("  %-24s ERROR  %s\n", name, safetext.Terminal(err.Error(), false)), true, core.SyncAgentResult{Server: name, Error: err.Error()}
 	}
 	// SyncAgent on a single server yields exactly one agent result.
 	if len(res.Agents) == 0 {

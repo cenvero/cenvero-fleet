@@ -122,7 +122,7 @@ func printAgentAutoSyncStatus(w io.Writer, s core.AgentAutoSyncStatus) {
 			fmt.Fprintf(w, "Failed:           %s\n", strings.Join(s.State.LastFailedNames, ", "))
 		}
 		if s.State.LastError != "" {
-			fmt.Fprintf(w, "Error:            %s\n", s.State.LastError)
+			fmt.Fprintf(plainText(w), "Error:            %s\n", s.State.LastError)
 		}
 	}
 	pending := make([]string, 0, len(s.State.Pending))

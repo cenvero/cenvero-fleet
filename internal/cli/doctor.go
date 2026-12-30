@@ -115,8 +115,9 @@ func doctorSymbol(s core.DoctorStatus) string {
 }
 
 func writeDoctorReport(cmd *cobra.Command, report core.DoctorReport) error {
-	fmt.Fprintf(cmd.OutOrStdout(), "doctor: %s\n", report.Server)
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	out := plainText(cmd.OutOrStdout())
+	fmt.Fprintf(out, "doctor: %s\n", report.Server)
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	for _, c := range report.Checks {
 		detail := c.Detail
 		if detail == "" {

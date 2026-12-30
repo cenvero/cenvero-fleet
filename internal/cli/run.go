@@ -376,7 +376,7 @@ func (w *runWatcher) done() {
 
 // printPlan renders the dry-run plan: every target and the ordered steps.
 func printPlan(out io.Writer, plan *playbook.Plan) {
-	pb := plan.Playbook
+	out, pb := plainText(out), plan.Playbook // which can be from anywhere
 	fmt.Fprintf(out, "Playbook: %s (dry-run)\n", pb.Title)
 	fmt.Fprintf(out, "Targets (%d): %s\n", len(plan.Servers), strings.Join(plan.Servers, ", "))
 	fmt.Fprintln(out, "Steps:")
@@ -396,6 +396,7 @@ func printPlan(out io.Writer, plan *playbook.Plan) {
 
 // printPlaybookResult renders per-server, per-step outcomes.
 func printPlaybookResult(out io.Writer, run runs.Run, pb playbook.Playbook, results map[string][]runs.Result) {
+	out = plainText(out)
 	line := func(text string) { fmt.Fprintf(out, "                   %s\n", text) }
 	mode := ""
 	if run.Check {

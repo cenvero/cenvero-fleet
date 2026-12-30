@@ -149,7 +149,7 @@ func newFileUploadCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "uploaded %s (%s, sha256=%s)\n", result.Path, humanizeBytes(result.Size), shortHash(result.SHA256))
+			fmt.Fprintf(plainText(cmd.OutOrStdout()), "uploaded %s (%s, sha256=%s)\n", result.Path, humanizeBytes(result.Size), shortHash(result.SHA256))
 			return nil
 		},
 	}
@@ -846,7 +846,7 @@ func newFileCopyCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "copied %s -> %s:%s (%s)\n", args[0], dstServer, res.Path, humanizeBytes(res.Size))
+			fmt.Fprintf(plainText(out), "copied %s -> %s:%s (%s)\n", args[0], dstServer, res.Path, humanizeBytes(res.Size))
 			return nil
 		},
 	}

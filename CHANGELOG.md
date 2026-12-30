@@ -448,8 +448,16 @@ Read this list before you upgrade if scripts call `fleet`.
   them needs an agent of this release.
 - **Restored files** (`drift`) are brought back by the agent itself, into their own folder only, with the owner and permissions they
   had. Restoring needs an agent of this release.
-- **Ansible runs that need approval:** nothing is started before the folder was compared with the request, and everything
-  runs in the approved copy. An `ansible.cfg` that names its own folder by a whole path can't be approved.
+- **Runs that need approval** are copied when they are requested, Ansible's and those of Fleet's own playbooks. `fleet approve` shows
+  that copy, with the text of the playbook and a list of the other files, and exactly that copy runs. Folders with links or
+  settings that lead out of them can't be approved. Requests made before the update have to be made again.
+- **What servers say of themselves, and tags,** are plain text for Ansible, never templates. The system, the architecture and the
+  version that an agent reports are taken only if they look like one.
+- **Restoring a backup** sets nothing going that is not known to be yours: folders that are kept the same, tunnels and backups to a folder of
+  your own come back paused on a new computer. What leads out of the config directory is listed, and programs in a backup are never put into place.
+  An interrupted update is undone only with a copy whose checksum is known.
+- **What servers and playbooks from elsewhere say** can't drive the terminal in `svc status`, `inventory`, `doctor`, `run --dry-run` and
+  other commands.
 - **Watched files** (`fleet drift` and the apps) are read only where nobody else can have led their name elsewhere. A link is
   shown as a link, and one of another user is never followed, captured or written back.
 - **Files of a scoped token** and of the web console's commands on this computer are checked once they are open, not only

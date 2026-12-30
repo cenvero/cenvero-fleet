@@ -168,7 +168,7 @@ parses systemctl/journalctl directly over the live agent transport.
 					fmt.Fprintf(cmd.OutOrStdout(), "%s %s on %s: ok\n", action, unit, server)
 					return nil
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "%s %s on %s: active=%s enabled=%s\n", action, unit, server, status.Active, status.Enabled)
+				fmt.Fprintf(plainText(cmd.OutOrStdout()), "%s %s on %s: active=%s enabled=%s\n", action, unit, server, status.Active, status.Enabled)
 				return nil
 			},
 		}
@@ -307,7 +307,8 @@ func parseShowProperties(out string) map[string]string {
 }
 
 func writeServiceStatus(cmd *cobra.Command, status serviceStatus) error {
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	out := plainText(cmd.OutOrStdout())
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	active := status.Active
 	if active == "" {
 		active = "unknown"
@@ -342,9 +343,9 @@ func writeServiceStatus(cmd *cobra.Command, status serviceStatus) error {
 		return err
 	}
 	if len(status.LogLines) > 0 {
-		fmt.Fprintln(cmd.OutOrStdout(), "\nRECENT LOGS")
+		fmt.Fprintln(out, "\nRECENT LOGS")
 		for _, line := range status.LogLines {
-			fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", line)
+			fmt.Fprintf(out, "  %s\n", line)
 		}
 	}
 	return nil
