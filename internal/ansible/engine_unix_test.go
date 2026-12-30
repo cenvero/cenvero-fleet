@@ -130,8 +130,17 @@ func (f *fixture) stream(ctx context.Context, server string, spec transport.Exec
 		return 0, transport.NotSent(errors.New("connection refused"))
 	}
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", spec.Command)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdio.Stdin, stdio.Stdout, stdio.Stderr
+	cmd.Stdout, cmd.Stderr = stdio.Stdout, stdio.Stderr
 	cmd.WaitDelay = 100 * time.Millisecond
+	// As on a server, a command that has ended does not wait for more input. With
+	// cmd.Stdin it would, for as long as the other side leaves its input open.
+	if stdio.Stdin != nil {
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			return 0, err
+		}
+		go func() { _, _ = io.Copy(in, stdio.Stdin); _ = in.Close() }()
+	}
 	_ = cmd.Run()
 	return cmd.ProcessState.ExitCode(), ctx.Err()
 }
