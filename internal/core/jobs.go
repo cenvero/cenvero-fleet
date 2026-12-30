@@ -982,10 +982,10 @@ func buildJobProbe(logfile, nonce string, tailBytes, pid int) string {
 	anchored := shellQuote("^" + marker + "[0-9][0-9]*$")
 	// Liveness: with the wrapper's pid, only that process counts (its
 	// command line carries the marker); without it (a job launched by an
-	// older release), any process whose command line carries it. grep fails
-	// (2) when a process ends between the listing and its turn to be read,
-	// which is common on a busy server, so it gets a few tries.
-	liveness := "if [ -r /proc/self/cmdline ]; then for i in 1 2 3 4 5 6 7 8; do grep -qsa -e " + pattern + " /proc/[0-9]*/cmdline; case $? in 0) s=alive; break ;; 1) s=dead; break ;; esac; done; " +
+	// older release), any process whose command line carries it. They are read by
+	// cat: a process that ends between the listing and its turn is one less, while
+	// grep would fail for it and leave the question open.
+	liveness := "if [ -r /proc/self/cmdline ]; then cat /proc/[0-9]*/cmdline 2>/dev/null | grep -qsa -e " + pattern + "; case $? in 0) s=alive ;; 1) s=dead ;; esac; " +
 		"elif p=$(ps -A -ww -o args= 2>/dev/null) && [ -n \"$p\" ]; then printf '%s\\n' \"$p\" | grep -qs -e " + pattern + "; case $? in 0) s=alive ;; 1) s=dead ;; esac; fi; "
 	if pid > 1 {
 		ps := strconv.Itoa(pid)
