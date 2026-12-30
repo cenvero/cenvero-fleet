@@ -138,6 +138,7 @@ public enum API {
         public struct Run: Decodable, Sendable {
             public var runId: String
             public var playbook, title: String?
+            public init(runId: String, playbook: String?, title: String? = nil) { self.runId = runId; self.playbook = playbook; self.title = title }
         }
         public init(id: String, server: String, command: String, status: String, requested: Date, requestedBy: String?, task: String? = nil, conditions: [Condition]? = nil) {
             self.id = id; self.server = server; self.command = command; self.status = status; self.requested = requested; self.requestedBy = requestedBy

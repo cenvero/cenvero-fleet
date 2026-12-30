@@ -257,6 +257,14 @@ internal static class Demo
         };
     }
 
+    /// <summary>What the playbook that waits below would run.</summary>
+    public static readonly Ansible.Requested Requested = new()
+    {
+        Folder = @"C:\Users\you\.cenvero-fleet\data\ansible\runs\wait\requested",
+        Playbook = "- hosts: web\n  become: true\n  serial: 1\n  tasks:\n    - name: Install all updates\n      ansible.builtin.apt:\n        upgrade: dist\n        update_cache: true\n    - name: Restart if it is needed\n      ansible.builtin.reboot:\n      when: restart_needed\n",
+        Files = [new() { Path = "project/ansible.cfg", Bytes = 41 }, new() { Path = "project/roles/base/tasks/main.yml", Bytes = 512 }, new() { Path = "project/group_vars/all.yml", Bytes = 188 }],
+    };
+
     public static readonly IReadOnlyList<Api.Approval> Approvals =
     [
         new() { Id = "1", Server = "web-03", Command = "apt-mark unhold nginx && apt-get install -y nginx=1.30.2-1", Status = "pending", Requested = DateTimeOffset.Now.AddMinutes(-5), RequestedBy = "token:deploy", Conditions = [new() { Label = "If it fails, this runs", Value = "systemctl restart nginx" }, new() { Label = "Stopped after", Value = "5 minutes" }] },

@@ -33,6 +33,8 @@ public sealed partial class ApprovalsPage : UserControl, IPlace, IDrawn
     /// <summary>Nobody can decide without seeing what would run.</summary>
     public bool IsMaking => Picked is { } item && Waits(item);
     private Api.Approval? Picked => all.Find(a => a.Id == sheet.Picked);
+    /// <summary>What the runs that wait would do, or why that can't be shown. Nobody approves one before.</summary>
+    private readonly Dictionary<string, (Ansible.Requested? Content, string Problem)> contents = [];
     /// <summary>The request somebody has closed; it does not come back by itself.</summary>
     private string? closed;
     public void LetGo() { closed = sheet.Picked; sheet.Picked = null; pane.Show(); }
@@ -96,8 +98,13 @@ public sealed partial class ApprovalsPage : UserControl, IPlace, IDrawn
     private void ShowDetails()
     {
         if (Picked is not { } item) { pane.Say("", "none", () => []); return; }
-        pane.Say(item.Id, $"{item.Id} {item.Status} {main.Model.Jobs.Offers.Count}", () =>
+        var run = Waits(item) ? (item.Playbook ?? item.Ansible)?.RunId ?? "" : "";
+        var isKnown = contents.TryGetValue(run, out var content);
+        if (run.Length > 0 && !isKnown) Read(run, item.Ansible is null ? Engine.Fleet : Engine.Ansible);
+        pane.Say(item.Id, $"{item.Id} {item.Status} {main.Model.Jobs.Offers.Count} {isKnown}", () =>
         {
+            var approve = Pane.Act("Approve", null, () => Decide(item, true), "AccentButton");
+            approve.IsEnabled = run.Length == 0 || content.Content is not null;
             var command = item.UnusualCharacters ? Wording.Escaped(item.Command) : item.Command;
             return
             [
@@ -108,15 +115,50 @@ public sealed partial class ApprovalsPage : UserControl, IPlace, IDrawn
                     (item.Playbook ?? item.Ansible)?.Playbook is { Length: > 0 } file ? Pane.Code(file) : null,
                     // Invisible characters could hide what a command does.
                     item.UnusualCharacters ? new Border { Margin = new Thickness(0, 0, 0, 7), Child = Pane.Words("Invisible characters are shown as codes", "InkAmber") } : null,
-                    command.Length > 0 ? Pane.Code(command) : null),
+                    command.Length > 0 ? Pane.Code(command) : null,
+                    run.Length == 0 ? null : !isKnown ? new ProgressRing { Width = 20, Height = 20, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 0) } : WhatRuns(content.Content, content.Problem)),
                 item.Conditions.Count == 0 && item.Expires is null ? null : Pane.Part("Conditions",
                 [
                     .. item.Conditions.Select(c => Pane.Field(c.Label, Pane.Code(item.UnusualCharacters ? Wording.Escaped(c.Value) : c.Value), above: 4)),
                     Waits(item) && item.Expires is { } end ? Pane.Line("Expires", "", Wording.Moment(end, DateTimeOffset.Now)) : null,
                 ]),
-                Waits(item) ? Pane.Acts(Pane.Act("Approve", null, () => Decide(item, true), "AccentButton"), Pane.Act("Reject", null, () => Decide(item, false))) : Pane.Words(State(item.Status)),
+                Waits(item) ? Pane.Acts(approve, Pane.Act("Reject", null, () => Decide(item, false))) : Pane.Words(State(item.Status)),
             ];
         });
+    }
+
+    private async void Read(string run, Engine engine)
+    {
+        (Ansible.Requested? Content, string Problem) found = (null, "Nothing was kept of what this request would run, because it was made with an older Fleet. Reject it and have it requested again");
+        try
+        {
+            if (main.Model.IsDemo) found.Content = Demo.Requested;
+            else if (main.Model.Client is { } client) found.Content = (await client.PlaybookRun(engine, run)).Requested;
+            else return;
+        }
+        catch (Exception problem) when (problem is FleetError or OperationCanceledException or IOException) { found.Problem = $"What this would run can’t be shown: {problem.Message}"; }
+        contents[run] = found;
+        pane.Show();
+    }
+
+    /// <summary>The text of the playbook and the names of the other files, from the copy that was made when it was requested.</summary>
+    private static StackPanel WhatRuns(Ansible.Requested? content, string problem)
+    {
+        var all = new StackPanel { Spacing = 10, Margin = new Thickness(0, 8, 0, 0) };
+        if (content is null) { all.Children.Add(Pane.Words(problem, "InkAmber")); return all; }
+        if (content.Changed) all.Children.Add(Pane.Words(content.ChangedNote is { Length: > 0 } note ? $"The playbook’s own folder can’t be compared any more: {note}" : "There is something else in the playbook’s own folder now. This copy runs, not that", "InkAmber"));
+        if (content.UnusualCharacters) all.Children.Add(Pane.Words("Invisible characters are shown as codes", "InkAmber"));
+        all.Children.Add(new Border { Style = Paint.Style("FieldBox"), Padding = new Thickness(12), Child = Pane.Code(content.Shown) });
+        var count = content.Files.Count + content.More;
+        if (count > 0)
+        {
+            var names = new StackPanel { Spacing = 4 };
+            foreach (var file in content.Files.Take(200)) names.Children.Add(Pane.Code($"{Wording.Escaped(file.Path)}  {(file.Link is { } link ? $"(link to {Wording.Escaped(link)})" : $"({Numbers.Bytes(file.Bytes)})")}", "InkText2"));
+            if (count > 200) names.Children.Add(Pane.Words($"{count - 200} more are in the copy"));
+            all.Children.Add(new Expander { Header = count == 1 ? "One other file" : $"{count} other files", Content = names, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left });
+        }
+        all.Children.Add(Pane.Words($"The copy is in {content.Folder}"));
+        return all;
     }
 
     internal void Decide(Api.Approval approval, bool yes)

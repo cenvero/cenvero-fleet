@@ -449,7 +449,7 @@ Read this list before you upgrade if scripts call `fleet`.
 - **Restored files** (`drift`) are brought back by the agent itself, into their own folder only, with the owner and permissions they
   had. Restoring needs an agent of this release.
 - **Runs that need approval** are copied when they are requested, Ansible's and those of Fleet's own playbooks. `fleet approve` shows
-  that copy, with the text of the playbook and a list of the other files, and exactly that copy runs. Folders with links or
+  that copy, with the text of the playbook and a list of the other files, and so do the apps before anybody can approve. Exactly that copy runs. Folders with links or
   settings that lead out of them can't be approved. Requests made before the update have to be made again.
 - **What servers say of themselves, and tags,** are plain text for Ansible, never templates. The system, the architecture and the
   version that an agent reports are taken only if they look like one.

@@ -224,9 +224,22 @@ enum Demo {
         API.Approval(id: "1", server: "web-03", command: "apt-mark unhold nginx && apt-get install -y nginx=1.30.2-1", status: "pending", requested: now.addingTimeInterval(-300), requestedBy: "token:deploy",
                      conditions: [.init("If it fails, this runs", "systemctl restart nginx", code: true), .init("Stopped after", "5 minutes")]),
         API.Approval(id: "4", server: "queue-01", command: "shutdown -r now", status: "pending", requested: now.addingTimeInterval(-720), requestedBy: "token:deploy", task: "restart"),
+        playbookRequest,
         API.Approval(id: "2", server: "db-01", command: "systemctl restart postgresql", status: "executed", requested: now.addingTimeInterval(-90_000), requestedBy: "you"),
         API.Approval(id: "3", server: "queue-01", command: "rm -rf /var/tmp/spool", status: "rejected", requested: now.addingTimeInterval(-170_000), requestedBy: "token:deploy"),
     ]
+
+    private static let playbookRequest: API.Approval = {
+        var request = API.Approval(id: "5", server: "(ansible)", command: "", status: "pending", requested: now.addingTimeInterval(-1200), requestedBy: "token:deploy",
+                                   conditions: [.init("Servers", "web-01, web-02, web-03"), .init("Variable", "release=4.12.1", code: true)])
+        request.ansible = .init(runId: "wait", playbook: "/Users/you/ansible/patch-debian.yml")
+        return request
+    }()
+    /// What the playbook request above would run.
+    static let requested: Ansible.Requested = decoded(#"""
+    {"folder":"/tmp","changed":false,"playbook":"- hosts: web\n  become: true\n  serial: 1\n  tasks:\n    - name: Install all updates\n      ansible.builtin.apt:\n        upgrade: dist\n        update_cache: true\n    - name: Restart if it is needed\n      ansible.builtin.reboot:\n      when: restart_needed\n",
+     "files":[{"path":"project/ansible.cfg","bytes":41},{"path":"project/roles/base/tasks/main.yml","bytes":512},{"path":"project/group_vars/all.yml","bytes":188}]}
+    """#)
 
     static func commands(_ question: JobCenter.Question) -> [Job.Command] {
         let command = switch question.offer.id {

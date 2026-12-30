@@ -382,4 +382,16 @@ public sealed class BookTests
         var error = JsonSerializer.Deserialize("""{"error":{"code":"bad-playbook","message":"no","step":2,"field":"to"}}""", Json.Default.ErrorAnswer)!.Error!;
         Assert.Equal((2, "to"), (error.Step!.Value, error.Field));
     }
+
+    /// <summary>Whoever approves a run sees its text as it is, with what would hide something written out.</summary>
+    [Fact]
+    public void WhatWasRequestedIsShown()
+    {
+        var run = JsonSerializer.Deserialize("""
+            {"id":"r","state":"waiting","requested":{"folder":"/c","playbook":"a:\tb\r\n- c\u202ed\u0007\n","unusual_characters":true,"files":[{"path":"project/l","bytes":0,"link":"roles"}],"more":3,"changed":true}}
+            """, Json.Default.PlaybookRun)!;
+        Assert.Equal("a:    b\n- c\\u{202E}d\\u{0007}", run.Requested!.Shown);
+        Assert.True(run.Requested is { Changed: true, More: 3, Files: [{ Link: "roles" }] });
+        Assert.Null(JsonSerializer.Deserialize("""{"id":"r","state":"waiting"}""", Json.Default.PlaybookRun)!.Requested);
+    }
 }

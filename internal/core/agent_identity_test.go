@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/cenvero/fleet/internal/agent"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"golang.org/x/crypto/ssh"
 )
@@ -268,7 +269,7 @@ func TestInstallationConfirmsTheAgent(t *testing.T) {
 	t.Run("server bootstrap, another port", func(t *testing.T) {
 		s := start(t)
 		binary := filepath.Join(t.TempDir(), "fleet-agent")
-		if err := os.WriteFile(binary, []byte("an agent"), 0o600); err != nil {
+		if err := os.WriteFile(binary, testutil.LinuxProgram(), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		result, err := s.app.BootstrapServer("web", BootstrapOptions{LoginUser: "root", AgentBinaryPath: binary, AgentListenAddr: "0.0.0.0:2300"})

@@ -32,4 +32,16 @@ import Testing
         let sent = try #require(try JSONSerialization.jsonObject(with: encoder.encode(request)) as? [String: Any])
         #expect(sent["become_password"] as? String == "x" && sent["require_approval"] as? Bool == false && sent["tags"] == nil)
     }
+
+    /// Whoever approves a run sees its text as it is, with what would hide something written out.
+    @Test func showsWhatWasRequested() throws {
+        let run = try API.decoder().decode(Ansible.Run.self, from: Data(#"""
+        {"id":"r","state":"waiting","playbook":"/a/x.yml","name":"x.yml","servers":["web-01"],"check":false,"created_at":"2026-12-30T10:00:00Z","recap":[],
+         "requested":{"folder":"/c","playbook":"a:\tb\r\n- c\u202ed\u0007\n","unusual_characters":true,"files":[{"path":"project/l","bytes":0,"link":"roles"}],"more":3,"changed":true}}
+        """#.utf8))
+        let requested = try #require(run.requested)
+        #expect(requested.shownPlaybook == "a:\tb\n- c\\u202ed\\u0007")
+        #expect(requested.changed && requested.more == 3 && requested.files?.first?.link == "roles")
+    }
+
 }

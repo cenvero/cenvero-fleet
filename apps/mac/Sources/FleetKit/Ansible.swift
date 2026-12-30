@@ -85,6 +85,9 @@ public enum Ansible {
         public var inputs: [Filled]?
         /// What a person is asked while the state is "asking".
         public var question: Question?
+        /// What will run, while the state is "waiting". Without it the request is from
+        /// before Fleet kept a copy, and can't be approved.
+        public var requested: Requested?
         public struct Filled: Decodable, Sendable, Hashable { public var label, value: String }
         public struct Question: Decodable, Sendable, Hashable { public var text: String; public var servers: [String]? }
 
@@ -114,6 +117,28 @@ public enum Ansible {
                 }
             }
             if let text = event.output { output = (output ?? []) + [text] }
+        }
+    }
+
+    /// The copy that was made when a run was requested. Exactly this runs.
+    public struct Requested: Decodable, Sendable {
+        public struct File: Decodable, Sendable, Hashable { public var path: String; public var bytes: Int64; public var link: String? }
+        /// Where the copy can be read, and the text of the playbook in it.
+        public var folder, playbook: String
+        public var unusualCharacters: Bool?
+        /// All but the playbook, and how many there are besides.
+        public var files: [File]?
+        public var more: Int?
+        /// There is something else in the playbook's own folder now.
+        public var changed: Bool
+        public var changedNote: String?
+        /// The text for the eyes: what can't be seen in it is written out.
+        public var shownPlaybook: String {
+            // To Swift the two characters that end a line on Windows are a single one.
+            let text = playbook.replacing("\r\n", with: "\n")
+            return (text.hasSuffix("\n") ? text.dropLast() : text[...]).split(separator: "\n", omittingEmptySubsequences: false).map { line in
+                line.split(separator: "\t", omittingEmptySubsequences: false).map { FileNames.shown(String($0)) }.joined(separator: "\t")
+            }.joined(separator: "\n")
         }
     }
 

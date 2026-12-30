@@ -100,6 +100,7 @@ enum Snapshots {
         Scene(name: "9-server-light", dark: false) { $0.jobs.listOpen = false; $0.open("db-01") },
         Scene(name: "12-approvals") { $0.show(.approvals) },
         Scene(name: "12-approvals-light", dark: false) { $0.show(.approvals) },
+        Scene(name: "12c-approval-of-a-playbook") { $0.approvals = $0.approvals.filter { $0.ansible != nil }; $0.show(.approvals) },
         Scene(name: "15-tunnels") { $0.show(.tunnels) },
         Scene(name: "15-tunnels-light", dark: false) { $0.show(.tunnels) },
         Scene(name: "15b-new-tunnel") { $0.tunnelTo = "db-01" },

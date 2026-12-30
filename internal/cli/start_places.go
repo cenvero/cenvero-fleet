@@ -85,12 +85,28 @@ func processPlace(local string) bool {
 	if runtime.GOOS == "windows" {
 		return false
 	}
-	return slices.ContainsFunc(localPathForms(local), func(p string) bool {
+	there := func(p string) bool {
 		for _, dir := range []string{"/proc", "/dev/fd"} {
 			if _, ok := relWithin(dir, p); ok {
 				return true
 			}
 		}
 		return false
-	})
+	}
+	// Every folder on the way counts: what is in there are links themselves, which lead
+	// out again to wherever the opened file is.
+	abs, err := filepath.Abs(local)
+	if err != nil {
+		return true
+	}
+	for {
+		if slices.ContainsFunc(localPathForms(abs), there) {
+			return true
+		}
+		parent := filepath.Dir(abs)
+		if parent == abs {
+			return false
+		}
+		abs = parent
+	}
 }

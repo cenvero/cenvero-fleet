@@ -79,8 +79,9 @@ func followToken(cmd *cobra.Command, configDir string) {
 		}
 	}
 	errOut := cmd.ErrOrStderr()
+	poll, grace, force := tokenPoll, tokenEndGrace, endByForce
 	go func() {
-		tick := time.NewTicker(tokenPoll)
+		tick := time.NewTicker(poll)
 		defer tick.Stop()
 		for problems := 0; ; {
 			select {
@@ -102,8 +103,8 @@ func followToken(cmd *cobra.Command, configDir string) {
 			end(err)
 			select {
 			case <-returned:
-			case <-time.After(tokenEndGrace):
-				endByForce(errOut, err)
+			case <-time.After(grace):
+				force(errOut, err)
 			}
 			return
 		}

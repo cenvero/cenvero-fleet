@@ -12,6 +12,8 @@ struct ApprovalsView: View {
     private var decided: [API.Approval] { model.approvals.filter { $0.status != "pending" } }
 
     @State private var selected: String?
+    /// The run whose content is on the screen, or can't be had. Nobody approves one before.
+    @State private var seen: String?
 
     var body: some View {
         let items = waiting + decided
@@ -40,12 +42,13 @@ struct ApprovalsView: View {
     }
 
     @ViewBuilder private func request(_ item: API.Approval) -> some View {
-        Text(title(item)).font(.title)
+        Text(title(item)).font(.title).padding(.trailing, 26)
         // A run of a playbook has its servers among the conditions.
         Text(item.server.hasPrefix("(") ? "A playbook" : model.target(item.server)).foregroundStyle(Ink.text2).padding(.bottom, 14)
         Part(title: "What exactly runs") {
             if let task = item.task, let about = model.jobs.offer(task)?.about { Text(about).padding(.bottom, 6) }
             if let playbook = (item.ansible ?? item.playbook)?.playbook { Text(playbook).font(.code()).textSelection(.enabled) }
+            if item.status == "pending", let run = item.ansible ?? item.playbook { RequestedContent(run: run.runId, isAnsible: item.ansible != nil, seen: $seen).id(run.runId).padding(.top, 8) }
             if item.unusualCharacters == true { Text("Invisible characters are shown as codes").foregroundStyle(Ink.amber) }
             Text(verbatim: item.unusualCharacters == true ? item.command.debugDescription : item.command).font(.code()).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -61,7 +64,7 @@ struct ApprovalsView: View {
         }
         if item.status == "pending" {
             HStack(spacing: 6) {
-                Button("Approve") { model.decide(item, true) }.buttonStyle(model.primary)
+                Button("Approve") { model.decide(item, true) }.buttonStyle(model.primary).disabled((item.ansible ?? item.playbook).map { $0.runId != seen } ?? false)
                 Button("Reject") { model.decide(item, false) }.buttonStyle(.normal)
             }
         } else { Text(Self.outcome(item.status)) }
@@ -86,4 +89,54 @@ struct ApprovalsView: View {
         return name.map { "Run the playbook \($0)" } ?? "Run a playbook"
     }
 
+}
+
+/// What a playbook run that waits will do: the text of the playbook and the names of the
+/// other files, from the copy that was made when it was requested.
+private struct RequestedContent: View {
+    @Environment(AppModel.self) private var model
+    var run: String
+    var isAnsible: Bool
+    @Binding var seen: String?
+    @State private var content: Ansible.Requested?
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let content {
+                if content.changed {
+                    Text(content.changedNote.map { "The playbook’s own folder can’t be compared any more: \($0)" } ?? "There is something else in the playbook’s own folder now. This copy runs, not that").foregroundStyle(Ink.amber).fixedSize(horizontal: false, vertical: true)
+                }
+                if content.unusualCharacters == true { Text("Invisible characters are shown as codes").foregroundStyle(Ink.amber) }
+                Text(verbatim: content.shownPlaybook).font(.code()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    .padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Ink.picked, in: .rect(cornerRadius: 7))
+                if let files = content.files, !files.isEmpty {
+                    let count = files.count + (content.more ?? 0)
+                    DisclosureGroup(count == 1 ? "One other file" : "\(count) other files") {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(files.prefix(200), id: \.self) { file in
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(verbatim: FileNames.shown(file.path)).font(.code()).textSelection(.enabled)
+                                    Spacer(minLength: 12)
+                                    Text(file.link.map { "Link to \(FileNames.shown($0))" } ?? file.bytes.formatted(.byteCount(style: .file))).foregroundStyle(Ink.text3)
+                                }
+                            }
+                            if count > 200 { Text("\(count - 200) more are in the copy").foregroundStyle(Ink.text3) }
+                        }
+                        .padding(.top, 6)
+                    }
+                }
+                Button("Show the copy in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: content.folder)]) }.buttonStyle(.quiet).padding(.leading, -10)
+            } else if let problem {
+                Text(problem).foregroundStyle(Ink.amber).fixedSize(horizontal: false, vertical: true)
+            } else { ProgressView().controlSize(.small) }
+        }
+        .task {
+            do {
+                if model.isDemo { content = Demo.requested } else if let client = model.client { content = try await (isAnsible ? client.playbookRun(run) : client.bookRun(run)).requested }
+                if content == nil { problem = "Nothing was kept of what this request would run, because it was made with an older Fleet. Reject it and have it requested again" }
+            } catch { problem = "What this would run can’t be shown: \(error.localizedDescription)" }
+            seen = content == nil ? nil : run // only what can be seen can be approved
+        }
+    }
 }

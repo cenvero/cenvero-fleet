@@ -344,12 +344,11 @@ func hashFile(root *os.Root, name, into, target string, limit int64) (hash []byt
 	sum := sha256.New()
 	var out io.Writer = sum
 	if into != "" {
-		// #nosec G304 -- a new file in the private copy
 		perm := fs.FileMode(0o600)
 		if info.Mode()&0o111 != 0 {
 			perm = 0o700
 		}
-		file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+		file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm) // #nosec G304 -- a new file in the private copy
 		if err != nil {
 			return nil, 0, 0, err
 		}

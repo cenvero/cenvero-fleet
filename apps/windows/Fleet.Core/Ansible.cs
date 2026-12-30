@@ -188,6 +188,8 @@ public sealed class Run
     public List<Play> Plays { get; set => field = value ?? []; } = [];
     public List<Output> Output { get; set => field = value ?? []; } = [];
     public int LastSeq { get; set; }
+    /// <summary>What will run, while the state is waiting. Without it the request is from before Fleet kept a copy, and can't be approved.</summary>
+    public Requested? Requested { get; set; }
 
     [JsonIgnore]
     public bool IsOver => State is not ("running" or "waiting" or "asking");
@@ -214,6 +216,32 @@ public sealed class Run
         if (change.Output is { } text) now.Output.Add(text);
         return now;
     }
+}
+
+/// <summary>The copy that was made when a run was requested. Exactly this runs.</summary>
+public sealed class Requested
+{
+    /// <summary>Where the copy can be read.</summary>
+    public string Folder { get; set => field = value ?? ""; } = "";
+    public string Playbook { get; set => field = value ?? ""; } = "";
+    public bool UnusualCharacters { get; set; }
+    /// <summary>All but the playbook, and how many there are besides.</summary>
+    public List<RequestedFile> Files { get; set => field = value ?? []; } = [];
+    public int More { get; set; }
+    /// <summary>There is something else in the playbook's own folder now.</summary>
+    public bool Changed { get; set; }
+    public string? ChangedNote { get; set; }
+
+    /// <summary>The text for the eyes: what can't be seen in it is written out.</summary>
+    [JsonIgnore]
+    public string Shown => string.Join('\n', (Playbook.EndsWith('\n') ? Playbook[..^1] : Playbook).Split('\n').Select(line => string.Join("    ", line.TrimEnd('\r').Split('\t').Select(Wording.Escaped))));
+}
+
+public sealed class RequestedFile
+{
+    public string Path { get; set => field = value ?? ""; } = "";
+    public long Bytes { get; set; }
+    public string? Link { get; set; }
 }
 
 public sealed class RunEvent

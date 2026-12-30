@@ -82,7 +82,7 @@ func TestLongCommandsEndWithTheirToken(t *testing.T) {
 		t.Errorf("a command that had ended was ended by force: %v", err)
 	case <-time.After(2 * tokenEndGrace):
 	}
-	cmd, token = start("logs", core.Token{Name: "stuck"})
+	_, token = start("logs", core.Token{Name: "stuck"})
 	if _, err := store.RevokeRef(token.Name); err != nil { // and nobody lets it return
 		t.Fatal(err)
 	}
