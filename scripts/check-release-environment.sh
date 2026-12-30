@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Cenvero / Shubhdeep Singh
 # Stop a release while the GitHub environment "release", which holds the signing keys,
 # lets every branch use them. Reads the settings of GITHUB_REPOSITORY with gh.
 #
