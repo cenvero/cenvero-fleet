@@ -4,13 +4,12 @@ Security matters more than convenience in Cenvero Fleet. The project manages rem
 
 ## Supported Versions
 
-Until the first real public release is cut, security fixes land on the latest development line in this repository.
+Security fixes go into the next release, for everybody who uses:
 
-Once public releases begin, the intended support posture is:
+- the latest stable release
+- the latest beta or release candidate
 
-- latest stable release: supported
-- latest beta or release candidate: supported for security fixes relevant to testing that line
-- older unstable snapshots: best effort only
+Older versions get no fixes of their own: update with `fleet update apply`, or with Homebrew or WinGet.
 
 If a vulnerability requires an immediate operator action, the release manifest can be used to raise the minimum supported version for the affected channel.
 
@@ -18,7 +17,7 @@ If a vulnerability requires an immediate operator action, the release manifest c
 
 Please do **not** open a public issue for a suspected vulnerability.
 
-Send a private report to `security@cenvero.org` with:
+Report it privately, either on GitHub (*Security → Report a vulnerability*) or by mail to `security@cenvero.org`, with:
 
 - a short summary of the issue
 - affected versions, tags, or commits
