@@ -30,6 +30,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/logs"
 	"github.com/cenvero/fleet/pkg/proto"
 )
@@ -1307,7 +1308,39 @@ func extractStagedTarXZ(staged string, caps extractCaps, merge func(members stri
 	if err != nil {
 		return err
 	}
+	if err := carryMarkToTree(staged, members); err != nil {
+		return err
+	}
 	return merge(members, entries)
+}
+
+// carryMarkToTree marks all that is in dir when archive is marked
+// (fsx.MarkForeign): tar knows nothing of it.
+func carryMarkToTree(archive, dir string) error {
+	from, err := os.Open(archive) // #nosec G304 -- the private copy of the archive
+	if err != nil {
+		return err
+	}
+	defer from.Close()
+	if !fsx.IsForeign(from) {
+		return nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return fs.WalkDir(root.FS(), ".", func(p string, _ fs.DirEntry, err error) error {
+		if err != nil || p == "." {
+			return err
+		}
+		to, err := root.Open(filepath.FromSlash(p))
+		if err != nil {
+			return err
+		}
+		fsx.MarkForeign(to)
+		return to.Close()
+	})
 }
 
 // makeDirsWritable gives the owner full access to every directory of a staged
@@ -1550,6 +1583,7 @@ func extractZipInto(archive *os.File, root *os.Root) error {
 		return fmt.Errorf("open zip: %w", err)
 	}
 	lim := newExtractLimiter()
+	lim.foreign = fsx.IsForeign(archive)
 	for _, f := range zr.File {
 		rel, err := archiveMemberRel(f.Name)
 		if err != nil {
@@ -1560,7 +1594,7 @@ func extractZipInto(archive *os.File, root *os.Root) error {
 			if err := lim.dir(filepath.ToSlash(rel)); err != nil {
 				return err
 			}
-			if err := root.MkdirAll(rel, 0o750); err != nil {
+			if err := mkdirAllIn(root, rel, 0o750, lim.foreign); err != nil {
 				return err
 			}
 			continue
@@ -1572,7 +1606,7 @@ func extractZipInto(archive *os.File, root *os.Root) error {
 			return err
 		}
 		if dir := filepath.Dir(rel); dir != "." {
-			if err := root.MkdirAll(dir, 0o750); err != nil {
+			if err := mkdirAllIn(root, dir, 0o750, lim.foreign); err != nil {
 				return err
 			}
 		}
@@ -1636,6 +1670,7 @@ func extractTarInto(archive *os.File, archivePath string, root *os.Root) error {
 	defer closeSrc()
 	tr := tar.NewReader(src)
 	lim := newExtractLimiter()
+	lim.foreign = fsx.IsForeign(archive)
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -1658,7 +1693,7 @@ func extractTarInto(archive *os.File, archivePath string, root *os.Root) error {
 			if err := lim.dir(filepath.ToSlash(rel)); err != nil {
 				return err
 			}
-			if err := root.MkdirAll(rel, 0o750); err != nil {
+			if err := mkdirAllIn(root, rel, 0o750, lim.foreign); err != nil {
 				return err
 			}
 		case tar.TypeReg:
@@ -1666,7 +1701,7 @@ func extractTarInto(archive *os.File, archivePath string, root *os.Root) error {
 				return err
 			}
 			if dir := filepath.Dir(rel); dir != "." {
-				if err := root.MkdirAll(dir, 0o750); err != nil {
+				if err := mkdirAllIn(root, dir, 0o750, lim.foreign); err != nil {
 					return err
 				}
 			}
@@ -1724,6 +1759,9 @@ func writeArchiveFileRoot(root *os.Root, rel string, r io.Reader, perm os.FileMo
 		return fmt.Errorf("refusing to extract archive: %w", errExtractBudgetExceeded)
 	}
 	lim.addBytes(n)
+	if lim.foreign {
+		fsx.MarkForeign(out.File())
+	}
 	return out.Commit()
 }
 
@@ -1758,6 +1796,9 @@ type extractLimiter struct {
 	bytes     int64
 	nameBytes int64
 	dirs      map[string]struct{}
+	// foreign has everything that is written marked, as the archive is
+	// (fsx.MarkForeign).
+	foreign bool
 }
 
 func newExtractLimiter() *extractLimiter { return newExtractLimiterFor(defaultExtractCaps) }
@@ -1862,7 +1903,7 @@ func stageLocalArchiveCopy(archivePath string) (staged string, cleanup func(), e
 }
 
 // stageArchive is stageLocalArchiveCopy for an opened archive.
-func stageArchive(archivePath string, src io.Reader) (staged string, cleanup func(), err error) {
+func stageArchive(archivePath string, src *os.File) (staged string, cleanup func(), err error) {
 	dir, err := os.MkdirTemp("", "fleet-extract-*")
 	if err != nil {
 		return "", func() {}, fmt.Errorf("stage archive copy: %w", err)
@@ -1884,6 +1925,7 @@ func stageArchive(archivePath string, src io.Reader) (staged string, cleanup fun
 		cleanup()
 		return "", func() {}, fmt.Errorf("stage archive copy: %w", err)
 	}
+	fsx.CarryMark(src, dst)
 	if err := dst.Close(); err != nil {
 		cleanup()
 		return "", func() {}, fmt.Errorf("stage archive copy: %w", err)

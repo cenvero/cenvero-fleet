@@ -106,6 +106,12 @@ type FileTransferOptions struct {
 	// directly. The web console checks there what a path really led to.
 	Local LocalAccess
 
+	// MarkForeign has a download marked as coming from another computer, so that
+	// the system asks before it runs it (fsx.MarkForeign). The web console and the
+	// apps set it, where a file is opened with a click. The command line and synced
+	// folders don't: scripts run what they have fetched, and nobody is there to ask.
+	MarkForeign bool
+
 	// localRoot/localRel are set only by recursive download and sync-pull
 	// primitives. They confine remote-derived relative paths beneath a single
 	// descriptor-backed local root: localDir, which the caller holds open.
@@ -1622,6 +1628,9 @@ func (a *App) downloadFile(ctx context.Context, serverName, remotePath, localPat
 			d.progress.emit(false, errRemoteChangedDuringDownload)
 			return proto.FileStatResult{}, "", errRemoteChangedDuringDownload
 		}
+	}
+	if opts.MarkForeign { // before the mode, which can take the right to write away
+		fsx.MarkForeign(dest)
 	}
 	if stat.Entry.Mode != 0 {
 		// Chmod ignores the umask, so filter the remote mode through it as cp

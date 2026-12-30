@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/pkg/proto"
 )
 
@@ -407,13 +408,17 @@ func (a *App) DownloadDir(serverName, remoteDir, localDir string, opts FileTrans
 	}
 	// Held open until the last file is in place, so all of them land in the
 	// folder that was opened, whatever takes its name meanwhile.
+	_, statErr := os.Lstat(localDir)
 	root, err := open(localDir, perm[""])
 	if err != nil {
 		return 0, err
 	}
 	defer root.Close()
+	if opts.MarkForeign && os.IsNotExist(statErr) {
+		markFolder(root, ".")
+	}
 	for _, rel := range sortedDirKeys(entries) {
-		if err := root.MkdirAll(filepath.FromSlash(rel), perm[rel]); err != nil {
+		if err := mkdirAllIn(root, filepath.FromSlash(rel), perm[rel], opts.MarkForeign); err != nil {
 			return 0, fmt.Errorf("create local directory %s: %w", rel, err)
 		}
 	}
@@ -431,6 +436,29 @@ func (a *App) DownloadDir(serverName, remoteDir, localDir string, opts FileTrans
 		_, downloadErr := a.DownloadFile(serverName, remotePath, "", confined, fp)
 		return downloadErr
 	})
+}
+
+// mkdirAllIn is root.MkdirAll, which with foreign also marks the folders it makes
+// (fsx.MarkForeign): on a Mac an app is a folder. One that is there already is the
+// user's, and stays as it is.
+func mkdirAllIn(root *os.Root, rel string, perm os.FileMode, foreign bool) error {
+	if foreign {
+		at := ""
+		for part := range strings.SplitSeq(filepath.ToSlash(filepath.Clean(rel)), "/") {
+			at = filepath.Join(at, part)
+			if root.Mkdir(at, perm) == nil {
+				markFolder(root, at)
+			}
+		}
+	}
+	return root.MkdirAll(rel, perm)
+}
+
+func markFolder(root *os.Root, rel string) {
+	if dir, err := root.Open(rel); err == nil {
+		fsx.MarkForeign(dir)
+		_ = dir.Close()
+	}
 }
 
 // openDownloadTree opens the folder DownloadDir writes into, creating it with

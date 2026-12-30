@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/fsx"
 	"github.com/cenvero/fleet/internal/logs"
 )
 
@@ -1117,6 +1118,9 @@ func copyArchiveForStaging(in io.Reader, dst string) error {
 	if _, err := io.Copy(out, in); err != nil {
 		_ = out.Close()
 		return err
+	}
+	if from, ok := in.(*os.File); ok {
+		fsx.CarryMark(from, out) // so that the members get it, too
 	}
 	return out.Close()
 }

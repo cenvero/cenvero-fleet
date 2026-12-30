@@ -1425,7 +1425,7 @@ func (s *Server) transferLocalToServer(ctx context.Context, srcPath, dstServer, 
 }
 
 func (s *Server) transferServerToLocal(ctx context.Context, srcServer, srcPath, dstPath string, recursive, move bool, prog core.ProgressFunc) error {
-	opts := core.FileTransferOptions{Local: localAccess{s}}
+	opts := core.FileTransferOptions{Local: localAccess{s}, MarkForeign: true}
 	if !recursive {
 		got, err := s.app.DownloadFileContext(ctx, srcServer, srcPath, dstPath, opts, prog)
 		if err != nil || !move {

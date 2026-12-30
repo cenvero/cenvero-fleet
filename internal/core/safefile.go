@@ -670,11 +670,12 @@ func CopyLocalFileIn(in *os.File, perm os.FileMode, dir *os.Root, name string) e
 }
 
 // installCopy fills f from in, gives it perm and installs it, or removes it.
-func (f *AtomicLocalFile) installCopy(in io.Reader, perm os.FileMode) error {
+func (f *AtomicLocalFile) installCopy(in *os.File, perm os.FileMode) error {
 	defer f.Abort()
 	if _, err := io.Copy(f.File(), in); err != nil {
 		return err
 	}
+	fsx.CarryMark(in, f.File())
 	if err := f.File().Chmod(perm); err != nil {
 		return err
 	}
@@ -863,6 +864,8 @@ func (c *localTreeCopy) files(rel string, want os.FileInfo) ([]os.FileInfo, erro
 			// opening it, whatever is not a folder.
 			if err := to.Mkdir(name, info.Mode().Perm()); err != nil && !os.IsExist(err) {
 				return nil, err
+			} else if err == nil {
+				carryFolderMark(from, to, name)
 			}
 			dirs = append(dirs, info)
 			continue
@@ -872,6 +875,18 @@ func (c *localTreeCopy) files(rel string, want os.FileInfo) ([]os.FileInfo, erro
 		}
 	}
 	return dirs, nil
+}
+
+// carryFolderMark is fsx.CarryMark for the folder name, which was just made in to.
+func carryFolderMark(from, to *os.Root, name string) {
+	dir, err := from.Open(name)
+	if err != nil {
+		return
+	}
+	defer dir.Close()
+	if fsx.IsForeign(dir) {
+		markFolder(to, name)
+	}
 }
 
 func copyLocalEntry(from, to *os.Root, name, path string) error {
