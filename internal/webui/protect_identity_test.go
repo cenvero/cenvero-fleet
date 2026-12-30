@@ -126,6 +126,13 @@ func TestGuardIgnoresWhatIsNoLongerThere(t *testing.T) {
 	if (linked && g.check(link) == nil) || g.check(filepath.Join(folder, "new")) == nil || opened(folder) == nil {
 		t.Fatal("what is protected is let through")
 	}
+	// Windows never gives the number of one file to another, so there the guard goes on
+	// refusing what it has noted.
+	if info, err := os.Lstat(file); err != nil {
+		t.Fatal(err)
+	} else if _, ok := fileIdentity(info); !ok {
+		t.Skip("no file identities on this platform")
+	}
 	// Moving them away stands for removing them and a new entry with their number.
 	formerFile, formerFolder := filepath.Join(top, "former-file"), filepath.Join(top, "former-folder")
 	if err := os.Rename(folder, formerFolder); err != nil {
