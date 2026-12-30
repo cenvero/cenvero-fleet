@@ -620,7 +620,7 @@ func TestBootstrapOnPostQuantumControllerKeepsAnOldAgentReachable(t *testing.T) 
 		t.Fatal(err)
 	}
 	agentBinary := filepath.Join(t.TempDir(), "fleet-agent")
-	if err := os.WriteFile(agentBinary, []byte("binary"), 0o755); err != nil {
+	if err := os.WriteFile(agentBinary, testutil.LinuxProgram(), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	executor := &fakeBootstrapExecutor{}
@@ -750,7 +750,7 @@ func TestAgentInstallDoesNotHoldLockAndKeepsBridgeKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	agentBinary := filepath.Join(t.TempDir(), "fleet-agent")
-	if err := os.WriteFile(agentBinary, []byte("binary"), 0o755); err != nil {
+	if err := os.WriteFile(agentBinary, testutil.LinuxProgram(), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	app.BootstrapExecutor = raceExecutor{during: func() {
@@ -906,7 +906,7 @@ func TestAgentInstallRefusedWhileARotationIsInterrupted(t *testing.T) {
 		t.Fatal(err)
 	}
 	agentBinary := filepath.Join(t.TempDir(), "fleet-agent")
-	if err := os.WriteFile(agentBinary, []byte("binary"), 0o755); err != nil {
+	if err := os.WriteFile(agentBinary, testutil.LinuxProgram(), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	executor := &fakeBootstrapExecutor{}

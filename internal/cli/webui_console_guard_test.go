@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,8 +90,8 @@ func TestWebConsoleRefusesSecretPrintingFlags(t *testing.T) {
 
 // FND-0557: a browser-started child runs in the operator's home, never in
 // the config dir, where `file download <server> <remote>` with no local path
-// would land on the controller's own files. Commands with a local path also
-// get the marker that makes the child apply the protected-path guard.
+// would land on the controller's own files. Each also gets the marker that makes
+// the child apply the protected-path guard.
 func TestWebConsoleChildrenStartInHome(t *testing.T) {
 	home := t.TempDir()
 	testutil.SetHome(t, home)
@@ -111,7 +112,7 @@ func TestWebConsoleChildrenStartInHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cmd.Dir == configDir || strings.Contains(strings.Join(cmd.Env, "\n"), webConsoleRunEnv+"=") {
+	if cmd.Dir == configDir || !strings.Contains(strings.Join(cmd.Env, "\n"), webConsoleRunEnv+"=1") {
 		t.Fatalf("version: dir %q env %v", cmd.Dir, cmd.Env)
 	}
 	term, err := webTerminalLauncher(configDir, "")(context.Background(), "web-01")
@@ -148,6 +149,10 @@ func TestWebConsoleRunCannotReachProtectedLocalPaths(t *testing.T) {
 		{"download over tokens.json", []string{"file", "download", "srv-01", "/tmp/t.json", filepath.Join(dir, "tokens.json")}},
 		{"download over cmd-policy", []string{"file", "download", "srv-01", "/tmp/p.json", filepath.Join(dir, "cmd-policy.json")}},
 		{"file edit content from key", []string{"file", "edit", "srv-01", "/tmp/k", "--content", key, "--force"}},
+		{"exec script", []string{"exec", "--script", key, "srv-01"}},
+		{"exec secret file", []string{"exec", "--secret-file", "K=" + key, "srv-01", "true"}},
+		{"job script", []string{"job", "run", "--script", key, "srv-01"}},
+		{"signing secret", []string{"notify", "add", "webhook", "https://example.com/x", "--on", "offline", "--signing-secret-file", key}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			before := fake.calls.Load()
@@ -161,9 +166,22 @@ func TestWebConsoleRunCannotReachProtectedLocalPaths(t *testing.T) {
 		})
 	}
 
-	// The launcher vets the local paths of commands without their own guard.
+	// Every child gets the mark, so that no command can be forgotten.
 	root := NewRootCommand()
-	launch := webConsoleLauncher(root, dir, "", webConsoleCatalog(root))
+	catalog := webConsoleCatalog(root)
+	launch := webConsoleLauncher(root, dir, "", catalog)
+	for _, spec := range catalog {
+		if spec.Unavailable != "" {
+			continue
+		}
+		cmd, err := launch(context.Background(), spec.Path, nil)
+		if err != nil {
+			t.Errorf("%v: %v", spec.Path, err)
+		} else if !slices.Contains(cmd.Env, webConsoleRunEnv+"=1") {
+			t.Errorf("%v runs without the mark of the web console", spec.Path)
+		}
+	}
+	// The launcher vets some paths before it starts anything.
 	for _, c := range []struct{ path, args []string }{
 		{[]string{"run"}, []string{filepath.Join(dir, "tokens.json")}},
 		{[]string{"logs"}, []string{"--export", filepath.Join(dir, "config.toml")}},

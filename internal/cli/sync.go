@@ -72,7 +72,9 @@ func newSyncCommand(configDir *string) *cobra.Command {
 				return err
 			}
 			// Asked again before every change: a mirror goes on for long.
-			mayGoOn := func() error { return limits.checkPath(localDir, true) }
+			mayGoOn := func() error {
+				return limits.checkPath(localDir, localUse{tree: true, write: direction == core.SyncFromRemote})
+			}
 			if err := mayGoOn(); err != nil {
 				return err
 			}

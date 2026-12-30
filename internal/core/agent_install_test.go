@@ -615,7 +615,7 @@ func putDevAgentOnPath(t *testing.T) {
 		name += ".exe"
 	}
 	binDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(binDir, name), []byte("agent"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, name), testutil.LinuxProgram(), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)

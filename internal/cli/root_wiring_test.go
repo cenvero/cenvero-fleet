@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 )
 
@@ -98,7 +99,7 @@ func TestServerBootstrapEnrollTTL(t *testing.T) {
 	_ = app.Close()
 
 	binary := filepath.Join(t.TempDir(), "fleet-agent")
-	if err := os.WriteFile(binary, []byte("agent"), 0o700); err != nil { // #nosec G306 -- test fake
+	if err := os.WriteFile(binary, testutil.LinuxProgram(), 0o700); err != nil { // #nosec G306 -- test fake
 		t.Fatal(err)
 	}
 	base := []string{"server", "bootstrap", "edge-01", "--print-script", "--agent-binary", binary, "--login-user", "root", "--controller", "203.0.113.7:9443"}

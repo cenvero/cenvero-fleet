@@ -201,8 +201,11 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 	// verifies before it is installed (see BootstrapAgentRelease).
 	var binaryData []byte
 	if resolved.agentBinaryPath != "" {
-		binaryData, err = os.ReadFile(resolved.agentBinaryPath) // #nosec G304 -- the operator's --agent-binary, or the dev build's own agent
-		if err != nil {
+		var vet LocalAccess
+		if strings.TrimSpace(opts.AgentBinaryPath) != "" {
+			vet = opts.Local
+		}
+		if binaryData, err = readAgentBinary(resolved.agentBinaryPath, vet); err != nil {
 			return BootstrapResult{}, fmt.Errorf("read agent binary %s: %w", resolved.agentBinaryPath, err)
 		}
 		resolved.agentArchs, err = agentBinaryArchitectures(binaryData)
@@ -622,12 +625,36 @@ func resolveAgentBinaryPath(override string) (string, error) {
 	return "", fmt.Errorf("could not find a local fleet-agent binary; pass --agent-binary")
 }
 
-// agentBinaryArchitectures checks that a local agent binary can be a Linux
-// agent and returns the `uname -m` names of the machine it was built for. It
-// refuses a macOS or Windows executable and an ELF file that is not a Linux
-// program for a supported architecture. A file in no format it knows gets no
-// names and no error: the install script still refuses it on the target
-// when it does not run there (see buildBootstrapScript).
+// maxAgentBinary is far more than an agent has.
+const maxAgentBinary = 512 << 20
+
+func readAgentBinary(path string, vet LocalAccess) ([]byte, error) {
+	f, err := os.Open(path) // #nosec G304 -- the operator's --agent-binary, or the dev build's own agent
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	switch {
+	case err != nil:
+		return nil, err
+	case !info.Mode().IsRegular():
+		return nil, errors.New("it is not a file")
+	case info.Size() > maxAgentBinary:
+		return nil, errors.New("it is too large to be an agent")
+	}
+	if vet != nil {
+		if err := vet.CheckSource(path, info); err != nil {
+			return nil, err
+		}
+	}
+	return io.ReadAll(io.LimitReader(f, maxAgentBinary))
+}
+
+// agentBinaryArchitectures checks that a local agent binary is a Linux program
+// for a supported architecture and returns the `uname -m` names of the machine
+// it was built for. Everything else is refused: it could not run on the server,
+// and a file that was named by mistake must not be sent there.
 func agentBinaryArchitectures(data []byte) ([]string, error) {
 	if len(data) >= 4 {
 		switch string(data[:4]) {
@@ -639,7 +666,7 @@ func agentBinaryArchitectures(data []byte) ([]string, error) {
 		return nil, fmt.Errorf("is a Windows executable; the agent runs on Linux (build it with GOOS=linux, or omit --agent-binary to install the signed release)")
 	}
 	if len(data) < 4 || string(data[:4]) != elf.ELFMAG {
-		return nil, nil
+		return nil, fmt.Errorf("is not a program; the agent is one for Linux (build it with GOOS=linux, or omit --agent-binary to install the signed release)")
 	}
 	if len(data) < 20 {
 		return nil, fmt.Errorf("is a truncated ELF file")

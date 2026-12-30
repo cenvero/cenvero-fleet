@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/internal/version"
@@ -69,7 +70,7 @@ func TestBootstrapAndInstallStageInsidePrivateDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 		agentBinary := filepath.Join(t.TempDir(), "fleet-agent")
-		if err := os.WriteFile(agentBinary, []byte("binary"), 0o700); err != nil {
+		if err := os.WriteFile(agentBinary, testutil.LinuxProgram(), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		executor := &fakeBootstrapExecutor{}

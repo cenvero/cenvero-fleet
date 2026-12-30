@@ -445,24 +445,14 @@ func webConsoleLauncher(root *cobra.Command, configDir, tokenID string, catalog 
 		// controller. FLEET_CONFIG_DIR pins the same directory as a backstop.
 		full := append([]string{"--config-dir=" + configDir}, argv...)
 		cmd := exec.CommandContext(ctx, exe, full...) // #nosec G204 -- this binary, args checked above
-		cmd.Env = webChildEnv(os.Environ(), tokenID, configDir)
-		if webLocalPathCommands[requested] {
-			// The child refuses local paths that reach the controller's own
-			// files (see localLimits), token or not.
-			cmd.Env = append(cmd.Env, webConsoleRunEnv+"=1")
-		}
+		// The child refuses local paths that reach the controller's own files (see
+		// localLimits), token or not.
+		cmd.Env = append(webChildEnv(os.Environ(), tokenID, configDir), webConsoleRunEnv+"=1")
 		// Relative paths and an omitted local destination resolve in the
 		// operator's home, never in the controller's config dir.
 		cmd.Dir = dir
 		return cmd, nil
 	}
-}
-
-// webLocalPathCommands read or write a controller-local path the operator
-// names. Run from the browser, their children apply the protected-location
-// guard whatever the token (FND-0556, FND-0557).
-var webLocalPathCommands = map[string]bool{
-	"file upload": true, "file download": true, "file edit": true, "sync": true, "service logs": true, "run": true,
 }
 
 // webChildDir is the working directory of a browser-started child: the
@@ -535,23 +525,27 @@ func webVetRun(configDir, dir, requested string, argv []string) error {
 		}
 		return filepath.Join(dir, p)
 	}
-	var local []string
+	type use struct {
+		path string
+		localUse
+	}
+	var local []use
 	switch requested {
 	case "run":
 		if len(pos) > 0 {
 			// Fleet's own folder for playbooks is there to be used, though it is
 			// in the config dir. The child looks at the files a playbook names.
 			if file := localPath(findPlaybook(configDir, pos[0])); !runs.Within(playbook.OwnFolder(configDir), file) {
-				local = append(local, file)
+				local = append(local, use{path: file})
 			}
 		}
 	case "logs":
 		if v, _ := fl.GetString("export"); v != "" {
-			local = append(local, localPath(v))
+			local = append(local, use{localPath(v), localUse{write: true}})
 		}
 	case "server bootstrap":
 		if v, _ := fl.GetString("agent-binary"); v != "" {
-			local = append(local, localPath(v))
+			local = append(local, use{path: localPath(v)})
 		}
 	}
 	if len(local) == 0 {
@@ -564,8 +558,8 @@ func webVetRun(configDir, dir, requested string, argv []string) error {
 	defer app.Close()
 	guard := webui.NewPathGuard(app)
 	for _, p := range local {
-		if err := checkProtectedLocalPath(guard, p, false); err != nil {
-			return fmt.Errorf("fleet %s cannot use %s from the web UI: %w", requested, p, err)
+		if err := checkProtectedLocalPath(guard, p.path, p.localUse); err != nil {
+			return fmt.Errorf("fleet %s cannot use %s from the web UI: %w", requested, p.path, err)
 		}
 	}
 	return nil
@@ -610,7 +604,7 @@ func webChildEnv(parent []string, tokenID, configDir string) []string {
 	for _, kv := range parent {
 		name, _, _ := strings.Cut(kv, "=")
 		switch name {
-		case "FLEET_TOKEN", "FLEET_CONFIG_DIR", "NO_COLOR", "TERM", "CLICOLOR", "CLICOLOR_FORCE", "FORCE_COLOR", "PAGER":
+		case "FLEET_TOKEN", "FLEET_CONFIG_DIR", webConsoleRunEnv, "NO_COLOR", "TERM", "CLICOLOR", "CLICOLOR_FORCE", "FORCE_COLOR", "PAGER":
 			continue
 		}
 		env = append(env, kv)
@@ -658,7 +652,7 @@ func webTerminalEnv(parent []string, tokenID, configDir string) []string {
 	for _, kv := range parent {
 		name, _, _ := strings.Cut(kv, "=")
 		switch name {
-		case "FLEET_TOKEN", "FLEET_CONFIG_DIR", "NO_COLOR", "TERM", "COLORTERM", "CLICOLOR", "CLICOLOR_FORCE", "FORCE_COLOR":
+		case "FLEET_TOKEN", "FLEET_CONFIG_DIR", webConsoleRunEnv, "NO_COLOR", "TERM", "COLORTERM", "CLICOLOR", "CLICOLOR_FORCE", "FORCE_COLOR":
 			continue
 		}
 		env = append(env, kv)

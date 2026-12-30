@@ -1761,6 +1761,14 @@ func newServerCommand(configDir *string) *cobra.Command {
 				return fmt.Errorf("invalid login port %d: must be 1-65535", loginPort)
 			}
 
+			limits, err := limitsOf(cmd, *configDir, app)
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(limits.checkSignInKey(keyPath), limits.checkSignInKey(loginKey)); err != nil {
+				return err
+			}
+
 			// Reverse-mode servers get a one-time enrollment token the agent must
 			// present on first connect before its key is pinned (closes the
 			// rogue-agent TOFU race).
@@ -2016,6 +2024,13 @@ If the server is unreachable or credentials have changed, use one of:
 				return err
 			}
 			defer app.Close()
+			limits, err := limitsOf(cmd, *configDir, app)
+			if err != nil {
+				return err
+			}
+			if err := limits.checkSignInKey(loginKey); err != nil {
+				return err
+			}
 
 			return app.RemoveServerWithOptions(args[0], core.RemoveOptions{
 				Force:         force,
@@ -2140,11 +2155,20 @@ If the server is unreachable or credentials have changed, use one of:
 			app.HostKeyChangeUnseen = acceptHost && expectedHost == ""
 			app.InstallNote = printInstallNote(cmd)
 
+			limits, err := limitsOf(cmd, *configDir, app)
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(limits.checkAgentBinary(bootstrapAgentBinary), limits.checkSignInKey(bootstrapLoginKey)); err != nil {
+				return err
+			}
+
 			result, err := app.BootstrapServer(args[0], core.BootstrapOptions{
 				LoginUser:         bootstrapLoginUser,
 				LoginPort:         bootstrapLoginPort,
 				LoginKeyPath:      bootstrapLoginKey,
 				AgentBinaryPath:   bootstrapAgentBinary,
+				Local:             limits.access(),
 				AgentListenAddr:   bootstrapListenAddr,
 				ControllerAddress: bootstrapController,
 				ServiceName:       bootstrapServiceName,
@@ -2572,7 +2596,7 @@ func logExportLimits(cmd *cobra.Command, configDir string, app *core.App, export
 	if err != nil {
 		return nil, err
 	}
-	if err := limits.checkPath(exportPath, false); err != nil {
+	if err := limits.checkPath(exportPath, localUse{write: true}); err != nil {
 		return nil, err
 	}
 	if controllerOwnPath(app, exportPath) {
@@ -4690,7 +4714,7 @@ Examples:
 				}
 				for _, spec := range secretFiles {
 					if _, path, ok := strings.Cut(spec, "="); ok && path != "" && path != "-" {
-						if err := limits.checkPath(path, false); err != nil {
+						if err := limits.checkPath(path, localUse{}); err != nil {
 							return err
 						}
 					}

@@ -50,6 +50,7 @@ func TestScopedTokenCannotReachHomeSettingsOrTheBinary(t *testing.T) {
 		t.Skipf("no account home: %v", err)
 	}
 	accountHome := account.HomeDir
+	inPath := filepath.Join(t.TempDir(), "tools", "here")
 	for _, c := range []struct {
 		name, want string
 		args       []string
@@ -63,9 +64,15 @@ func TestScopedTokenCannotReachHomeSettingsOrTheBinary(t *testing.T) {
 		{"download over the fleet binary", "fleet binary", []string{"file", "download", "srv-01", "/tmp/fleet", exe}},
 		// $HOME is the caller's to set; the account's own home counts too.
 		{"dotfile in the account's home", "home folder", []string{"file", "download", "srv-01", "/tmp/p", filepath.Join(accountHome, ".fleet-test-never-written")}},
+		{"download into a folder in PATH", "started by name", []string{"file", "download", "srv-01", "/tmp/tool", filepath.Join(inPath, "tool")}},
+		{"download a tree with a folder in PATH", "started by name", []string{"file", "download", "-r", "srv-01", "/tmp/tools", filepath.Dir(inPath)}},
+		{"download into ~/bin, which is not there yet", "started by name", []string{"file", "download", "srv-01", "/tmp/ls", filepath.Join(home, "bin", "ls")}},
+		{"export a log into ~/go/bin", "started by name", []string{"service", "logs", "srv-01", "nginx", "--export", filepath.Join(home, "go", "bin", "ls")}},
+		{"mirror into ~/bin", "started by name", []string{"sync", "--from", "remote", "srv-01", filepath.Join(home, "bin"), "/tmp/x"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("FLEET_TOKEN", tok.ID)
+			t.Setenv("PATH", inPath+string(os.PathListSeparator)+os.Getenv("PATH"))
 			before := fake.calls.Load()
 			res := runExecFleet(t, dir, c.args...)
 			if res.err == nil || !strings.Contains(res.err.Error(), "denied: a scoped token") || !strings.Contains(res.err.Error(), c.want) {
@@ -117,12 +124,45 @@ func TestHomeSettingsRel(t *testing.T) {
 		{"windows", "appdata/local/temp/job/out", false, false},
 		{"windows", "AppData/Local/Temp/fleet-backup-1/keys/id_ed25519", true, true},
 		{"windows", "AppData/Local/Temp/Fleet-Backup-1", true, true},
+		{"windows", "OneDrive", false, true},
+		{"windows", "OneDrive - Company/Documents/PowerShell/profile.ps1", true, true},
+		{"windows", "OneDrive/Pictures/x.png", false, false},
 	} {
 		if got := homeSettingsRel(c.goos, c.rel, false); got != c.file {
 			t.Errorf("homeSettingsRel(%s, %q, false) = %v, want %v", c.goos, c.rel, got, c.file)
 		}
 		if got := homeSettingsRel(c.goos, c.rel, true); got != c.tree {
 			t.Errorf("homeSettingsRel(%s, %q, true) = %v, want %v", c.goos, c.rel, got, c.tree)
+		}
+	}
+}
+
+// From where something is started in a home folder. Nothing is written there, but
+// it can be read.
+func TestHomeStartRel(t *testing.T) {
+	for _, c := range []struct {
+		goos, rel  string
+		file, tree bool
+	}{
+		{"linux", ".", false, true},
+		{"linux", "bin/ls", true, true},
+		{"linux", "sbin", true, true},
+		{"linux", "go", false, true},
+		{"linux", "go/bin/tool", true, true},
+		{"linux", "go/src/bin/x", false, false},
+		{"linux", "Bin/x", false, false},
+		{"linux", "project/bin/x", false, false},
+		{"linux", "Applications/x", false, false},
+		{"darwin", "Bin/x", true, true},
+		{"darwin", "Applications/X.app/Contents/MacOS/X", true, true},
+		{"windows", "scoop/shims/x.exe", true, true},
+		{"windows", "Downloads/x.exe", false, false},
+	} {
+		if got := homeStartRel(c.goos, c.rel, false); got != c.file {
+			t.Errorf("homeStartRel(%s, %q, false) = %v, want %v", c.goos, c.rel, got, c.file)
+		}
+		if got := homeStartRel(c.goos, c.rel, true); got != c.tree {
+			t.Errorf("homeStartRel(%s, %q, true) = %v, want %v", c.goos, c.rel, got, c.tree)
 		}
 	}
 }
@@ -348,5 +388,28 @@ func TestTokenRevokeByListedID(t *testing.T) {
 	}
 	if left, _ := store.List(); len(left) != 0 {
 		t.Fatalf("tokens left: %+v", left)
+	}
+}
+
+// What the system shows of running programs is no file somebody may send.
+func TestProcessPlace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("there is no such place")
+	}
+	plain := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(plain, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink("/dev/fd", link); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{
+		"/proc/self/environ": true, "/proc/1/../self/maps": true, "/dev/fd/0": true, filepath.Join(link, "0"): true,
+		plain: false, "/dev/null": false, "/process": false,
+	} {
+		if got := processPlace(path); got != want {
+			t.Errorf("processPlace(%s) = %v, want %v", path, got, want)
+		}
 	}
 }

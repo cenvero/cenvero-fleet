@@ -148,7 +148,7 @@ func TestAutoInstallRunsTheBootstrapScript(t *testing.T) {
 	for _, upload := range req.Uploads {
 		uploads[strings.TrimPrefix(upload.Path, req.StagingDir+"/")] = string(upload.Content)
 	}
-	cfg := resolvedBootstrapConfig{serviceName: defaultServiceName, useSudo: true}
+	cfg := resolvedBootstrapConfig{serviceName: defaultServiceName, useSudo: true, agentArchs: []string{"x86_64", "amd64"}}
 	cfg.stageIn(req.StagingDir)
 	server, err := app.GetServer("web")
 	if err != nil {

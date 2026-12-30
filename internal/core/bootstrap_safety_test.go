@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"golang.org/x/crypto/ssh"
 )
@@ -204,7 +205,7 @@ func reverseBootstrapApp(t *testing.T) (*App, BootstrapOptions) {
 		t.Fatal(err)
 	}
 	agentBinary := filepath.Join(t.TempDir(), "fleet-agent")
-	writeExecutable(t, agentBinary, "agent")
+	writeExecutable(t, agentBinary, string(testutil.LinuxProgram()))
 	return app, BootstrapOptions{LoginUser: "root", AgentBinaryPath: agentBinary, ControllerAddress: "203.0.113.7:9443"}
 }
 
@@ -432,7 +433,7 @@ func TestInstallsNeverAskToReplaceAPin(t *testing.T) {
 	t.Parallel()
 	app := newBootstrapTestApp(t)
 	agentBinary := filepath.Join(t.TempDir(), "fleet-agent")
-	writeExecutable(t, agentBinary, "agent")
+	writeExecutable(t, agentBinary, string(testutil.LinuxProgram()))
 	executor := &fakeBootstrapExecutor{}
 	app.BootstrapExecutor = executor
 	for _, accept := range []bool{false, true} {

@@ -223,7 +223,7 @@ func scopedAnsibleRequest(cmd *cobra.Command, configDir string, app *core.App, t
 		}
 	}
 	for _, file := range files {
-		if err := refuseScopedProtectedPath(cmd, configDir, app, file, false); err != nil {
+		if err := refuseScopedProtectedPath(cmd, configDir, app, file); err != nil {
 			return err
 		}
 	}

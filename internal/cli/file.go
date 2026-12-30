@@ -128,7 +128,7 @@ func newFileUploadCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := limits.checkPath(args[1], recursive); err != nil {
+			if err := limits.checkPath(args[1], localUse{tree: recursive}); err != nil {
 				return err
 			}
 			opts.Local = limits.access()
@@ -207,7 +207,7 @@ func newFileDownloadCommand(configDir *string) *cobra.Command {
 				if dest == "" {
 					dest = "."
 				}
-				if err := limits.checkPath(dest, true); err != nil {
+				if err := limits.checkPath(dest, localUse{tree: true, write: true}); err != nil {
 					return err
 				}
 				n, err := app.DownloadDir(server, remote, dest, opts, nil)
@@ -218,7 +218,7 @@ func newFileDownloadCommand(configDir *string) *cobra.Command {
 				return nil
 			}
 			for _, target := range downloadLocalTargets(remote, local) {
-				if err := limits.checkPath(target, false); err != nil {
+				if err := limits.checkPath(target, localUse{write: true}); err != nil {
 					return err
 				}
 			}

@@ -185,7 +185,7 @@ func refuseProtectedPlaybook(cmd *cobra.Command, configDir string, app *core.App
 		if runs.Within(playbook.OwnFolder(app.ConfigDir), path) {
 			return nil
 		}
-		return refuseScopedProtectedPath(cmd, configDir, app, path, false)
+		return refuseScopedProtectedPath(cmd, configDir, app, path)
 	}
 	if err := check(file); err != nil {
 		return err

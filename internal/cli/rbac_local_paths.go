@@ -20,10 +20,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// webConsoleRunEnv marks a child the web console's Control view started for
-// a command that reads or writes a controller-local path. The variable only
-// adds a restriction, so a process that sets it itself gains nothing.
-const webConsoleRunEnv = "FLEET_WEB_CONSOLE_RUN"
+// webConsoleRunEnv marks a child the web console's Control view started. The
+// variable only adds a restriction, so a process that sets it itself gains nothing.
+const webConsoleRunEnv = core.WebConsoleRunEnv
 
 // webConsoleRun reports whether this process is such a child.
 func webConsoleRun() bool { return os.Getenv(webConsoleRunEnv) == "1" }
@@ -32,7 +31,13 @@ var (
 	errControllerFiles = errors.New("it is, or contains, the controller's configuration directory or key files, or a backup of them")
 	errHomeSettings    = errors.New("it is, or contains, the controller user's settings in their home folder (dot-files and dot-folders such as .ssh, .bashrc or .profile, and ~/Library on macOS or AppData on Windows, where only files in its Temp folder other than fleet's own are open)")
 	errBinaryFolder    = errors.New("it is, or contains, the folder that holds the fleet binary")
+	errStartPlace      = errors.New("it is, or contains, a place from which programs are started by name or by the system (a folder in PATH, ~/bin, ~/go/bin, start-up folders and the settings of the system)")
+	errProcessPlace    = errors.New("it leads to what the system shows of running programs, which can hold secrets; use - for standard input")
 )
+
+// localUse says what a command does with a path on the controller: whether it is a
+// whole folder, and whether something is written.
+type localUse struct{ tree, write bool }
 
 // localLimits stops a scoped RBAC token, and the web console's Control view
 // (token or not), from using the local side of a transfer to read or write the
@@ -40,7 +45,8 @@ var (
 // secrets, policies, automations, server records), the backups of it, private
 // keys, known_hosts, data, logs and databases, the controller user's home
 // dot-files (shell startup files, ~/.ssh, cloud credentials) and the folder of
-// the fleet binary. Uploading the controller key to an in-scope server would
+// the fleet binary; from writing where something is started from (startPlace); and
+// from reading what the system shows of running programs (processPlace). Uploading the controller key to an in-scope server would
 // hand out access to every server; downloading over tokens.json, the secret
 // store, ~/.bashrc or the fleet binary would rewrite the token's own scope or
 // run its code as the controller user.
@@ -56,6 +62,7 @@ type localLimits struct {
 	command   string
 	operator  string // for the audit log
 	who       string
+	scoped    bool
 }
 
 // limitsOf returns the limits of this run. Invocations without a token, or with
@@ -73,7 +80,7 @@ func limitsOf(cmd *cobra.Command, configDir string, app *core.App) (*localLimits
 	if tok != nil {
 		l.operator = "token:" + tok.Name
 	}
-	if scoped {
+	if l.scoped = scoped; scoped {
 		l.who = "a scoped token"
 	}
 	return l, nil
@@ -81,32 +88,63 @@ func limitsOf(cmd *cobra.Command, configDir string, app *core.App) (*localLimits
 
 // refuseScopedProtectedPath is localLimits.checkPath for a file that another
 // program opens.
-func refuseScopedProtectedPath(cmd *cobra.Command, configDir string, app *core.App, local string, tree bool) error {
+func refuseScopedProtectedPath(cmd *cobra.Command, configDir string, app *core.App, local string) error {
 	l, err := limitsOf(cmd, configDir, app)
 	if err != nil {
 		return err
 	}
-	return l.checkPath(local, tree)
+	return l.checkPath(local, localUse{})
 }
 
 // testHookPathChecked, when a test sets it, runs once a path was let through:
 // from here on it can lead somewhere else.
 var testHookPathChecked func(local string)
 
-// checkPath refuses a path that leads to a protected location. With tree set, a
-// folder that contains one is refused too, since its whole tree is read,
-// written or mirrored.
-func (l *localLimits) checkPath(local string, tree bool) error {
+// checkPath refuses a path that leads to a protected location. Of a tree, a
+// folder that contains one is refused too, since all of it is read, written or
+// mirrored.
+func (l *localLimits) checkPath(local string, use localUse) error {
 	if l == nil {
 		return nil
 	}
-	if err := checkProtectedLocalPath(l.guard, local, tree); err != nil {
+	if err := checkProtectedLocalPath(l.guard, local, use); err != nil {
 		return l.refused(local, err)
 	}
 	if testHookPathChecked != nil {
 		testHookPathChecked(local)
 	}
 	return nil
+}
+
+// checkAgentBinary refuses a scoped token a program of its own as the agent: the
+// file would be sent to the server.
+func (l *localLimits) checkAgentBinary(path string) error {
+	if l == nil || !l.scoped || path == "" {
+		return nil
+	}
+	core.AuditDeniedAccess(l.configDir, l.operator, l.command+" --agent-binary")
+	return errors.New("denied: a scoped token cannot use --agent-binary, which sends a file of this computer to the server; leave it out to install the signed release")
+}
+
+// checkSignInKey refuses a scoped token a private key it may not read, which would
+// sign in for it. The web console may use one: it goes nowhere.
+func (l *localLimits) checkSignInKey(path string) error {
+	if l == nil || !l.scoped || path == "" {
+		return nil
+	}
+	if err := l.checkPath(path, localUse{}); err != nil {
+		return err
+	}
+	f, err := os.Open(path) // #nosec G304 -- looked at, not read
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	return l.CheckSource(path, info)
 }
 
 func (l *localLimits) refused(local string, err error) error {
@@ -116,12 +154,12 @@ func (l *localLimits) refused(local string, err error) error {
 
 // checkOpened is checkPath for the entry name of the open folder dir, or for the
 // folder itself when name is empty. local is what the user calls it.
-func (l *localLimits) checkOpened(dir *os.Root, name, local string, tree bool) error {
+func (l *localLimits) checkOpened(dir *os.Root, name, local string, use localUse) error {
 	where, err := fsx.PathOf(dir)
 	if err != nil {
 		return err
 	}
-	err = checkProtectedLocalPath(l.guard, filepath.Join(where, name), tree)
+	err = checkProtectedLocalPath(l.guard, filepath.Join(where, name), use)
 	if err == nil && l.guard.CheckOpened(dir, name) != nil {
 		err = errControllerFiles
 	}
@@ -158,7 +196,7 @@ func (l *localLimits) CheckSource(local string, info os.FileInfo) error {
 	}
 	defer dir.Close()
 	name := filepath.Base(path)
-	if err := l.checkOpened(dir, name, local, false); err != nil {
+	if err := l.checkOpened(dir, name, local, localUse{}); err != nil {
 		return err
 	}
 	// The file is still open, so nothing else can have its identity.
@@ -178,7 +216,7 @@ func (l *localLimits) OpenParent(local string) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	return l.openFolder(filepath.Dir(path), local, filepath.Base(path), 0o750, true, false)
+	return l.openFolder(filepath.Dir(path), local, filepath.Base(path), 0o750, true, localUse{write: true})
 }
 
 // OpenTree opens the folder local with all that is in it.
@@ -188,22 +226,24 @@ func (l *localLimits) OpenTree(local string, perm os.FileMode, create bool) (*os
 		return nil, err
 	}
 	if create { // perm is for the folder itself
-		above, err := l.openFolder(filepath.Dir(path), local, filepath.Base(path), 0o750, true, false)
+		above, err := l.openFolder(filepath.Dir(path), local, filepath.Base(path), 0o750, true, localUse{write: true})
 		if err != nil {
 			return nil, err
 		}
 		_ = above.Close()
 	}
-	return l.openFolder(path, local, "", perm, create, true)
+	return l.openFolder(path, local, "", perm, create, localUse{tree: true, write: create})
 }
 
 // openFolder opens the folder path for its entry name, or for all that is in it.
-func (l *localLimits) openFolder(path, local, name string, perm os.FileMode, create, tree bool) (*os.Root, error) {
-	dir, err := core.OpenLocalFolder(path, perm, create, func(parent *os.Root, name string) error { return l.checkOpened(parent, name, local, false) })
+func (l *localLimits) openFolder(path, local, name string, perm os.FileMode, create bool, use localUse) (*os.Root, error) {
+	dir, err := core.OpenLocalFolder(path, perm, create, func(parent *os.Root, name string) error {
+		return l.checkOpened(parent, name, local, localUse{write: use.write})
+	})
 	if err != nil {
 		return nil, err
 	}
-	if err := l.checkOpened(dir, name, local, tree); err != nil {
+	if err := l.checkOpened(dir, name, local, use); err != nil {
 		_ = dir.Close()
 		return nil, err
 	}
@@ -247,7 +287,7 @@ func (l *localLimits) openToWrite(local string, appending bool) (*os.File, error
 	}
 	defer dir.Close()
 	name := filepath.Base(path)
-	if err := l.checkOpened(dir, name, local, false); err != nil {
+	if err := l.checkOpened(dir, name, local, localUse{write: true}); err != nil {
 		return nil, err
 	}
 	// Security: name can be a link by now, which is not followed.
@@ -293,7 +333,8 @@ func (l *localLimits) writeExport(local string, data []byte, appending bool) err
 
 // checkProtectedLocalPath returns why local (resolved against this process's
 // working directory) is off limits, or nil.
-func checkProtectedLocalPath(guard *webui.PathGuard, local string, tree bool) error {
+func checkProtectedLocalPath(guard *webui.PathGuard, local string, use localUse) error {
+	tree := use.tree
 	if err := guard.Check(local, tree); err != nil {
 		return errControllerFiles
 	}
@@ -312,6 +353,12 @@ func checkProtectedLocalPath(guard *webui.PathGuard, local string, tree bool) er
 		if pathWithin(bin, local) || (tree && pathWithin(local, bin)) {
 			return errBinaryFolder
 		}
+	}
+	if use.write && startPlace(local, tree) {
+		return errStartPlace
+	}
+	if processPlace(local) {
+		return errProcessPlace
 	}
 	return nil
 }
@@ -334,11 +381,17 @@ func controllerHomes() []string {
 // home, or lies under one (homeSettingsRel); with tree set, also whether p is
 // home itself or a folder that contains it.
 func homeSettingsPath(home, p string, tree bool) bool {
+	return homePath(home, p, tree, func(rel string) bool { return homeSettingsRel(runtime.GOOS, rel, tree) })
+}
+
+// homePath reports whether p lies in home at a place that counts, which is asked
+// about it relative to home; with tree set, also whether p contains home.
+func homePath(home, p string, tree bool, counts func(rel string) bool) bool {
 	forms := localPathForms(p)
 	for _, h := range localPathForms(home) {
 		for _, q := range forms {
 			if rel, ok := relWithin(h, q); ok {
-				if homeSettingsRel(runtime.GOOS, rel, tree) {
+				if counts(rel) {
 					return true
 				}
 				continue
@@ -360,7 +413,7 @@ func homeSettingsPath(home, p string, tree bool) bool {
 	}
 	for _, q := range forms {
 		for cur, rel := q, "."; ; {
-			if info, err := os.Stat(cur); err == nil && os.SameFile(info, homeInfo) && homeSettingsRel(runtime.GOOS, rel, tree) {
+			if info, err := os.Stat(cur); err == nil && os.SameFile(info, homeInfo) && counts(rel) {
 				return true
 			}
 			parent := filepath.Dir(cur)
@@ -392,6 +445,15 @@ func homeSettingsPath(home, p string, tree bool) bool {
 // folder of a user on goos.
 func homeSettingsRel(goos, rel string, tree bool) bool {
 	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if goos == "windows" && strings.HasPrefix(strings.ToLower(parts[0]), "onedrive") {
+		if len(parts) == 1 {
+			return tree
+		}
+		parts = parts[1:] // Documents can be in there
+		if !strings.EqualFold(parts[0], "Documents") {
+			return false
+		}
+	}
 	part := func(i int) string {
 		if i < len(parts) {
 			return parts[i]

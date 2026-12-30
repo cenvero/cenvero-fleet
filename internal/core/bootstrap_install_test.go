@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/internal/version"
@@ -261,9 +262,6 @@ func TestAgentBinaryArchitectures(t *testing.T) {
 		{elfHeaderForTest(elf.ELFCLASS64, le, none, elf.ET_EXEC, elf.EM_X86_64), "x86_64|amd64"},
 		{elfHeaderForTest(elf.ELFCLASS64, le, elf.ELFOSABI_LINUX, elf.ET_DYN, elf.EM_AARCH64), "aarch64|arm64"},
 		{elfHeaderForTest(elf.ELFCLASS32, le, none, elf.ET_EXEC, elf.EM_ARM), "armv7l|armv7"},
-		// No known format: the target decides (the binary must run there).
-		{[]byte("binary"), ""},
-		{nil, ""},
 	}
 	for _, tc := range good {
 		archs, err := agentBinaryArchitectures(tc.data)
@@ -279,6 +277,8 @@ func TestAgentBinaryArchitectures(t *testing.T) {
 		"object file":      elfHeaderForTest(elf.ELFCLASS64, le, none, elf.ET_REL, elf.EM_X86_64),
 		"unsupported arch": elfHeaderForTest(elf.ELFCLASS64, elf.ELFDATA2MSB, none, elf.ET_EXEC, elf.EM_S390),
 		"truncated":        []byte("\x7fELF\x02\x01"),
+		"text":             []byte("-----BEGIN"),
+		"empty":            nil,
 	}
 	for name, data := range bad {
 		if archs, err := agentBinaryArchitectures(data); err == nil {
@@ -388,11 +388,11 @@ func TestBootstrapReleaseBuildInstallsTheVerifiedRelease(t *testing.T) {
 
 	// An explicit --agent-binary is still uploaded, and a macOS build refused.
 	explicit := filepath.Join(t.TempDir(), "fleet-agent")
-	writeExecutable(t, explicit, "explicit agent")
+	writeExecutable(t, explicit, string(testutil.LinuxProgram()))
 	if _, err := app.BootstrapServer("web-01", BootstrapOptions{LoginUser: "root", AgentBinaryPath: explicit}); err != nil {
 		t.Fatal(err)
 	}
-	if got := executor.requests[len(executor.requests)-1]; got.AgentRelease != nil || string(got.Uploads[0].Content) != "explicit agent" {
+	if got := executor.requests[len(executor.requests)-1]; got.AgentRelease != nil || string(got.Uploads[0].Content) != string(testutil.LinuxProgram()) {
 		t.Fatalf("explicit --agent-binary not uploaded: %+v", got.AgentRelease)
 	}
 	macBinary := filepath.Join(t.TempDir(), "fleet-agent-darwin")

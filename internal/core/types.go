@@ -366,10 +366,12 @@ type InitResult struct {
 }
 
 type BootstrapOptions struct {
-	LoginUser         string
-	LoginPort         int
-	LoginKeyPath      string
-	AgentBinaryPath   string
+	LoginUser       string
+	LoginPort       int
+	LoginKeyPath    string
+	AgentBinaryPath string
+	// Local, when set, vets the file AgentBinaryPath names before it is read.
+	Local             LocalAccess
 	AgentListenAddr   string
 	ControllerAddress string
 	ServiceName       string

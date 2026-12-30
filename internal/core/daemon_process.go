@@ -335,12 +335,15 @@ func DefaultDaemonArgs(configDir string) []string {
 	return []string{"--config-dir", configDir, "daemon"}
 }
 
-// daemonEnv returns env without FLEET_TOKEN, and without the mark of the front
-// end that started this process: neither says anything about the new one.
+// WebConsoleRunEnv marks a command that somebody started in the web console.
+const WebConsoleRunEnv = "FLEET_WEB_CONSOLE_RUN"
+
+// daemonEnv returns env without FLEET_TOKEN, and without the marks of the front
+// end that started this process: they say nothing about the new one.
 func daemonEnv(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
-		if strings.HasPrefix(kv, "FLEET_TOKEN=") || strings.HasPrefix(kv, AuditSourceEnv+"=") {
+		if strings.HasPrefix(kv, "FLEET_TOKEN=") || strings.HasPrefix(kv, AuditSourceEnv+"=") || strings.HasPrefix(kv, WebConsoleRunEnv+"=") {
 			continue
 		}
 		out = append(out, kv)

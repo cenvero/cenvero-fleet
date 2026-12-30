@@ -20,6 +20,7 @@ import (
 	"github.com/cenvero/fleet/internal/agent"
 	"github.com/cenvero/fleet/internal/core"
 	"github.com/cenvero/fleet/internal/tasks"
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/internal/webui"
@@ -72,7 +73,7 @@ func TestAddServer(t *testing.T) {
 	}
 	// A development build installs the agent it finds on PATH.
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "fleet-agent"), []byte("an agent"), 0o700); err != nil { // #nosec G306 -- a program
+	if err := os.WriteFile(filepath.Join(bin, "fleet-agent"), testutil.LinuxProgram(), 0o700); err != nil { // #nosec G306 -- a program
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
@@ -216,7 +217,7 @@ func TestSetUpAgain(t *testing.T) {
 		t.Skip("the agent is installed on Linux")
 	}
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "fleet-agent"), []byte("an agent"), 0o700); err != nil { // #nosec G306 -- a program
+	if err := os.WriteFile(filepath.Join(bin, "fleet-agent"), testutil.LinuxProgram(), 0o700); err != nil { // #nosec G306 -- a program
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))

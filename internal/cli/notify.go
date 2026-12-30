@@ -135,7 +135,7 @@ func readNotifySecret(cmd *cobra.Command, configDir, path string) (string, error
 		if limits, err = limitsOf(cmd, configDir, app); err != nil {
 			return "", err
 		}
-		if err := limits.checkPath(path, false); err != nil {
+		if err := limits.checkPath(path, localUse{}); err != nil {
 			return "", err
 		}
 	}

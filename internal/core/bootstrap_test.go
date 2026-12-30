@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
 	"golang.org/x/crypto/ssh"
@@ -53,7 +54,7 @@ func TestBootstrapServerDirectUploadsAgentAndUpdatesServer(t *testing.T) {
 	}
 
 	agentBinary := filepath.Join(t.TempDir(), "fleet-agent")
-	if err := os.WriteFile(agentBinary, []byte("binary"), 0o755); err != nil {
+	if err := os.WriteFile(agentBinary, testutil.LinuxProgram(), 0o755); err != nil {
 		t.Fatalf("WriteFile(agentBinary) error = %v", err)
 	}
 
@@ -151,7 +152,7 @@ func TestBootstrapServerReversePrintScript(t *testing.T) {
 	}
 
 	agentBinary := filepath.Join(t.TempDir(), "fleet-agent")
-	if err := os.WriteFile(agentBinary, []byte("binary"), 0o755); err != nil {
+	if err := os.WriteFile(agentBinary, testutil.LinuxProgram(), 0o755); err != nil {
 		t.Fatalf("WriteFile(agentBinary) error = %v", err)
 	}
 
@@ -211,7 +212,7 @@ func TestBootstrapServerReverseRequiresControllerAddress(t *testing.T) {
 	}
 
 	agentBinary := filepath.Join(t.TempDir(), "fleet-agent")
-	if err := os.WriteFile(agentBinary, []byte("binary"), 0o755); err != nil {
+	if err := os.WriteFile(agentBinary, testutil.LinuxProgram(), 0o755); err != nil {
 		t.Fatalf("WriteFile(agentBinary) error = %v", err)
 	}
 
@@ -257,7 +258,7 @@ func TestBootstrapServerReverseKeepsEnrollmentCredentialOutOfArgv(t *testing.T) 
 		t.Fatal(err)
 	}
 	agentBinary := filepath.Join(t.TempDir(), "fleet-agent")
-	if err := os.WriteFile(agentBinary, []byte("binary"), 0o755); err != nil {
+	if err := os.WriteFile(agentBinary, testutil.LinuxProgram(), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	executor := &fakeBootstrapExecutor{}
@@ -376,7 +377,7 @@ func TestBootstrapServerRetryUsesStoredInstallMetadataAndExplicitAgentPort(t *te
 		t.Fatal(err)
 	}
 	agentBinary := filepath.Join(t.TempDir(), "fleet-agent")
-	if err := os.WriteFile(agentBinary, []byte("binary"), 0o755); err != nil {
+	if err := os.WriteFile(agentBinary, testutil.LinuxProgram(), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	executor := &fakeBootstrapExecutor{}

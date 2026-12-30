@@ -249,7 +249,7 @@ func readScript(cmd *cobra.Command, configDir string, app *core.App, path string
 		if err != nil {
 			return nil, err
 		}
-		if err := limits.checkPath(path, false); err != nil {
+		if err := limits.checkPath(path, localUse{}); err != nil {
 			return nil, err
 		}
 		info, err := os.Stat(path)
