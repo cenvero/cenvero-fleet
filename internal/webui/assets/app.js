@@ -4644,7 +4644,7 @@ function hlConfig(src, lang) {
 function hlConfigVal(v) {
   const t = v.trim();
   if (/^(true|false|null|yes|no|on|off|~)$/i.test(t)) return escHTML(v.slice(0, v.indexOf(t))) + span("kw", t) + escHTML(v.slice(v.indexOf(t) + t.length));
-  if (/^-?\d+(\.\d+)?$/.test(t)) return escHTML(v.replace(t, "")) + span("nm", t);
+  if (/^-?\d+(\.\d+)?$/.test(t)) return escHTML(v.slice(0, v.indexOf(t))) + span("nm", t) + escHTML(v.slice(v.indexOf(t) + t.length));
   if (/^["'].*["']$/.test(t)) return span("st", v);
   return escHTML(v);
 }
@@ -4665,7 +4665,7 @@ function hlMarkdown(src) {
 function hlInlineMd(s) {
   // escape, then re-introduce highlight spans for `code`, **bold**, [links]
   let out = escHTML(s);
-  out = out.replace(/`[^`]+`/g, (m) => span("st", m.replace(/^`|`$/g, "`")));
+  out = out.replace(/`[^`]+`/g, (m) => spanEscaped("st", m));
   out = out.replace(/\*\*[^*]+\*\*/g, (m) => '<span class="hl-kw">' + m + "</span>");
   // A link's text stops at the next bracket and its target at the next
   // parenthesis, so a failed try never scans past where the next one starts.
