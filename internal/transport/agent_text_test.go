@@ -115,6 +115,9 @@ func TestHelloNeutralisesAgentSelfDescription(t *testing.T) {
 			t.Fatalf("hello field keeps control characters: %q", field)
 		}
 	}
+	if hello.AgentVersion != "" || hello.Arch != "" {
+		t.Fatalf("what is no version and no architecture was kept: %q, %q", hello.AgentVersion, hello.Arch)
+	}
 	if hello.NodeName != `web\x1b[2J01` || hello.OS != "linux" || hello.Transport != "direct" {
 		t.Fatalf("hello fields not escaped visibly / changed: %+v", hello)
 	}
@@ -131,5 +134,22 @@ func TestHelloNeutralisesAgentSelfDescription(t *testing.T) {
 	}
 	if !s.SupportsCapability(proto.CapabilityBinaryFrames) {
 		t.Fatal("a genuine capability was lost")
+	}
+}
+
+// Programs read the short fields, so nothing else than such a word gets through.
+func TestReadHelloKeepsOnlyWords(t *testing.T) {
+	t.Parallel()
+	for os, want := range map[string]string{"linux": "linux", " windows\n": "windows", "{{ x }}": "", "linux; true": "", "Linux": "", strings.Repeat("a", 33): "", "": ""} {
+		h, err := ReadHello(proto.HelloPayload{OS: os, Arch: os, Transport: os, AgentVersion: "v3.0.0-rc.1+abc", System: "Debian 13", NodeName: "web-01.example", FileRoot: `C:\`, Capabilities: []string{"file.edit-undo", "{{ x }}", "shell.exec"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.OS != want || h.Arch != want || h.Transport != want {
+			t.Errorf("%q became %q, %q, %q", os, h.OS, h.Arch, h.Transport)
+		}
+		if h.AgentVersion != "v3.0.0-rc.1+abc" || h.System != "Debian 13" || h.NodeName != "web-01.example" || h.FileRoot != `C:\` || strings.Join(h.Capabilities, " ") != "file.edit-undo shell.exec" {
+			t.Errorf("changed: %+v", h)
+		}
 	}
 }

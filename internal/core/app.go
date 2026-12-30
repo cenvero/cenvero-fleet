@@ -2085,7 +2085,7 @@ func (a *App) askAgent(ctx context.Context, server *ServerRecord) error {
 	if resp.Error != nil {
 		return remoteErr(resp.Error)
 	}
-	hello, err := proto.DecodeHelloPayload(resp.Payload)
+	hello, err := transport.ReadHello(resp.Payload)
 	if err != nil {
 		return err
 	}

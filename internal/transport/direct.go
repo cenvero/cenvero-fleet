@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -640,11 +642,10 @@ func (s *Session) Hello(ctx context.Context, controllerID string) (proto.HelloPa
 	if response.Error != nil {
 		return proto.HelloPayload{}, fmt.Errorf("%s: %s", response.Error.Code, response.Error.Message)
 	}
-	payload, err := proto.DecodeHelloPayload(response.Payload)
+	payload, err := ReadHello(response.Payload)
 	if err != nil {
 		return proto.HelloPayload{}, err
 	}
-	payload = neutraliseHello(payload)
 	s.SetCapabilities(payload.Capabilities)
 	return payload, nil
 }
@@ -658,7 +659,6 @@ const (
 	maxAgentErrorMessage = 64 << 10
 	maxHelloField        = 1 << 10
 	maxHelloCapabilities = 256
-	maxHelloCapability   = 128
 )
 
 // neutraliseAgentError bounds an agent's error code and message and turns any
@@ -675,26 +675,38 @@ func neutraliseAgentError(e *proto.Error) {
 	e.Message = safetext.Terminal(safetext.Bound(e.Message, maxAgentErrorMessage), true)
 }
 
-// neutraliseHello applies the same treatment to an agent's self-description,
-// which is stored in the server record and shown by `server list`, inventory,
-// the dashboard and the web UI.
-func neutraliseHello(h proto.HelloPayload) proto.HelloPayload {
+// What the short fields of a hello look like. Programs read them, not only
+// people: Fleet itself, Ansible, scripts. So they are never free text.
+var (
+	helloWord       = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)                    // linux, amd64, reverse
+	helloVersion    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$`)  // v3.0.0-rc.1+abc
+	helloCapability = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`) // file.edit-undo
+)
+
+// ReadHello decodes an agent's self-description, which is stored in the server
+// record and shown by `server list`, inventory, the dashboard and the web UI. A
+// short field that is not what it should be is as good as not said; the others
+// are for people, and get the treatment of an error's text.
+func ReadHello(payload any) (proto.HelloPayload, error) {
+	h, err := proto.DecodeHelloPayload(payload)
+	if err != nil {
+		return proto.HelloPayload{}, err
+	}
+	only := func(s string, want *regexp.Regexp) string {
+		if s = strings.TrimSpace(s); want.MatchString(s) {
+			return s
+		}
+		return ""
+	}
+	h.OS, h.Arch, h.Transport = only(h.OS, helloWord), only(h.Arch, helloWord), only(h.Transport, helloWord)
+	h.AgentVersion = only(h.AgentVersion, helloVersion)
 	field := func(s string) string { return safetext.Terminal(safetext.Bound(s, maxHelloField), false) }
 	h.NodeName = field(h.NodeName)
 	h.ControllerID = field(h.ControllerID)
-	h.AgentVersion = field(h.AgentVersion)
-	h.OS = field(h.OS)
 	h.System = field(h.System)
-	h.Arch = field(h.Arch)
-	h.Transport = field(h.Transport)
 	h.FileRoot = field(h.FileRoot)
-	if len(h.Capabilities) > maxHelloCapabilities {
-		h.Capabilities = h.Capabilities[:maxHelloCapabilities]
-	}
-	for i, c := range h.Capabilities {
-		h.Capabilities[i] = safetext.Terminal(safetext.Bound(c, maxHelloCapability), false)
-	}
-	return h
+	h.Capabilities = slices.DeleteFunc(h.Capabilities[:min(len(h.Capabilities), maxHelloCapabilities)], func(c string) bool { return !helloCapability.MatchString(c) })
+	return h, nil
 }
 
 func newRequestID() (string, error) {

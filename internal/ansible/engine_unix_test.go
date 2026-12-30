@@ -224,7 +224,7 @@ exit 4
 	if strings.Contains(env, "must-not-reach-ansible") {
 		t.Error("FLEET_TOKEN was passed on")
 	}
-	if inv := f.wrote("inventory"); !strings.Contains(inv, `"role_web":{"hosts":["web-01","web-02"]}`) || !strings.Contains(inv, `"eu_west":{"hosts":["web-02"]}`) || !strings.Contains(inv, `"ansible_host":"10.0.0.1"`) {
+	if inv := f.wrote("inventory"); !strings.Contains(inv, `"role_web":{"hosts":["web-01","web-02"]}`) || !strings.Contains(inv, `"eu_west":{"hosts":["web-02"]}`) || !strings.Contains(inv, `"ansible_host":{"__ansible_unsafe":"10.0.0.1"}`) {
 		t.Errorf("inventory: %s", inv)
 	}
 	if r := resultsOf(d, "one")["web-01"]; r.Status != StatusChanged {

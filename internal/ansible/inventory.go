@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -23,6 +24,8 @@ type InventoryServer struct {
 	Name   string         `json:"name"`
 	Groups []string       `json:"groups"`
 	Vars   map[string]any `json:"vars"`
+
+	tags map[string]string // all of them, for what an approval covers
 }
 
 // InventoryGroup is a group and its servers.
@@ -106,8 +109,10 @@ func BuildInventory(app *core.App, names []string) (Inventory, error) {
 		}
 		mode := app.ServerMode(record)
 		server := InventoryServer{Name: name, Groups: tagGroups(tags[name]), Vars: map[string]any{"fleet_mode": string(mode)}}
-		if len(tags[name]) > 0 {
-			server.Vars["fleet_tags"] = tags[name]
+		if server.tags = tags[name]; len(server.tags) > 0 {
+			if told := plainKeys(server.tags); len(told) > 0 {
+				server.Vars["fleet_tags"] = told
+			}
 		}
 		if record.Observed.OS != "" {
 			server.Vars["fleet_os"] = record.Observed.OS
@@ -157,7 +162,7 @@ func BuildInventory(app *core.App, names []string) (Inventory, error) {
 func (inv Inventory) covered(digest string) string {
 	parts := []string{digest}
 	for _, server := range inv.Servers {
-		tags, _ := json.Marshal(server.Vars["fleet_tags"]) // its keys are sorted
+		tags, _ := json.Marshal(server.tags) // its keys are sorted
 		parts = append(parts, server.Name, string(tags))
 	}
 	return hashStrings(parts...)
@@ -207,6 +212,39 @@ func groupName(name string) string {
 	}
 }
 
+// plainKeys leaves out the tags whose key would mean something to Ansible, in
+// JSON or in a template. A value can be marked as text, a key cannot.
+func plainKeys(tags map[string]string) map[string]string {
+	told := maps.Clone(tags)
+	maps.DeleteFunc(told, func(key, _ string) bool {
+		return strings.HasPrefix(key, "__") || strings.ContainsAny(key, `{}[]()<>%#$"'\`)
+	})
+	return told
+}
+
+// told are the variables of a server as Ansible gets them. Every text is marked
+// the way Ansible's JSON has for it: it is what it is, and never a template.
+// Tags and what a server says of itself are data, whatever is in them.
+func told(vars map[string]any) map[string]any {
+	text := func(s string) any { return map[string]string{"__ansible_unsafe": s} }
+	out := make(map[string]any, len(vars))
+	for name, value := range vars {
+		switch v := value.(type) {
+		case string:
+			out[name] = text(v)
+		case map[string]string:
+			marked := make(map[string]any, len(v))
+			for key, s := range v {
+				marked[key] = text(s)
+			}
+			out[name] = marked
+		default:
+			panic(fmt.Sprintf("the variable %s is a %T", name, value)) // Fleet makes no others
+		}
+	}
+	return out
+}
+
 // ListJSON is the inventory as Ansible reads it from an inventory program
 // called with --list.
 func (inv Inventory) ListJSON() []byte {
@@ -218,7 +256,7 @@ func (inv Inventory) ListJSON() []byte {
 	vars := map[string]map[string]any{}
 	for _, server := range inv.Servers {
 		all.Hosts = append(all.Hosts, server.Name)
-		vars[server.Name] = server.Vars
+		vars[server.Name] = told(server.Vars)
 	}
 	doc["all"] = all
 	for _, g := range inv.Groups {
@@ -233,7 +271,7 @@ func (inv Inventory) ListJSON() []byte {
 func (inv Inventory) HostJSON(name string) []byte {
 	for _, server := range inv.Servers {
 		if server.Name == name {
-			return mustJSON(server.Vars)
+			return mustJSON(told(server.Vars))
 		}
 	}
 	return []byte("{}")
