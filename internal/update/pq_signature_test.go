@@ -16,7 +16,7 @@ import (
 	"aead.dev/minisign"
 )
 
-func newTestPQKey(t *testing.T, status KeyStatus) (*mldsa.PrivateKey, TrustedKey) {
+func newTestPQKey(t testing.TB, status KeyStatus) (*mldsa.PrivateKey, TrustedKey) {
 	t.Helper()
 	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
