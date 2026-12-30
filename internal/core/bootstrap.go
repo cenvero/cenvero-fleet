@@ -106,6 +106,8 @@ type BootstrapRequest struct {
 	// Progress, when set, is told what the executor does now: InstallConnect,
 	// InstallCopy, InstallStart.
 	Progress func(stage string)
+	// Output, when set, gets what RunCommand printed once it has succeeded.
+	Output func([]byte)
 }
 
 // The stages of installing an agent, in this order.
@@ -299,12 +301,19 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 		Content: []byte(script),
 	})
 
+	var identity *agentIdentity
+	if server.Mode == transport.ModeDirect {
+		identity = a.expectAgent(&request, server, resolved.agentPort)
+	}
 	err = executor.Bootstrap(context.Background(), request)
 	if keepErr := a.keepAgentInstallBridgeKey(context.Background(), installKeys); keepErr != nil && err == nil {
 		err = keepErr
 	}
 	if err != nil {
 		return BootstrapResult{}, a.bootstrapFailed(server.Name, resolved, bootstrapOutcomeError(err))
+	}
+	if identity != nil {
+		result.AgentHostKey = identity.settle() // before the record leads anybody there
 	}
 
 	installed := AgentInstall{
@@ -966,6 +975,11 @@ func buildBootstrapScript(server ServerRecord, cfg resolvedBootstrapConfig, incl
 		"  exit 1",
 		"fi",
 		"DONE=1",
+	)
+	if server.Mode != transport.ModeReverse {
+		lines = append(lines, agentKeyLines(sudo)...)
+	}
+	lines = append(lines,
 		`rm -f "$TEMP_BIN" "$TEMP_UNIT" "$TEMP_SCRIPT" "$TEMP_KEYS" "$TEMP_ENROLL"`,
 		"echo "+shellQuote(fmt.Sprintf("Bootstrapped %s agent on %s", version.ProductName, server.Name)),
 	)
@@ -1201,9 +1215,13 @@ func (e sshBootstrapExecutor) Bootstrap(ctx context.Context, req BootstrapReques
 		}
 	}
 	req.progress(InstallStart)
-	if err := runRemoteCommand(ctx, client, req.RunCommand); err != nil {
+	output, _, err := runRemoteCommandCapture(ctx, client, req.RunCommand, nil, 64<<10, 64<<10)
+	if err != nil {
 		// The command may have changed the target in part; see bootstrapRunError.
 		return &bootstrapRunError{err: err}
+	}
+	if req.Output != nil {
+		req.Output(output)
 	}
 	bootstrapSucceeded = true
 	return nil

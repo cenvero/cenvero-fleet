@@ -75,6 +75,12 @@ type App struct {
 	// ExpectedHostKey is the fingerprint the operator has verified and given for that
 	// server ("SHA256:…"), or "". It counts on the first contact as well.
 	ExpectedHostKey string
+	// HostKeyChangeUnseen says that HostKeyChangedPrompt takes any key without
+	// anybody having looked at it.
+	HostKeyChangeUnseen bool
+	// InstallNote, when set, is told in a sentence or two when the installation of
+	// an agent did not settle which key identifies it.
+	InstallNote func(text string)
 
 	// InstallProgress and UpdateProgress, when set, are told how far
 	// AutoInstallAgent (see BootstrapRequest.Progress) and ApplyFleetUpdate

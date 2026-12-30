@@ -480,6 +480,8 @@ func (a *API) addServer(ctx context.Context, s *staged, req addRequest, isNew bo
 		return stagesEnd{Error: &webui.AppError{Code: "internal", Message: hide(err.Error())}}
 	}
 	defer app.Close()
+	note := "" // on the identity of the agent
+	app.InstallNote = func(text string) { note = text }
 	started := false
 	app.InstallProgress = func(stage string) {
 		switch stage {
@@ -501,7 +503,11 @@ func (a *API) addServer(ctx context.Context, s *staged, req addRequest, isNew bo
 	s.begin("Agent started", "answer", "Waiting for the agent")
 	for until := time.Now().Add(a.times.Answer); ; {
 		if err = app.ReconnectServer(req.Name, false); err == nil {
-			s.set(func(last *stageInfo) { last.Summary = "The agent answers" })
+			summary := "The agent answers"
+			if note != "" {
+				summary += ". The installation could not confirm its identity"
+			}
+			s.set(func(last *stageInfo) { last.Summary = summary })
 			return stagesEnd{OK: true}
 		}
 		if time.Now().After(until) || !a.worker().Pause(a.times.Poll) {
@@ -513,7 +519,7 @@ func (a *API) addServer(ctx context.Context, s *staged, req addRequest, isNew bo
 	if strings.Contains(strings.ToLower(err.Error()), "host key") {
 		e = &webui.AppError{Code: "host-key-changed", Message: "Another agent than the one before answers there", Hint: "Remove the server and add it again if you have set it up anew."}
 	}
-	return stagesEnd{Error: e, Details: hide(err.Error())}
+	return stagesEnd{Error: e, Details: hide(strings.TrimSpace(note + "\n" + err.Error()))}
 }
 
 // installError says in plain words why an agent could not be installed.

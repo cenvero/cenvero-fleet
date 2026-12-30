@@ -24,7 +24,7 @@ fleet server add web-01 192.0.2.10 --mode direct --port 2222
 
 - the controller dials the agent as an SSH client
 - the agent runs an SSH server on the fleet port (default 2222)
-- host keys are TOFU-pinned in the controller `known_hosts` on first connect, once the agent has accepted the controller's key; subsequent connects match silently (see [Host-key pins](#host-key-pins))
+- the agent's host key is pinned in the controller `known_hosts`: by the installation, or, for an agent installed by hand, on first connect, once the agent has accepted the controller's key; subsequent connects match silently (see [Host-key pins](#host-key-pins))
 - live RPCs for services, logs, metrics, firewall, and ports run over that session
 - a controller process keeps one pooled SSH connection per server and multiplexes RPC channels
   (including file-transfer streams) over it; pooled connections are probed with SSH keepalives
@@ -129,7 +129,16 @@ working during an upgrade.
 The controller keeps the agents' host keys in `keys/known_hosts`; each check reads the file again under
 a lock (`known_hosts.lock`, next to it).
 
-- **A changed key is refused.** Check the new fingerprint on the server itself, then accept exactly that
+- **The installation pins the key.** After `server add` or `server bootstrap` (or *New server* in the apps) has started
+  the agent, the server reports the agent's host key over the same SSH connection, and only that agent is accepted from the
+  first connection on. `server bootstrap` shows it as `agent_host_key`.
+- **Not confirmed.** An agent installed by hand, or an `--agent-binary` from before this release, reports nothing. Then the
+  first agent that answers at the address is pinned, and the installation says so. To be sure, compare
+  the key with the one the server has: `fleet-agent host-key --host-key FILE` prints it, with the file the agent is started
+  with (`/var/lib/cenvero-fleet-agent/ssh_host_ed25519_key` after an installation by Fleet).
+- **A changed key is refused.** An installation does not replace a key that is pinned already either: it says which key the
+  new agent has, and with which command to accept it. The exception is a server whose own changed SSH host key you have
+  checked and accepted in the same command. Check the new fingerprint on the server itself, then accept exactly that
   key: `fleet server reconnect web-01 --accept-new-host-key=SHA256:…` (with the `=`). Without a
   fingerprint the flag accepts whatever key is presented, with a warning.
 - **A line that can't be read** blocks the server it names. Fix or remove the line, or re-pin the key.

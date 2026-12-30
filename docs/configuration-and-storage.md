@@ -54,6 +54,7 @@ Typical layout (shown for `~/.cenvero-fleet`):
 │   ├── update-manifest-state.json ← the newest release manifest accepted, so an older one is refused
 │   ├── agent-sync.json    ← schedule and last result of the automatic agent sync
 │   ├── key-rotation.json  ← only while a key rotation is unfinished
+│   ├── key-migration.json ← only while the move to a new controller key is unfinished: the servers still to be moved, and since when
 │   ├── key-rotation-skipped.json ← servers `key rotate --skip-unreachable` left out
 │   ├── backups.json       ← which backups were made, and the schedule for more
 │   ├── helpers.json       ← sums of the files `fleet skill` has written, to tell when somebody changed one

@@ -122,7 +122,7 @@ func CollectNotices(configDir string) []Notice {
 		notices = append(notices, Notice{
 			ID: "key-migration", Severity: NoticeWarning,
 			Title:  "The move to the post-quantum controller key is not finished",
-			Detail: "The previous key is still offered to servers and authorized on them. Update the agents of the servers still pending ('fleet sync-agent') or fix their errors; the migration continues by itself (the background helper re-runs it hourly, or run 'fleet key migrate') and retires the previous key as soon as every server has the new one. Installing a direct-mode agent on a post-quantum controller also installs a classical key next to the post-quantum one and records it as the previous key until that agent is shown to accept the post-quantum key alone, so this notice can appear after an install and then clears by itself.",
+			Detail: keyMigrationHeldUp(configDir, cfg.Crypto.PreviousPrimaryKey, time.Now()) + "The previous key is still offered to servers and authorized on them. Update the agents of the servers still pending ('fleet sync-agent') or fix their errors; the migration continues by itself (the background helper re-runs it hourly, or run 'fleet key migrate') and retires the previous key as soon as every server has the new one. Installing a direct-mode agent on a post-quantum controller also installs a classical key next to the post-quantum one and records it as the previous key until that agent is shown to accept the post-quantum key alone, so this notice can appear after an install and then clears by itself.",
 			Fix:    "fleet key migrate",
 		})
 	}

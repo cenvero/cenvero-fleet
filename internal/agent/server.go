@@ -19,7 +19,6 @@ import (
 	"syscall"
 	"time"
 
-	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
 	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/pkg/proto"
@@ -208,11 +207,8 @@ type Server struct {
 
 // serverConfig is the SSH configuration of the direct-mode listener.
 func (s Server) serverConfig() (*ssh.ServerConfig, error) {
-	signer, err := fleetcrypto.EnsureEd25519Signer(s.HostKeyPath)
+	signer, err := hostSigner(s.HostKeyPath)
 	if err != nil {
-		return nil, err
-	}
-	if err := fleetcrypto.CheckHostKeyType(s.HostKeyPath, signer); err != nil {
 		return nil, err
 	}
 	if s.AuthorizedKeysPath == "" {

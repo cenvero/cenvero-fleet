@@ -4,6 +4,7 @@
 package appapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -151,6 +152,14 @@ func TestAddServer(t *testing.T) {
 		req.Progress(core.InstallCopy)
 		time.Sleep(20 * time.Millisecond)
 		req.Progress(core.InstallStart)
+		var key bytes.Buffer
+		cmd := agent.NewRootCommand()
+		cmd.SetArgs([]string{"host-key", "--host-key", server.HostKeyPath})
+		cmd.SetOut(&key)
+		if err := cmd.Execute(); err != nil {
+			return err
+		}
+		req.Output([]byte("fleet-agent-host-key-begin\n" + key.String() + "fleet-agent-host-key-end\n"))
 		return nil
 	}
 	id := want[struct{ ID string }](t, h, "POST", path, request).ID
@@ -162,6 +171,9 @@ func TestAddServer(t *testing.T) {
 		if !strings.Contains(strings.Join(steps, "\n"), want) {
 			t.Errorf("missing %q in %q", want, steps)
 		}
+	}
+	if last := steps[len(steps)-1]; last != "answer done: The agent answers" {
+		t.Errorf("with an agent that the installation confirmed: %q", last)
 	}
 	got := want[struct {
 		State  string
@@ -227,9 +239,10 @@ func TestSetUpAgain(t *testing.T) {
 	daemon.BootstrapExecutor = i
 	h := newHarnessOn(t, daemon, withTimes(quick))
 	const add, setup = "/api/app/servers/add", "/api/app/servers/setup"
-	do := func(path string, request m) stagesEnd {
+	var steps []string
+	do := func(path string, request m) (end stagesEnd) {
 		t.Helper()
-		_, end := h.awaitStages(t, add, want[struct{ ID string }](t, h, "POST", path, request).ID)
+		steps, end = h.awaitStages(t, add, want[struct{ ID string }](t, h, "POST", path, request).ID)
 		return end
 	}
 	record := func() core.ServerRecord {
@@ -250,6 +263,9 @@ func TestSetUpAgain(t *testing.T) {
 	h.refused(t, "POST", add, m{"name": "web", "address": "127.0.0.1", "port": 2022, "agent_port": 2022}, 400, "bad-request")
 	if end := do(add, m{"name": "web", "address": "127.0.0.1", "user": "ada", "port": 2022, "password": "x", "sudo": true, "agent_port": before}); !end.OK || record().Port != before {
 		t.Fatalf("%+v, %+v, port %d", end, end.Error, record().Port)
+	}
+	if last := steps[len(steps)-1]; !strings.HasSuffix(last, "could not confirm its identity") {
+		t.Errorf("with an installation that reported no key: %q", last)
 	}
 
 	h.refused(t, "POST", setup, m{"name": "nobody"}, 404, "unknown-server")

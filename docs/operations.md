@@ -220,6 +220,9 @@ and re-running it restarts the agent. What it needs and does:
   RSA host key), is refused.
 - **It must stay up.** The new agent has to run on the target and stay active for a few seconds. When
   a step fails, the previous agent is put back.
+- **The agent's identity** is confirmed: the server reports the agent's host key over the SSH connection of the
+  installation, and Fleet pins it before it connects to the agent. When that is not possible, such as with an older
+  `--agent-binary`, a note says so (see [Host-key pins](transport-modes.md#host-key-pins)).
 - **Reverse mode:** give the address agents can reach with `--controller`; a loopback address is never
   used as the default. `--ttl` sets how long an enrolment token minted here stays valid.
 - `server bootstrap` uses `sudo` on the target unless you pass `--sudo=false`; `server add` uses it

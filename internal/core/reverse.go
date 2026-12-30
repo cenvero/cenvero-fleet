@@ -1378,10 +1378,9 @@ func (a *App) generateControlToken() (string, error) {
 	// whole string as an opaque token, as they always have.
 	token := controlTokenMutualAuthPrefix + hex.EncodeToString(raw) + controlTokenBoundSuffix
 	tokenPath := a.controlTokenPath()
-	if err := os.MkdirAll(filepath.Dir(tokenPath), 0o750); err != nil {
-		return "", fmt.Errorf("create data dir for control token: %w", err)
-	}
-	if err := os.WriteFile(tokenPath, []byte(token), 0o600); err != nil {
+	// Replaced, not written into: a file that is there already may be open to
+	// others, or be a link.
+	if err := fsx.WritePrivate(tokenPath, []byte(token)); err != nil {
 		return "", fmt.Errorf("write control token: %w", err)
 	}
 	return token, nil

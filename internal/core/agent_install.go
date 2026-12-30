@@ -304,6 +304,7 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 		StagingDir:           cfg.stagingDir,
 		Progress:             a.InstallProgress,
 	}
+	identity := a.expectAgent(&req, server, agentPort)
 	err = executor.Bootstrap(ctx, req)
 	if direct {
 		if keepErr := a.keepAgentInstallBridgeKey(context.WithoutCancel(ctx), installKeys); keepErr != nil && err == nil {
@@ -312,6 +313,9 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 	}
 	if err != nil {
 		return fmt.Errorf("agent install: %w", err)
+	}
+	if direct {
+		identity.settle() // before anything connects to the agent
 	}
 
 	install.Managed = true

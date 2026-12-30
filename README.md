@@ -19,7 +19,7 @@ Today the repository includes:
 
 - A controller binary with a Cobra CLI and a live Bubble Tea operations dashboard
 - A remote agent binary with direct and reverse SSH transport support
-- Direct-mode and reverse-mode session handling with TOFU host-key pinning
+- Direct-mode and reverse-mode session handling with host-key pinning, from the installation of the agent on
 - Persistent shell sessions that survive network drops with automatic reconnect (3 retries, 5 s gap)
 - Live service, logs, metrics, firewall, and port RPCs
 - Secure file manager with chunked, parallel, checksummed, resumable transfers over the same SSH channel — CLI (`fleet file`), dual-pane TUI (`fleet files`), and a localhost web GUI (`fleet file ui`)

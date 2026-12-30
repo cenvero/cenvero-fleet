@@ -557,6 +557,11 @@ func (a *App) migrateToPostQuantumKeyLocked(ctx context.Context, progress io.Wri
 	}
 
 	result.Complete = len(result.PendingAgentUpdate) == 0 && len(result.Failed) == 0
+	if ctx.Err() == nil { // a run that was stopped says nothing about the rest
+		if err := noteKeyMigrationWaiting(a.ConfigDir, cc.PreviousPrimaryKey, result, time.Now()); err != nil {
+			say("Which servers still need the previous key could not be recorded: %v", err)
+		}
+	}
 	if !result.Complete {
 		say("%d server(s) still depend on the previous key, so it is not retired yet. Update their agents ('fleet sync-agent')", len(result.PendingAgentUpdate)+len(result.Failed))
 		say("or fix the errors above. The migration continues where it stopped, and the previous key is retired as soon as")
@@ -741,6 +746,7 @@ func (a *App) retirePreviousControllerKeyLocked(ctx context.Context, progress io
 	}); err != nil {
 		return result, err
 	}
+	_ = forgetKeyMigrationWaiting(a.ConfigDir)
 	result.Complete = true
 	result.OldKeyRetired = true
 	say("The previous key is no longer authorized on any direct-mode server and is no longer offered.")

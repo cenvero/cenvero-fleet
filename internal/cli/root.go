@@ -1509,6 +1509,13 @@ func resolveHostKeyPromptExpecting(cmd *cobra.Command, autoAccept bool, expected
 	return resolveHostKeyPrompt(cmd, autoAccept)
 }
 
+// printInstallNote prints what App.InstallNote is told, apart from the result.
+func printInstallNote(cmd *cobra.Command) func(string) {
+	return func(text string) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "note: %s\n", safetext.Terminal(text, false))
+	}
+}
+
 // Replaceable in tests.
 var (
 	stdinIsTerminal      = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
@@ -1834,6 +1841,8 @@ func newServerCommand(configDir *string) *cobra.Command {
 				// --accept-new-host-key we re-pin automatically; on a terminal we ask.
 				app.HostKeyChangedPrompt = resolveHostKeyPromptExpecting(cmd, acceptHostKey, expectedHostKey)
 				app.ExpectedHostKey = expectedHostKey
+				app.HostKeyChangeUnseen = acceptHostKey && expectedHostKey == ""
+				app.InstallNote = printInstallNote(cmd)
 				installCtx, stopInstall := signal.NotifyContext(cmd.Context(), os.Interrupt)
 				defer stopInstall()
 				installErr := app.AutoInstallAgentContext(installCtx, name, loginUser, loginKey, loginPassword, lp, useSudo)
@@ -2128,6 +2137,8 @@ If the server is unreachable or credentials have changed, use one of:
 			// given), prompts (y/N) on a terminal, else fail-closed.
 			app.HostKeyChangedPrompt = resolveHostKeyPromptExpecting(cmd, acceptHost, expectedHost)
 			app.ExpectedHostKey = expectedHost
+			app.HostKeyChangeUnseen = acceptHost && expectedHost == ""
+			app.InstallNote = printInstallNote(cmd)
 
 			result, err := app.BootstrapServer(args[0], core.BootstrapOptions{
 				LoginUser:         bootstrapLoginUser,

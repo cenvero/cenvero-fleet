@@ -9,12 +9,14 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/cenvero/fleet/internal/testutil"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/update"
 	"github.com/cenvero/fleet/pkg/proto"
@@ -143,5 +145,34 @@ func TestReverseChildChannelFailureClosesAndRetiresConnection(t *testing.T) {
 	}
 	if _, err := hub.Status("edge"); err == nil {
 		t.Fatal("failed reverse connection remained registered")
+	}
+}
+
+// A token file that is there already may be open to others or lead elsewhere, so it
+// is replaced and not written into.
+func TestControlTokenReplacesTheFile(t *testing.T) {
+	testutil.NeedPOSIXShell(t) // links and permissions as on Unix
+	app := lifecycleApp(t)
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.WriteFile(elsewhere, []byte("mine"), 0o644); err != nil { // #nosec G306 -- of this test
+		t.Fatal(err)
+	}
+	path := app.controlTokenPath()
+	if err := os.Symlink(elsewhere, path); err != nil {
+		t.Fatal(err)
+	}
+	token, err := app.generateControlToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the token file is %v, %v", info, err)
+	}
+	if data, _ := os.ReadFile(elsewhere); string(data) != "mine" {
+		t.Error("the token was written through the link")
+	}
+	if got, err := readControlTokenFile(path); err != nil || got != token {
+		t.Errorf("read back: %v, same = %v", err, got == token)
 	}
 }

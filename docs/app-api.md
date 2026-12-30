@@ -597,7 +597,7 @@ being added right now).
 | `connect` | Fleet signs in |
 | `install` | The server gets the agent, with its signatures checked |
 | `start` | It is put in place and started |
-| `answer` | Fleet waits for its answer |
+| `answer` | Fleet waits for its answer. Its `summary` says so when the installation could not confirm the agent's identity |
 
 Codes of a failure: `sign-in-failed`, `unreachable` (nothing answers at the address and port), `bad-key`, `host-key-changed`, `not-allowed` (the user
 may not install software), `unsupported` (no systemd), `download-failed`, `no-answer` (the agent runs, but a firewall is in the way), `failed`,

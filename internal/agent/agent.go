@@ -244,6 +244,7 @@ func NewRootCommand() *cobra.Command {
 			})
 		},
 	})
+	root.AddCommand(newHostKeyCommand(&hostKeyPath))
 	if undo := newUndoEditCommand(); undo != nil {
 		root.AddCommand(undo)
 	}

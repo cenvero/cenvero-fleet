@@ -388,6 +388,11 @@ Read this list before you upgrade if scripts call `fleet`.
   read blocks its server, and a key is pinned only after the agent has accepted the
   controller. `server reconnect --accept-new-host-key=SHA256:…` accepts exactly the key you
   checked.
+- **New agents are known from the start.** `server add`, `server bootstrap` and the apps take over the agent's host key
+  while they install it, so the first connection already accepts only that agent. A note says so when that is not
+  possible, as with an older agent program. `fleet-agent host-key` prints the key.
+- **Servers that hold up the change of the controller key** are named by `fleet errors` after three days, because the
+  old key stays valid on all servers until the last one has the new key.
 - **Enrolment tokens** expire (7 days by default) and are spent only by an agent that proves it
   holds its key.
 - **The control socket** proves both ends to each other, bound to the address dialled, and

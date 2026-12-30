@@ -393,6 +393,9 @@ type BootstrapResult struct {
 	ControllerAddress string         `json:"controller_address,omitempty"`
 	ServiceName       string         `json:"service_name"`
 	Executed          bool           `json:"executed"`
-	ServiceUnit       string         `json:"service_unit"`
-	Script            string         `json:"script"`
+	// AgentHostKey is the fingerprint of the agent's key when the installation
+	// confirmed it.
+	AgentHostKey string `json:"agent_host_key,omitempty"`
+	ServiceUnit  string `json:"service_unit"`
+	Script       string `json:"script"`
 }
