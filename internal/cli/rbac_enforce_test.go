@@ -1261,6 +1261,16 @@ func TestCommandOnlyTokenBackstop(t *testing.T) {
 		}
 	}
 
+	// The web file manager reaches the files of the controller's user, so no scoped
+	// token opens it, whatever else it may do.
+	files, err := store.Create(core.Token{Name: "files", AllowCommands: []string{"file"}, DestructiveAllowed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, code := runFleetBin(bin, nil, "--config-dir", dir, "--token", files.ID, "file", "ui", "--open", "no", "--addr", "127.0.0.1:0"); code != 1 || !strings.Contains(out, "cannot open the web file manager") {
+		t.Errorf("file ui: exit %d, output %q", code, out)
+	}
+
 	// Positive control: `status` is an allowed safe-local command and must NOT be
 	// denied by the backstop.
 	out, code := run("status")

@@ -82,7 +82,7 @@ func newSyncCommand(configDir *string) *cobra.Command {
 				return err
 			}
 
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 			defer stop()
 			// The pass in progress stops at the next file boundary; restore
 			// the default handler so a second Ctrl-C ends the process at once.

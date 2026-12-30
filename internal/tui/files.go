@@ -4,6 +4,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -28,8 +29,9 @@ import (
 //
 // app comes from the caller, which knows who is acting (the audit log names
 // them), and belongs to RunFiles from here on: it is closed on the way out,
-// except while a transfer the operator chose to abandon still uses it.
-func RunFiles(app *core.App, servers ...string) error {
+// except while a transfer the operator chose to abandon still uses it. It ends
+// with ctx.
+func RunFiles(ctx context.Context, app *core.App, servers ...string) error {
 	workers := &transferWorkers{}
 	defer closeAfterTransfers(app, workers)
 
@@ -73,7 +75,7 @@ func RunFiles(app *core.App, servers ...string) error {
 	if len(unreadable) > 0 {
 		m.setStatus(levelWarn, unreadableServersText(unreadable))
 	}
-	final, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
+	final, err := tea.NewProgram(m, tea.WithContext(ctx), tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
 	if fm, ok := final.(filesModel); ok {
 		for _, line := range fm.unfinishedTransfers() {
 			fmt.Fprintln(os.Stderr, line)

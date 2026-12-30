@@ -4,6 +4,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -76,6 +77,8 @@ const (
 
 // DashboardOptions configures RunDashboardWithOptions.
 type DashboardOptions struct {
+	// Context ends the dashboard; nil lasts as long as somebody uses it.
+	Context context.Context
 	// ConfigDir is the controller configuration directory.
 	ConfigDir string
 	// Token is the RBAC token id the dashboard was launched with (--token or
@@ -241,12 +244,16 @@ func RunDashboardWithOptions(opts DashboardOptions) error {
 	dark := dashTerminalIsDark(os.Getenv, lipgloss.HasDarkBackground)
 	exe, _ := os.Executable()
 
+	ctx := opts.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	rt := newDashRuntime(loader, dark, exe, opts.Token, app.ConfigDir)
 	m := newDashboardModel(rt, opts.Interval)
 	m.lastStart = time.Now() // the initial load (Init) counts as the first refresh
 	// Cell-motion mouse mode: clicks, wheel and drags only — plain pointer
 	// movement does not generate an event (and a frame) per cell.
-	_, err = tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
+	_, err = tea.NewProgram(m, tea.WithContext(ctx), tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
 	return err
 }
 

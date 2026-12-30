@@ -84,6 +84,10 @@ type Server struct {
 	// authorizer, when set, applies the RBAC token the UI was launched with
 	// to reads the UI performs beyond file management (the Fleet overview).
 	authorizer func(command string) error
+	// tokenCheck, when set, looks again at the RBAC token the UI was launched
+	// with (see SetTokenCheck), and end ends the UI with the reason.
+	tokenCheck func() (over bool, err error)
+	end        context.CancelCauseFunc
 	// operator is the audit attribution for actions the UI records itself.
 	operator string
 	// console, when set, powers the Control view (see console.go).
@@ -155,6 +159,34 @@ func (s *Server) SetToken(token string) error {
 // equivalent to ("server", "alerts", "tag") and returns an error to deny it.
 func (s *Server) SetCommandAuthorizer(fn func(command string) error) { s.authorizer = fn }
 
+// SetTokenCheck has the UI look at the RBAC token it was launched with on every
+// request, and now and then without one for the streams that go on. fn says whether
+// the token no longer counts, which ends the UI, or that nobody can tell, which only
+// refuses the request.
+func (s *Server) SetTokenCheck(fn func() (over bool, err error)) { s.tokenCheck = fn }
+
+// tokenCheckInterval is how often that is without a request. A var, so that tests
+// can shorten it.
+var tokenCheckInterval = 2 * time.Second
+
+// tokenStillCounts is SetTokenCheck's fn. It ends the session once the token is over.
+func (s *Server) tokenStillCounts() error {
+	if s.tokenCheck == nil {
+		return nil
+	}
+	over, err := s.tokenCheck()
+	if over {
+		s.rotateToken()
+		if s.end != nil {
+			s.end(sessionOver{err})
+		}
+	}
+	return err
+}
+
+// sessionOver is why the UI ended itself.
+type sessionOver struct{ error }
+
 // SetOperator sets the audit-log operator label (e.g. "token:<name>") used for
 // entries the web UI writes itself.
 func (s *Server) SetOperator(op string) { s.operator = strings.TrimSpace(op) }
@@ -180,10 +212,27 @@ func (s *Server) TokenURL(l net.Listener) string { return BaseURL(l) + "?t=" + s
 
 // Serve serves the UI on listener until ctx is done, then lets requests in
 // flight finish and stops what the browser started (command runs,
-// terminals). onReady, when non-nil, runs once the server accepts
+// terminals). It returns why when the UI ended itself (see SetTokenCheck). onReady, when non-nil, runs once the server accepts
 // connections.
 func (s *Server) Serve(ctx context.Context, listener net.Listener, onReady func()) error {
+	ctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
+	s.end = end
 	s.baseCtx = ctx
+	if s.tokenCheck != nil {
+		go func() {
+			tick := time.NewTicker(tokenCheckInterval)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+					_ = s.tokenStillCounts()
+				}
+			}
+		}()
+	}
 	s.activity.last.Store(time.Now().UnixNano())
 	srv := s.httpServer()
 	// Serve returns as soon as Shutdown starts, but Shutdown is what lets
@@ -222,6 +271,10 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener, onReady func(
 	// interrupted, so they get a bounded wait.
 	s.bg.stop(backgroundStopGrace)
 	if err == http.ErrServerClosed {
+		var over sessionOver
+		if errors.As(context.Cause(ctx), &over) {
+			return over.error
+		}
 		return nil
 	}
 	return err
@@ -634,6 +687,10 @@ func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
 		// could still try a blind POST.
 		if r.Method == http.MethodPost && (!originLoopback(r) || !originMatchesHost(r)) {
 			http.Error(w, "forbidden: bad origin", http.StatusForbidden)
+			return
+		}
+		if err := s.tokenStillCounts(); err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
 		next(w, r)

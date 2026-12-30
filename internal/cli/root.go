@@ -204,6 +204,7 @@ func NewRootCommand() *cobra.Command {
 				return withoutHelper(cmd, configDir)
 			}
 			ensureHelper(cmd, configDir, tokenID)
+			followToken(cmd, configDir)
 			return nil
 		},
 		// Runs only after a command's RunE succeeded (cobra skips it on error).
@@ -653,6 +654,12 @@ func enforceToken(cmd *cobra.Command, configDir, tokenFlag string) error {
 			// (The RBAC v1 backstop below denies it too; this states the rule.)
 			fmt.Fprintf(cmd.ErrOrStderr(), "denied: a scoped token cannot run 'audit %s' (the audit log is for an operator)\n", sub)
 			AuditDeniedHardExit(configDir, token.Name, fmt.Sprintf("audit %s (scoped token may not verify or reseal the audit log)", sub))
+			os.Exit(1)
+		case commandSecurityPath(cmd) == "file ui":
+			// Its local side is every file of the controller's user, and whoever
+			// may write those can do everything else, too.
+			fmt.Fprintln(cmd.ErrOrStderr(), "denied: a scoped token cannot open the web file manager, which reaches the files of the controller's user; use `fleet file list`, `fleet file upload` and `fleet file download`")
+			AuditDeniedHardExit(configDir, token.Name, "file ui (scoped token may not open the web file manager)")
 			os.Exit(1)
 		case top == "token":
 			// Any token mutation beyond create/revoke (already handled above).
@@ -1256,7 +1263,7 @@ func newDashboardCommand(configDir *string) *cobra.Command {
 			"  FLEET_THEME=light fleet dashboard",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// Dashboard actions re-run this binary; hand them the verified token.
-			return tui.RunDashboardWithOptions(tui.DashboardOptions{ConfigDir: *configDir, Token: resolveTokenID(cmd)})
+			return tui.RunDashboardWithOptions(tui.DashboardOptions{Context: cmd.Context(), ConfigDir: *configDir, Token: resolveTokenID(cmd)})
 		},
 	}
 }
@@ -1282,7 +1289,7 @@ func newFilesCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return tui.RunFiles(app, args...)
+			return tui.RunFiles(cmd.Context(), app, args...)
 		},
 	}
 }
@@ -1305,7 +1312,7 @@ func newFileManagerCommand(configDir *string) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return tui.RunFiles(app, args...)
+			return tui.RunFiles(cmd.Context(), app, args...)
 		},
 	}
 	cmd.AddCommand(newUICommand(configDir))
@@ -5605,8 +5612,13 @@ func newSSHCommand(configDir *string) *cobra.Command {
 			if isatty.IsCygwinTerminal(os.Stdin.Fd()) {
 				fmt.Fprintln(cmd.ErrOrStderr(), "note: this window is not a Windows console, so the remote terminal can't follow its size; use Windows Terminal, or run: winpty fleet ssh "+args[0])
 			}
-			err = app.RunSSHSession(args[0], cmd.OutOrStdout())
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+			defer stop()
+			err = app.RunSSHSessionContext(ctx, args[0], cmd.OutOrStdout())
 			_ = app.Close()
+			if ended := endedByToken(cmd.Context(), nil); ended != nil {
+				return ended
+			}
 			// Exit with the remote shell's status, as ssh(1) does.
 			var exitErr *core.RemoteExitError
 			if errors.As(err, &exitErr) {

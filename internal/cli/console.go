@@ -65,7 +65,7 @@ func newConsoleCommand(configDir *string) *cobra.Command {
 			"your browser. It has the fleet overview, the file manager, the Control view\n" +
 			"(run fleet commands) and the Terminal view (shells on direct-mode servers).\n" +
 			"Control and Terminal act with this invocation's authority: turn them off with\n" +
-			"--control=false / --terminal=false, or bound them with a scoped --token.\n\n" +
+			"--control=false / --terminal=false. A scoped token cannot start it.\n\n" +
 			"On a terminal it shows a panel: open it in the browser, show the access link,\n" +
 			"keep it running in the background, or stop it. A background console stops by\n" +
 			"itself after an hour without use and after 8 hours at most (30 minutes and 1\n" +
@@ -116,7 +116,8 @@ func newUICommand(configDir *string) *cobra.Command {
 			"              the same token, policy and audit as the CLI. Commands that reach\n" +
 			"              the controller's keys, tokens or secrets stay terminal-only.\n" +
 			"  --terminal  the Terminal view opens `fleet ssh` shells on direct-mode servers.\n" +
-			"Launch the UI with a scoped --token to bound what those views can do.",
+			"A scoped token cannot open the file manager: it reaches the files of the user it\n" +
+			"runs as. Give such a token `fleet file list`, `upload` and `download`.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = true
@@ -224,6 +225,9 @@ func newConsoleServer(cmd *cobra.Command, app *core.App, control, terminal bool,
 	}
 	if authz := uiCommandAuthorizer(cmd, app.ConfigDir); authz != nil {
 		srv.SetCommandAuthorizer(authz)
+	}
+	if check := tokenCheck(cmd, app.ConfigDir); check != nil {
+		srv.SetTokenCheck(check)
 	}
 	// The Control view runs non-interactive fleet commands as children of this
 	// binary, pinned to this config dir and to the token the UI was launched

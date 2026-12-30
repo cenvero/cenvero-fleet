@@ -76,7 +76,7 @@ func newTunnelCommand(configDir *string) *cobra.Command {
 				return fmt.Errorf("listen on %s: %w", localAddr, err)
 			}
 
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			// A second Ctrl-C ends fleet at once.
 			context.AfterFunc(ctx, stop)

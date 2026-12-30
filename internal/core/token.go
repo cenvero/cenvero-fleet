@@ -99,6 +99,16 @@ func TokenRefusal(err error) string {
 	return "denied: unknown or revoked token"
 }
 
+// ErrTokenUnknown: there is no such token, or not any more.
+var ErrTokenUnknown = errors.New("token not found")
+
+// TokenOver reports whether Get has refused a token for good, and not because the
+// tokens could not be read.
+func TokenOver(err error) bool {
+	var expired *TokenExpiredError
+	return errors.Is(err, ErrTokenUnknown) || errors.As(err, &expired)
+}
+
 // expired returns an error once the token's time is over.
 func (t Token) expired(now time.Time) error {
 	if t.Expires.IsZero() || now.Before(t.Expires) {
@@ -375,7 +385,7 @@ func (s *TokenStore) Get(id string) (Token, error) {
 	}
 	t, ok := doc.Tokens[hashTokenID(id)]
 	if !ok {
-		return Token{}, fmt.Errorf("token not found")
+		return Token{}, ErrTokenUnknown
 	}
 	return t, t.expired(time.Now())
 }

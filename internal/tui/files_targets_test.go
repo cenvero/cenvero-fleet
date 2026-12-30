@@ -612,7 +612,7 @@ func TestUnreadableServerRecordIsNotAnUnknownServer(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "db-01.toml"), []byte("this is = = not toml"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := RunFiles(app, "db-01"); err == nil || !strings.Contains(err.Error(), "db-01.toml is unreadable") {
+	if err := RunFiles(t.Context(), app, "db-01"); err == nil || !strings.Contains(err.Error(), "db-01.toml is unreadable") {
 		t.Fatalf("RunFiles = %v", err)
 	}
 }
