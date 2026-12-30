@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cenvero/fleet/internal/safetext"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -108,7 +109,7 @@ func RunExecStream(ctx context.Context, conn ssh.Conn, spec ExecStreamSpec, stdi
 		if rejected.Reason == ssh.UnknownChannelType {
 			return 0, ErrExecStreamUnsupported
 		}
-		return 0, &ExecRefusedError{Message: rejected.Message}
+		return 0, refusedExec(rejected.Message)
 	}
 	if _, err := channel.SendRequest(ExecStartRequest, false, nil); err != nil {
 		_ = channel.Close()
@@ -185,7 +186,7 @@ func pumpExec(ctx context.Context, channel ssh.Channel, input *execInput, reques
 			case ExecErrorRequest:
 				var failure ExecStreamError
 				_ = ssh.Unmarshal(req.Payload, &failure)
-				refused = &ExecRefusedError{Message: failure.Message}
+				refused = refusedExec(failure.Message)
 			}
 			if known || refused != nil {
 				select {
@@ -284,7 +285,7 @@ func RunLegacyExecStream(ctx context.Context, conn ssh.Conn, spec ExecStreamSpec
 		case rejected.Reason == ssh.UnknownChannelType:
 			return 0, ErrExecStreamUnsupported
 		}
-		return 0, &ExecRefusedError{Message: rejected.Message}
+		return 0, refusedExec(rejected.Message)
 	}
 	refuse := func(err error) (int, error) {
 		go ssh.DiscardRequests(requests)
@@ -416,4 +417,13 @@ func (f *markerFilter) flush() {
 		_, _ = f.w.Write(f.held)
 		f.held = nil
 	}
+}
+
+// maxRefusalText bounds what an agent says about a refusal.
+const maxRefusalText = 2048
+
+// refusedExec is an agent's refusal. Its words are the server's: nothing of them
+// drives a terminal, and they do not go on for ever.
+func refusedExec(message string) *ExecRefusedError {
+	return &ExecRefusedError{Message: safetext.Bound(safetext.Terminal(safetext.Bound(message, maxRefusalText), true), maxRefusalText)}
 }

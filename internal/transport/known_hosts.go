@@ -427,7 +427,14 @@ func NewTOFUHostKeyCallback(path string, forceReplace bool, state *HostKeyState)
 //   - Shows the fingerprint when pinning a new host
 //   - Prompts via promptFn when an existing host key changes; returns error if rejected
 func NewInteractiveHostKeyCallback(path string, promptFn func(hostname, oldFP, newFP string) bool, state *HostKeyState) (ssh.HostKeyCallback, error) {
-	p, err := newHostKeyPinner(path, false, "", state)
+	return NewExpectingHostKeyCallback(path, promptFn, "", state)
+}
+
+// NewExpectingHostKeyCallback is NewInteractiveHostKeyCallback for a host whose
+// fingerprint the operator has verified and given: nothing else is pinned for one that
+// was never seen, either, and no password is sent to it.
+func NewExpectingHostKeyCallback(path string, promptFn func(hostname, oldFP, newFP string) bool, expected string, state *HostKeyState) (ssh.HostKeyCallback, error) {
+	p, err := newHostKeyPinner(path, false, expected, state)
 	if err != nil {
 		return nil, err
 	}
@@ -445,7 +452,11 @@ func NewInteractiveHostKeyCallback(path string, promptFn func(hostname, oldFP, n
 			case hostKeyMatches:
 				return p.apply(pinNone, hostname, key)
 			case hostKeyUnknown:
-				// New host — TOFU pin
+				// New host — TOFU pin, unless another key was expected
+				if err := p.checkExpected(normalized, key, nil); err != nil {
+					p.setOutcome("rejected")
+					return err
+				}
 				return p.apply(pinAppend, hostname, key)
 			default:
 				changed = keyErr

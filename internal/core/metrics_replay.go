@@ -141,7 +141,9 @@ func (h *ReverseHub) replayMetricsPage(serverName string, call func(context.Cont
 	if response.Error != nil {
 		return 0, "", proto.MetricsSnapshot{}, false, fmt.Errorf("%s: %s", response.Error.Code, response.Error.Message)
 	}
-	replay, err := proto.DecodePayload[proto.MetricsReplayResult](response.Payload)
+	// Refused before it is read: a hostile server can put millions of empty ones into an
+	// answer, and the daemon would run out of memory for all of them.
+	replay, err := proto.DecodeList[proto.MetricsReplayResult](response.Payload, metricsReplayMaxSnapshots)
 	if err != nil {
 		return 0, "", proto.MetricsSnapshot{}, false, err
 	}

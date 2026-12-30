@@ -28,6 +28,7 @@ import (
 
 	fleetcrypto "github.com/cenvero/fleet/internal/crypto"
 	"github.com/cenvero/fleet/internal/logs"
+	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/cenvero/fleet/internal/version"
 	"golang.org/x/crypto/ssh"
@@ -61,6 +62,10 @@ type BootstrapAgentRelease struct {
 	DestinationPath string
 }
 
+// maxRemoteErrorText bounds what is quoted of the output of a command that failed on a
+// server.
+const maxRemoteErrorText = 8 << 10
+
 type BootstrapRequest struct {
 	Address        string
 	Port           int
@@ -84,9 +89,11 @@ type BootstrapRequest struct {
 	// nil, the static AcceptNewHostKey behavior applies (refuse a changed key
 	// unless the flag forces a re-pin).
 	HostKeyChangedPrompt func(host, oldFP, newFP string) bool
-	AgentRelease         *BootstrapAgentRelease
-	Uploads              []BootstrapUpload
-	RunCommand           string
+	// ExpectedHostKey is App.ExpectedHostKey.
+	ExpectedHostKey string
+	AgentRelease    *BootstrapAgentRelease
+	Uploads         []BootstrapUpload
+	RunCommand      string
 	// StagingDir, when set, is a fresh directory the executor creates owner-only
 	// (mkdir -m 0700, failing if the name exists in any form) before uploading
 	// anything, and removes afterwards. Every upload and the agent release
@@ -262,6 +269,7 @@ func (a *App) BootstrapServer(name string, opts BootstrapOptions) (BootstrapResu
 		KnownHostsPath:       filepath.Join(a.ConfigDir, "keys", "bootstrap_known_hosts"),
 		AcceptNewHostKey:     resolved.acceptNewHostKey,
 		HostKeyChangedPrompt: a.HostKeyChangedPrompt,
+		ExpectedHostKey:      a.ExpectedHostKey,
 		RunCommand:           "/bin/sh " + shellQuote(resolved.tempScriptPath),
 		StagingDir:           resolved.stagingDir,
 	}
@@ -1006,8 +1014,8 @@ func bootstrapHostKeyAlgos() []string {
 func (e sshBootstrapExecutor) connect(ctx context.Context, req BootstrapRequest, authMethods []ssh.AuthMethod) (*ssh.Client, error) {
 	var hostKeyCallback ssh.HostKeyCallback
 	var err error
-	if req.HostKeyChangedPrompt != nil {
-		hostKeyCallback, err = transport.NewInteractiveHostKeyCallback(req.KnownHostsPath, req.HostKeyChangedPrompt, &transport.HostKeyState{})
+	if req.HostKeyChangedPrompt != nil || req.ExpectedHostKey != "" {
+		hostKeyCallback, err = transport.NewExpectingHostKeyCallback(req.KnownHostsPath, req.HostKeyChangedPrompt, req.ExpectedHostKey, &transport.HostKeyState{})
 	} else {
 		hostKeyCallback, err = transport.NewTOFUHostKeyCallback(req.KnownHostsPath, req.AcceptNewHostKey, &transport.HostKeyState{})
 	}
@@ -1396,6 +1404,7 @@ func runRemoteCommandCapture(ctx context.Context, client *ssh.Client, command st
 				detail = strings.TrimSpace(string(stdout))
 			}
 			if detail != "" {
+				detail = safetext.Bound(safetext.Terminal(detail, true), maxRemoteErrorText)
 				return stdout, stderr, fmt.Errorf("remote command failed: %s: %w", detail, runErr)
 			}
 			return stdout, stderr, runErr

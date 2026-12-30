@@ -449,6 +449,9 @@ func DecodePayload[T any](payload any) (T, error) {
 		if len(p) == 0 {
 			return decoded, nil
 		}
+		if err := checkElements(p); err != nil {
+			return decoded, err
+		}
 		if err := json.Unmarshal(p, &decoded); err != nil {
 			return decoded, fmt.Errorf("unmarshal payload: %w", err)
 		}

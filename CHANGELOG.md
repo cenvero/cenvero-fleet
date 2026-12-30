@@ -433,7 +433,14 @@ Read this list before you upgrade if scripts call `fleet`.
 - **Files of a scoped token** and of the web console's commands on this computer are checked once they are open, not only
   by their path.
 - **What a server answers** can't keep the controller busy: lists of ports, firewall rules, schedules and updates are read once and
-  have limits.
+  have limits. The elements of a list are counted before it is read, so that a small answer can't take much memory.
+- **Agents that connect to the controller** can't be kept out by one computer that opens many connections and never signs in. The
+  audit log says when connections were refused for that. IPv6 addresses are counted by network, on agents as well.
+- **`--accept-new-host-key=SHA256:…`** also counts on the first connection to a server. With another key nothing is pinned and no
+  password is sent.
+- **Automatic agent updates** try another server first when the first one did not come back on the new version, so that a single
+  broken server can't hold back the others. When a second one fails, the update waits.
+- **Error messages** that quote a server are cleaned before they are printed, as other output is.
 - **Secrets with several lines** are hidden line by line in all output.
 - **Weak SSH algorithms.** SHA-1 key exchange and SHA-1 signatures are refused.
 - **Archives.** Extraction honours the umask and refuses links, special files, paths outside the

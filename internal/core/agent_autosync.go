@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -195,6 +196,9 @@ type AgentSyncState struct {
 	// that target changes, rather than re-delivering the same binary every
 	// hour; it is dropped once the agent reports the new version.
 	Pending map[string]string `json:"pending,omitempty"`
+	// CanaryFailed maps the servers that did not take an update as the canary to its
+	// version (see canaryOrder).
+	CanaryFailed map[string]string `json:"canary_failed,omitempty"`
 }
 
 // ReadAgentSyncState returns the stored state, or a zero state when there is
@@ -534,6 +538,7 @@ func (a *App) autoSyncRollout(ctx context.Context, plan autoSyncPlan, run agentU
 		names = append(names, server.Name)
 	}
 	sort.Strings(names)
+	names = canaryOrder(names, ReadAgentSyncState(a.ConfigDir).CanaryFailed, plan.want)
 	var notStarted []string
 	outcome, _ := RunCanaryRollout(CanaryRollout{
 		Servers: names,
@@ -614,6 +619,35 @@ func (a *App) autoSyncRollout(ctx context.Context, plan autoSyncPlan, run agentU
 	return result, outcome.Held
 }
 
+// canaryOrder puts names in the order in which they are tried as the canary for
+// version want. A server that failed as the canary is tried last: a single one that is
+// broken, or hostile, must not keep an update from all others for ever. When two of
+// them have failed, it is the version that is suspected: one of these stays the canary,
+// and no other server is touched until it passes.
+func canaryOrder(names []string, failed map[string]string, want string) []string {
+	bad := func(name string) bool { return failed[name] == want }
+	n := 0
+	for _, name := range names {
+		if bad(name) {
+			n++
+		}
+	}
+	if n == 0 {
+		return names
+	}
+	ordered := slices.Clone(names)
+	slices.SortStableFunc(ordered, func(a, b string) int {
+		if bad(a) == bad(b) {
+			return 0
+		}
+		if bad(a) == (n > 1) {
+			return -1
+		}
+		return 1
+	})
+	return ordered
+}
+
 // waitForAgentVersion polls name until its agent answers a fresh probe
 // reporting want, for up to agentAutoSyncCanaryWait (the update restarted it).
 func (a *App) waitForAgentVersion(ctx context.Context, name, want string) error {
@@ -643,9 +677,8 @@ func (a *App) waitForAgentVersion(ctx context.Context, name, want string) error 
 }
 
 // markCanaryFailed records a canary that did not come back: its result fails,
-// and its record goes back to the version it had, so the next run picks it as
-// the canary again (and is held again while it stays down) instead of taking
-// it for updated and trying the release on the next server.
+// and its record goes back to the version it had, so that the next run does not
+// take it for updated.
 func (a *App) markCanaryFailed(server ServerRecord, r *SyncAgentResult, cause error) {
 	r.Error = "canary: " + cause.Error()
 	previous := server.Observed.AgentVersion
@@ -716,6 +749,22 @@ func (a *App) recordAgentSync(opts AgentSyncOptions, serverNames []string, start
 				state.Pending[r.Server] = want
 			default:
 				delete(state.Pending, r.Server)
+			}
+		}
+		for name, version := range state.CanaryFailed {
+			if _, err := a.GetServer(name); version != want || err != nil {
+				delete(state.CanaryFailed, name)
+			}
+		}
+		for _, r := range result.Agents {
+			switch {
+			case r.Error == "":
+				delete(state.CanaryFailed, r.Server)
+			case len(info.held) > 0 && !r.NotSent: // the canary, as nothing else was tried
+				if state.CanaryFailed == nil {
+					state.CanaryFailed = map[string]string{}
+				}
+				state.CanaryFailed[r.Server] = want
 			}
 		}
 		a.prunePendingAgentSync(state.Pending)

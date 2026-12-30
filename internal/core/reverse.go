@@ -379,14 +379,16 @@ func (h *ReverseHub) Serve(ctx context.Context, listener net.Listener) error {
 	return acceptConns(ctx, listener, "reverse agents", func(conn net.Conn) {
 		// Bound concurrent pre-auth handshakes: drop (don't queue) excess
 		// connections so half-open floods can't exhaust goroutines/fds.
-		select {
-		case reverseHandshakeSlots <- struct{}{}:
-		default:
+		// Per source as well, so that one host can't take every slot and keep all
+		// agents out.
+		source := transport.SourceOf(conn.RemoteAddr())
+		if !reverseHandshakeSources.Acquire(source) {
 			_ = conn.Close()
+			h.auditRefusal("server.reverse.refused", "", fmt.Sprintf("remote=%s reason=too many connections that have not signed in", conn.RemoteAddr()))
 			return
 		}
 		go func() {
-			releaseHandshake := sync.OnceFunc(func() { <-reverseHandshakeSlots })
+			releaseHandshake := sync.OnceFunc(func() { reverseHandshakeSources.Release(source) })
 			defer releaseHandshake()
 			defer guardPanic("reverse agent connection")
 			// serveConnAfterAuth audits the failures worth an operator's
@@ -408,8 +410,13 @@ const reverseHandshakeTimeout = 20 * time.Second
 // goroutine + fd (and a private-key disk read) for up to reverseHandshakeTimeout.
 const maxConcurrentReverseHandshakes = 256
 
-// reverseHandshakeSlots is a counting semaphore buffered to the cap above.
-var reverseHandshakeSlots = make(chan struct{}, maxConcurrentReverseHandshakes)
+// maxReverseHandshakesPerSource is how many of them one host may have. It is higher
+// than on an agent (see its maxHandshakesPerSource), as the servers of one site come
+// from one address, and all at once when the controller has been away.
+const maxReverseHandshakesPerSource = 64
+
+// reverseHandshakeSources counts the handshakes in progress, by host and in all.
+var reverseHandshakeSources = transport.NewConnLimiter(maxConcurrentReverseHandshakes, maxReverseHandshakesPerSource)
 
 // reversePostAuthTimeout bounds the synchronous post-auth Hello so a peer that
 // completes auth but never answers can't pin the connection goroutine

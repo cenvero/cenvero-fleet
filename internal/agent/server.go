@@ -56,19 +56,7 @@ var handshakeSlots = make(chan struct{}, maxConcurrentHandshakes)
 const maxHandshakesPerSource = 16
 
 // handshakeSources counts in-progress handshakes per source address.
-var handshakeSources = newIdentityConnectionLimiter(maxConcurrentHandshakes, maxHandshakesPerSource)
-
-// handshakeSourceKey is the source an inbound connection is counted under:
-// its IP address, or the whole address when it has none.
-func handshakeSourceKey(addr net.Addr) string {
-	if ip := remoteIP(addr); ip != nil {
-		return ip.String()
-	}
-	if addr == nil {
-		return "unknown"
-	}
-	return addr.Network() + ":" + addr.String()
-}
+var handshakeSources = transport.NewConnLimiter(maxConcurrentHandshakes, maxHandshakesPerSource)
 
 const (
 	firstChannelTimeout        = 15 * time.Second
@@ -171,43 +159,7 @@ func (a *rpcActivity) wait(timeout time.Duration) (idle bool) {
 	}
 }
 
-type identityConnectionLimiter struct {
-	mu       sync.Mutex
-	total    int
-	byID     map[string]int
-	maxTotal int
-	maxPerID int
-}
-
-func newIdentityConnectionLimiter(maxTotal, maxPerID int) *identityConnectionLimiter {
-	return &identityConnectionLimiter{byID: make(map[string]int), maxTotal: maxTotal, maxPerID: maxPerID}
-}
-
-func (l *identityConnectionLimiter) acquire(id string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if id == "" || l.total >= l.maxTotal || l.byID[id] >= l.maxPerID {
-		return false
-	}
-	l.total++
-	l.byID[id]++
-	return true
-}
-
-func (l *identityConnectionLimiter) release(id string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.byID[id] <= 0 {
-		return
-	}
-	l.total--
-	l.byID[id]--
-	if l.byID[id] == 0 {
-		delete(l.byID, id)
-	}
-}
-
-var directConnectionLimits = newIdentityConnectionLimiter(maxActiveDirectConnections, maxConnectionsPerIdentity)
+var directConnectionLimits = transport.NewConnLimiter(maxActiveDirectConnections, maxConnectionsPerIdentity)
 
 type Server struct {
 	Mode                     transport.Mode
@@ -352,8 +304,8 @@ func (s Server) Serve(ctx context.Context, listener net.Listener) error {
 		// take both tokens or drop this connection and keep accepting. Taken
 		// before the handshake so a flood of half-open peers can't pin unbounded
 		// goroutines/fds, and per source so one peer can't take every slot.
-		source := handshakeSourceKey(rawConn.RemoteAddr())
-		if !handshakeSources.acquire(source) {
+		source := transport.SourceOf(rawConn.RemoteAddr())
+		if !handshakeSources.Acquire(source) {
 			agentEvents.refusal("dropped a connection from %s: too many handshakes in progress from this address", rawConn.RemoteAddr())
 			_ = rawConn.Close()
 			continue
@@ -361,7 +313,7 @@ func (s Server) Serve(ctx context.Context, listener net.Listener) error {
 		select {
 		case handshakeSlots <- struct{}{}:
 		default:
-			handshakeSources.release(source)
+			handshakeSources.Release(source)
 			agentEvents.refusal("dropped a connection from %s: too many handshakes in progress", rawConn.RemoteAddr())
 			_ = rawConn.Close()
 			continue
@@ -371,7 +323,7 @@ func (s Server) Serve(ctx context.Context, listener net.Listener) error {
 			releaseHandshake := func() {
 				once.Do(func() {
 					<-handshakeSlots
-					handshakeSources.release(source)
+					handshakeSources.Release(source)
 				})
 			}
 			defer releaseHandshake()
@@ -417,12 +369,12 @@ func (s Server) serveConnAfterAuth(rawConn net.Conn, config *ssh.ServerConfig, a
 	identity := conn.Permissions.Extensions[permKeyFingerprint]
 	s.peer = fmt.Sprintf("key %s from %s", identity, conn.RemoteAddr())
 	s.MetricsCollector = s.metricsCollector() // one per connection: see systemMetricsCollector
-	if !directConnectionLimits.acquire(identity) {
+	if !directConnectionLimits.Acquire(identity) {
 		agentEvents.event("closed a connection of %s: too many open connections (at most %d for one key, %d in all)", s.peer, maxConnectionsPerIdentity, maxActiveDirectConnections)
 		refuseOverLimit(rawConn, conn, chans, reqs)
 		return fmt.Errorf("too many authenticated connections for identity %q", identity)
 	}
-	defer directConnectionLimits.release(identity)
+	defer directConnectionLimits.Release(identity)
 	agentEvents.event("accepted %s", s.peer)
 
 	// Keys are checked only during the handshake, so remember which key this

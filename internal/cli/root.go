@@ -293,6 +293,7 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(newSkillCommand(&configDir))
 	installUnknownSubcommandCheck(root)
 	installClosedStdoutCheck(root)
+	cleanErrors(root)
 	return root
 }
 
@@ -1832,6 +1833,7 @@ func newServerCommand(configDir *string) *cobra.Command {
 				// changed bootstrap host key would otherwise hard-fail. With
 				// --accept-new-host-key we re-pin automatically; on a terminal we ask.
 				app.HostKeyChangedPrompt = resolveHostKeyPromptExpecting(cmd, acceptHostKey, expectedHostKey)
+				app.ExpectedHostKey = expectedHostKey
 				installCtx, stopInstall := signal.NotifyContext(cmd.Context(), os.Interrupt)
 				defer stopInstall()
 				installErr := app.AutoInstallAgentContext(installCtx, name, loginUser, loginKey, loginPassword, lp, useSudo)
@@ -1876,7 +1878,7 @@ func newServerCommand(configDir *string) *cobra.Command {
 	add.Flags().BoolVar(&useSudo, "sudo", false, "use sudo for agent install commands")
 	add.Flags().BoolVar(&noAgent, "no-agent", false, "skip agent auto-install")
 	add.Flags().BoolVarP(&assumeYes, "yes", "y", false, "install the agent without asking to confirm")
-	add.Flags().StringVar(&acceptNewHostKey, "accept-new-host-key", "", "re-pin a changed bootstrap SSH host key without prompting; give the fingerprint you verified out of band (--accept-new-host-key=SHA256:..., with '=') to re-pin only that key (it is checked when a pinned key changed; a first connection pins the key presented)")
+	add.Flags().StringVar(&acceptNewHostKey, "accept-new-host-key", "", "re-pin a changed bootstrap SSH host key without prompting; give the fingerprint you verified out of band (--accept-new-host-key=SHA256:..., with '=') to re-pin only that key, also on a first connection")
 	add.Flags().Lookup("accept-new-host-key").NoOptDefVal = acceptHostKeyAny
 	add.Flags().StringVar(&enrollTTL, "ttl", defaultEnrollTTL, "how long a reverse-mode server's enrollment token stays valid (with a unit: 30m, 12h, 7d; at most 365d)")
 
@@ -2125,6 +2127,7 @@ If the server is unreachable or credentials have changed, use one of:
 			// --accept-new-host-key (only the given fingerprint, when one is
 			// given), prompts (y/N) on a terminal, else fail-closed.
 			app.HostKeyChangedPrompt = resolveHostKeyPromptExpecting(cmd, acceptHost, expectedHost)
+			app.ExpectedHostKey = expectedHost
 
 			result, err := app.BootstrapServer(args[0], core.BootstrapOptions{
 				LoginUser:         bootstrapLoginUser,
@@ -2159,7 +2162,7 @@ If the server is unreachable or credentials have changed, use one of:
 	bootstrapCmd.Flags().StringVar(&bootstrapController, "controller", "", "reachable controller address for reverse mode")
 	bootstrapCmd.Flags().StringVar(&bootstrapServiceName, "service-name", "", "systemd service name for the deployed agent")
 	bootstrapCmd.Flags().BoolVar(&bootstrapUseSudo, "sudo", true, "run install steps with sudo on the remote host")
-	bootstrapCmd.Flags().StringVar(&bootstrapAcceptHost, "accept-new-host-key", "", "accept a replacement bootstrap SSH host key; give the fingerprint you verified out of band (--accept-new-host-key=SHA256:..., with '=') to accept only that key (it is checked when a pinned key changed; a first connection pins the key presented)")
+	bootstrapCmd.Flags().StringVar(&bootstrapAcceptHost, "accept-new-host-key", "", "accept a replacement bootstrap SSH host key; give the fingerprint you verified out of band (--accept-new-host-key=SHA256:..., with '=') to accept only that key, also on a first connection")
 	bootstrapCmd.Flags().Lookup("accept-new-host-key").NoOptDefVal = acceptHostKeyAny
 	bootstrapCmd.Flags().StringVar(&bootstrapTTL, "ttl", defaultEnrollTTL, "how long a reverse-mode server's enrollment token stays valid when this command has to mint one (with a unit: 30m, 12h, 7d; at most 365d)")
 	bootstrapCmd.Flags().BoolVar(&bootstrapPrintScript, "print-script", false, "print the generated bootstrap script instead of executing it")

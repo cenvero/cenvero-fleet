@@ -297,6 +297,7 @@ func (a *App) AutoInstallAgentContext(ctx context.Context, serverName, loginUser
 		// key prompts the operator (y/N) instead of hard-failing — an explicit,
 		// non-silent re-pin path. nil keeps the fail-closed default above.
 		HostKeyChangedPrompt: a.HostKeyChangedPrompt,
+		ExpectedHostKey:      a.ExpectedHostKey,
 		AgentRelease:         agentRelease,
 		Uploads:              uploads,
 		RunCommand:           "/bin/sh " + shellQuote(cfg.tempScriptPath),
@@ -530,6 +531,7 @@ func (a *App) TeardownAgentWithPassword(server ServerRecord, password string) er
 		// through the explicit --accept-new-host-key operator path.
 		AcceptNewHostKey:     false,
 		HostKeyChangedPrompt: a.HostKeyChangedPrompt,
+		ExpectedHostKey:      a.ExpectedHostKey,
 		Uploads: []BootstrapUpload{
 			{Path: tempTeardownPath, Mode: 0o700, Content: []byte(script)},
 		},

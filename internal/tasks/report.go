@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/osname"
+	"github.com/cenvero/fleet/internal/safetext"
 )
 
 // States of a task on one server, as far as its output decides them.
@@ -197,7 +198,13 @@ func parseReport(stdout string) report {
 // Details bounds technical text: its beginning, and more of its end, where the
 // errors are.
 func Details(s string) string {
-	s = strings.TrimSpace(strings.ToValidUTF8(s, "�"))
+	s = middleOut(strings.TrimSpace(strings.ToValidUTF8(s, "�")))
+	// A server can write anything: nothing of it drives a terminal or turns the order of
+	// the letters around. That makes it longer, so it is cut again.
+	return middleOut(safetext.Terminal(strings.ReplaceAll(s, "\r\n", "\n"), true))
+}
+
+func middleOut(s string) string {
 	if len(s) <= maxDetails {
 		return s
 	}

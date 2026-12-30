@@ -72,6 +72,9 @@ type App struct {
 	// false (or leaving this nil) keeps the fail-closed default of refusing the
 	// changed key. The CLI sets this to an interactive y/N prompt on a terminal.
 	HostKeyChangedPrompt func(host, oldFP, newFP string) bool
+	// ExpectedHostKey is the fingerprint the operator has verified and given for that
+	// server ("SHA256:…"), or "". It counts on the first contact as well.
+	ExpectedHostKey string
 
 	// InstallProgress and UpdateProgress, when set, are told how far
 	// AutoInstallAgent (see BootstrapRequest.Progress) and ApplyFleetUpdate
@@ -1451,6 +1454,9 @@ func (a *App) AddService(serverName, serviceName, logPath string, critical bool)
 	})
 }
 
+// maxServicesOfServer is how many services a server may name.
+const maxServicesOfServer = 20_000
+
 func (a *App) ListTrackedServices(serverName string) ([]ServiceRecord, error) {
 	server, err := a.GetServer(serverName)
 	if err != nil {
@@ -1478,7 +1484,7 @@ func (a *App) ListServices(serverName string) ([]ServiceRecord, error) {
 		return nil, fmt.Errorf("%s: %s", response.Error.Code, response.Error.Message)
 	}
 
-	live, err := proto.DecodePayload[[]proto.ServiceInfo](response.Payload)
+	live, err := proto.DecodeList[[]proto.ServiceInfo](response.Payload, maxServicesOfServer)
 	if err != nil {
 		return nil, err
 	}

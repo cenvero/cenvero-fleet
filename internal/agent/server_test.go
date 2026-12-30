@@ -356,10 +356,10 @@ func TestConnectionOverThePerKeyLimitIsToldWhy(t *testing.T) {
 	address := startDirectAgent(t, writeAuthorizedKeys(t, line))
 	identity := ssh.FingerprintSHA256(signer.PublicKey())
 	for range maxConnectionsPerIdentity {
-		if !directConnectionLimits.acquire(identity) {
+		if !directConnectionLimits.Acquire(identity) {
 			t.Fatal("the limit was reached early")
 		}
-		defer directConnectionLimits.release(identity)
+		defer directConnectionLimits.Release(identity)
 	}
 	client, err := dialDirectAgent(t, address, signer)
 	if err != nil {
@@ -564,24 +564,24 @@ func generateTestSigner(t *testing.T) (ssh.Signer, error) {
 }
 
 func TestIdentityConnectionLimiterCapsPerIdentityAndReleases(t *testing.T) {
-	limiter := newIdentityConnectionLimiter(3, 2)
-	if !limiter.acquire("key-a") {
+	limiter := transport.NewConnLimiter(3, 2)
+	if !limiter.Acquire("key-a") {
 		t.Fatal("expected first connection for identity to be accepted")
 	}
-	if !limiter.acquire("key-a") {
+	if !limiter.Acquire("key-a") {
 		t.Fatal("expected second connection for identity to be accepted")
 	}
-	if limiter.acquire("key-a") {
+	if limiter.Acquire("key-a") {
 		t.Fatal("third connection for one identity must be rejected")
 	}
-	if !limiter.acquire("key-b") {
+	if !limiter.Acquire("key-b") {
 		t.Fatal("independent identity should use remaining aggregate capacity")
 	}
-	if limiter.acquire("key-c") {
+	if limiter.Acquire("key-c") {
 		t.Fatal("aggregate post-auth connection cap must be enforced")
 	}
-	limiter.release("key-a")
-	if !limiter.acquire("key-c") {
+	limiter.Release("key-a")
+	if !limiter.Acquire("key-c") {
 		t.Fatal("released post-auth capacity should be reusable")
 	}
 }
@@ -693,10 +693,10 @@ func TestOneSourceCannotTakeEveryHandshakeSlot(t *testing.T) {
 }
 
 func TestHandshakeSourceKey(t *testing.T) {
-	if got := handshakeSourceKey(&net.TCPAddr{IP: net.ParseIP("10.1.2.3"), Port: 5}); got != "10.1.2.3" {
+	if got := transport.SourceOf(&net.TCPAddr{IP: net.ParseIP("10.1.2.3"), Port: 5}); got != "10.1.2.3" {
 		t.Errorf("TCP source = %q", got)
 	}
-	if got := handshakeSourceKey(dummyAddr{}); got != "pipe:pipe" {
+	if got := transport.SourceOf(dummyAddr{}); got != "pipe:pipe" {
 		t.Errorf("non-IP source = %q", got)
 	}
 }

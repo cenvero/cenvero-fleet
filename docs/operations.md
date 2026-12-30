@@ -240,7 +240,8 @@ fleet server reconnect web-01 --accept-new-host-key=SHA256:…                  
 ```
 
 Without a fingerprint the flag accepts whatever key the server presents, and says so in a warning.
-The fingerprint is compared when a pinned key changed; a first connection pins the key it gets.
+The fingerprint also counts on the first connection to a server: with another key nothing is pinned, and
+no password is sent. Without the flag, a first connection pins the key it gets.
 
 Removing a server with a managed agent tears it down on the remote host and removes the stored host-key entry:
 

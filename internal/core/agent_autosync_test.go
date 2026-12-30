@@ -503,17 +503,26 @@ func TestRunAgentSyncAutoCanaryGatesTheRest(t *testing.T) {
 		t.Fatalf("a failed canary is recorded on %q, want its old version", rec.Observed.AgentVersion)
 	}
 
-	// Next run: a is the canary again.
-	if _, err := ta.RunAgentSync(context.Background(), nil, AgentSyncOptions{Trigger: "daemon", Auto: true}); err != nil {
-		t.Fatal(err)
+	// Next run: another one is the canary, as a alone must not hold back the others. It
+	// fails, too, so the version is suspected and nothing but a is tried after that.
+	ta.mu.Lock()
+	ta.stuck["b"] = true
+	ta.mu.Unlock()
+	for i, want := range []string{"b", "a", "a"} {
+		if _, err := ta.RunAgentSync(context.Background(), nil, AgentSyncOptions{Trigger: "daemon", Auto: true}); err != nil {
+			t.Fatal(err)
+		}
+		if got := ta.callsInOrder(); len(got) != 1 || got[0] != want {
+			t.Fatalf("run %d updated %v, want only the canary %s", i+2, got, want)
+		}
 	}
-	if got := ta.callsInOrder(); len(got) != 1 || got[0] != "a" {
-		t.Fatalf("second run updated %v, want only the canary a", got)
+	if state := ReadAgentSyncState(ta.ConfigDir); len(state.CanaryFailed) != 2 {
+		t.Fatalf("state = %+v", state)
 	}
 
 	// Once the canary comes back, the rest follow it.
 	ta.mu.Lock()
-	ta.stuck["a"] = false
+	ta.stuck["a"], ta.stuck["b"] = false, false
 	ta.mu.Unlock()
 	result, err = ta.RunAgentSync(context.Background(), nil, AgentSyncOptions{Trigger: "daemon", Auto: true})
 	if err != nil {
@@ -525,6 +534,32 @@ func TestRunAgentSyncAutoCanaryGatesTheRest(t *testing.T) {
 	}
 	if result.Synced != 3 || result.Failed != 0 {
 		t.Fatalf("result = %+v", result)
+	}
+	if state := ReadAgentSyncState(ta.ConfigDir); len(state.CanaryFailed) != 0 {
+		t.Fatalf("state = %+v", state)
+	}
+}
+
+// One server that says it has taken an update, and never does, does not keep it from
+// the others.
+func TestOneBadCanaryDoesNotHoldBackTheRest(t *testing.T) {
+	setControllerVersion(t, "v2.5.1")
+	ta := newAgentSyncTestApp(t, map[string]string{"a": "v2.5.0", "b": "v2.5.0", "c": "v2.5.0"})
+	ta.stuck["a"] = true
+	var got []string
+	for range 2 {
+		if _, err := ta.RunAgentSync(context.Background(), nil, AgentSyncOptions{Trigger: "daemon", Auto: true}); err != nil {
+			t.Fatal(err)
+		}
+		got = ta.callsInOrder()
+	}
+	if len(got) != 3 || got[0] != "b" {
+		t.Fatalf("the second run updated %v, want b first and then the others", got)
+	}
+	for _, name := range []string{"b", "c"} {
+		if rec, _ := ta.GetServer(name); rec.Observed.AgentVersion != "v2.5.1" {
+			t.Errorf("%s is on %s", name, rec.Observed.AgentVersion)
+		}
 	}
 }
 
