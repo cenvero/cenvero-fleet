@@ -297,6 +297,33 @@ not stored.
 - *optional* in a result: `ignored`, `action`, `message`, `stdout`, `stderr`,
   `exit_code`, `diff`, `items` (of a loop) and `hidden` (the task has `no_log`).
 - *optional* in a task: `action`, `path`, `handler` (`true` for a handler).
+- Only the run's servers and the controller itself (`localhost`) have results. What Ansible prints about
+  other names, such as hosts that a playbook adds itself, is in `output`.
+
+**A run that waits for approval** (`waiting`) has `requested`: the copy that was made when it was
+requested, which is what will run. Show it before asking.
+
+```json
+"requested": {
+  "folder": "/Users/ada/.cenvero-fleet/data/ansible/runs/20261226-101500-3fa9c1d2/requested",
+  "playbook": "- hosts: web\n  roles: [nginx]\n",
+  "files": [
+    {"path": "project/ansible.cfg", "bytes": 41},
+    {"path": "project/roles/nginx/tasks/main.yml", "bytes": 512},
+    {"path": "project/latest", "bytes": 0, "link": "roles"},
+    {"path": "vars-0.yml", "bytes": 12}
+  ],
+  "changed": false
+}
+```
+
+- `folder` is where the files can be read; `files` are all but the playbook, at most 2000, and `more` is how
+  many there are besides. `vars-N` are files with extra variables.
+- `changed`: there is something else in the project folder now. The copy runs, not that. `changed_note` says why
+  the folder can't be compared any more.
+- `unusual_characters`: the playbook holds characters that do not show, or make it look different.
+- *optional*: `more`, `changed_note`, `unusual_characters`, `link`. Without `requested` the request is from an older Fleet, and approving it answers 409
+  `conflict`.
 
 ## GET run/stream
 
@@ -337,9 +364,9 @@ the run, which is `canceled` a moment later. A waiting run is withdrawn.
 
 ## POST run/approve and run/reject
 
-`{"id": "…"}`, the id of a waiting **run**. Approving starts it, provided the project
-folder still has the content it was requested with, and answers like `POST runs`. Show
-`playbook`, `digest`, `servers`, `check` and `options` before asking.
+`{"id": "…"}`, the id of a waiting **run**. Approving starts it, with the content it was requested
+with, and answers like `POST runs`. Show `requested` of `GET run`, `servers`, `check` and `options`
+before asking.
 
 Such requests are also in the general list of approvals (`GET /api/app/approvals`), with an
 `ansible` member that holds the `run_id`. Rejecting works there too; approving is only

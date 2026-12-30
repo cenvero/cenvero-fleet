@@ -101,8 +101,8 @@ func newAnsibleRunCommand(configDir *string) *cobra.Command {
 			"with an ansible.cfg, else the playbook's own folder.\n\n" +
 			"The run as a whole is checked against the command policy, recorded in the audit\n" +
 			"log with a checksum of the project folder, and kept (`fleet ansible show`).\n" +
-			"With --require-approval it waits until `fleet approve` releases it, and then\n" +
-			"runs only if the folder still has the content it had. A scoped token can only\n" +
+			"With --require-approval the folder is copied, and `fleet approve` shows and then\n" +
+			"runs that copy, whatever becomes of the folder meanwhile. A scoped token can only\n" +
 			"request runs this way, because a playbook can also run things on this computer.\n\n" +
 			"Nobody can type during a run: --ask-become-pass and --ask-vault-pass ask before\n" +
 			"it starts, and variables of vars_prompt have to be given with -e.\n\n" +
@@ -325,6 +325,10 @@ func approveAnsibleRun(cmd *cobra.Command, configDir string, pending core.Approv
 		if err != nil {
 			return fmt.Errorf("run %s: %w", pending.Ansible.RunID, err)
 		}
+		requested, err := engine.Requested(run.ID)
+		if err != nil {
+			return err
+		}
 		notes := cmd.OutOrStdout()
 		if asJSON {
 			notes = cmd.ErrOrStderr()
@@ -345,6 +349,10 @@ func approveAnsibleRun(cmd *cobra.Command, configDir string, pending core.Approv
 		if len(options) > 0 {
 			fmt.Fprintf(notes, "  options : %s\n", displayArgs(options))
 		}
+		for _, d := range pending.Ansible.Shown {
+			fmt.Fprintf(notes, "  %s: %s\n", displayExact(d.Label), displayExact(d.Value))
+		}
+		printRequested(notes, requested, run.Name)
 		if !yes {
 			if !stdinIsTerminal() {
 				return fmt.Errorf("refusing to approve %s without confirmation: review the request above and re-run with --yes", pending.ID)

@@ -428,8 +428,8 @@ func TestApproval(t *testing.T) {
 	if cwd := strings.TrimSpace(f.wrote("cwd")); cwd == f.dir || !strings.Contains(cwd, run.ID) {
 		t.Errorf("the run was not made from a private copy but from %s", cwd)
 	}
-	if left, _ := filepath.Glob(filepath.Join(f.engine.Runs.Path(run.ID), "project-*")); len(left) != 0 {
-		t.Errorf("the copy is still there: %v", left)
+	if _, err := f.engine.Copy(run.ID); !errors.Is(err, runs.ErrNoCopy) {
+		t.Errorf("the copy is still there: %v", err)
 	}
 	approval, err := core.NewApprovalStore(f.app.ConfigDir).Get(run.ApprovalID)
 	if err != nil || approval.Status != core.ApprovalExecuted {
@@ -443,15 +443,34 @@ func TestApproval(t *testing.T) {
 	}
 
 	run = stage()
-	f.playbook("echo something else >> \"$OUT/ran\"\n")
-	if _, err := f.engine.Approve(context.Background(), run.ID, nil); err == nil || !strings.Contains(err.Error(), "has changed") {
-		t.Errorf("a changed playbook: %v", err)
+	copied, err := f.engine.Copy(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(copied, "project", "site.yml"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.engine.Approve(context.Background(), run.ID, nil); err == nil || !strings.Contains(err.Error(), "the copy of site.yml") {
+		t.Errorf("a changed copy: %v", err)
 	}
 	if err := f.engine.Reject(run.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := f.engine.Get(run.ID); got.State != StateRejected {
 		t.Errorf("state %s", got.State)
+	}
+	if _, err := os.Stat(copied); err == nil {
+		t.Error("the copy of a rejected request is still there")
+	}
+
+	// One from a fleet that made no copy.
+	run = stage()
+	f.engine.Forget(run.ID)
+	if _, err := f.engine.Approve(context.Background(), run.ID, nil); !errors.Is(err, runs.ErrNoCopy) {
+		t.Errorf("without a copy: %v", err)
+	}
+	if d, err := f.engine.Detail(run.ID); err != nil || d.Requested != nil {
+		t.Errorf("%+v, %v", d.Requested, err)
 	}
 
 	// Tags decide which groups a server is in.

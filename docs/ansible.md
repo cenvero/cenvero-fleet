@@ -54,7 +54,9 @@ playbook's `hosts:` and `--limit` choose among them.
   `fleet tag web-01 ansible_groups=webservers+eu` puts the server into `webservers` and
   `eu`.
 - `ansible_host` is the server's address, where only one server of the run has it.
-  `fleet_tags`, `fleet_mode` and `fleet_os` say what Fleet knows.
+  `fleet_tags`, `fleet_mode` and `fleet_os` say what Fleet knows. They are text and never
+  templates, whatever is in them. A tag whose name begins with `__` or has brackets or quotes in it is
+  left out.
 - Everything else comes from the `group_vars` and `host_vars` next to the playbook, as
   usual.
 
@@ -95,18 +97,19 @@ The code that Ansible generates for a task can't be judged command by command, a
 - The command policy (`fleet cmd-policy`) is applied to the run as a command line
   (`fleet ansible run /path/site.yml --tags …`) and to the text of the playbook file. It does
   not look into roles.
-- `--require-approval` stages the run. `fleet approve <id>` shows it and starts it. The
-  approval is for the tags the servers had, which decide their groups, and for
-  exactly the content the project folder had: the folder is copied, the copy
-  is compared with the checksum in the request, and the copy is what runs. No program of
-  Ansible is started before that, not even to ask for its version, and none in the folder
-  itself. Files that such a run writes next to the playbook are therefore gone afterwards;
-  write to an absolute path.
-  Roles and collections from elsewhere, such as `~/.ansible/roles`, are not covered by the
-  approval. Keep what matters in the project (`roles/`, `collections/`), and name it by a
-  relative path: a whole path leads to the folder itself and not to the copy. In
-  `ansible.cfg` that is refused (`ANSIBLE_*` variables with such a path are understood), but in
-  a playbook or a role Fleet can't see it.
+- `--require-approval` stages the run. The project folder and the files with extra variables are
+  copied at once into a private folder of the run, and that copy is what `fleet approve <id>`
+  shows and starts: the text of the playbook, the other files with their sizes, and where to
+  read them. It also says when there is something else in the project folder by now. The approval
+  is for the tags the servers had as well, which decide their groups. No program of
+  Ansible is started before somebody has approved, not even to ask for its version, and none in the
+  folder itself. The copy is deleted when the request is decided about or expires, and with it
+  the files that such a run writes next to the playbook; write to an absolute path.
+  Links and settings in `ansible.cfg` that lead out of the folder and could lead back to it are refused:
+  write `./roles`, not `../project/roles` or a whole path. Roles and collections from
+  elsewhere, such as `~/.ansible/roles`, are not covered by the approval. Settings that name such a
+  place are listed; in a playbook or a role Fleet can't see a whole path, so keep what matters in
+  the project (`roles/`, `collections/`) and name it by a relative one.
 - A **scoped token** can only request runs, for servers in its scope, and an operator has to
   approve them. A playbook can run things on the controller too, so a scope could not hold it.
 - Ansible reaches the servers through a private program that works only while the run is

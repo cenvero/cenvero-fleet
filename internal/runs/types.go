@@ -228,6 +228,8 @@ type Detail struct {
 	Plays   []PlayDetail `json:"plays"`
 	Output  []Output     `json:"output"`
 	LastSeq int          `json:"last_seq"`
+	// Requested is what will run, while State is StateWaiting.
+	Requested *Requested `json:"requested,omitempty"`
 }
 
 // PlayDetail is a play with its tasks.

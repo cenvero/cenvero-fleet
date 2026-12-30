@@ -71,10 +71,10 @@ func approvalConditions(approval core.Approval) []condition {
 		if run.Check {
 			add("Trial run", "Nothing is changed", false)
 		}
+		for _, d := range run.Shown {
+			add(d.Label, d.Value, false)
+		}
 		if approval.Playbook != nil {
-			for _, d := range run.Shown {
-				add(d.Label, d.Value, false)
-			}
 			return out
 		}
 		for i := 0; i < len(run.Options); i++ {

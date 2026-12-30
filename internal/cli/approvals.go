@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/cenvero/fleet/internal/core"
+	"github.com/cenvero/fleet/internal/runs"
+	"github.com/cenvero/fleet/internal/safetext"
 	"github.com/cenvero/fleet/internal/transport"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -242,20 +244,54 @@ func describeApproval(w io.Writer, a core.Approval) {
 	}
 	if a.Exec != nil && a.Exec.Script != "" {
 		fmt.Fprintln(w, "  script :")
-		for line := range strings.Lines(a.Exec.Script) {
-			line = strings.TrimSuffix(line, "\n")
-			// Tabs are ordinary in a script; anything else that does not show
-			// is escaped like the rest.
-			if plain := strings.ReplaceAll(line, "\t", "    "); !hasHiddenRunes(plain) {
-				fmt.Fprintf(w, "    | %s\n", plain)
-				continue
-			}
-			hidden = true
-			fmt.Fprintf(w, "    | %s\n", displayExact(line))
-		}
+		hidden = printLines(w, a.Exec.Script) || hidden
 	}
 	if hidden {
 		fmt.Fprintln(w, "  warning: this request contains control or invisible characters; they are shown escaped (Go syntax) above")
+	}
+}
+
+// printLines shows a text line by line and reports whether something in it does
+// not show; that is escaped. Tabs are ordinary in a script.
+func printLines(w io.Writer, text string) (hidden bool) {
+	for line := range strings.Lines(text) {
+		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+		plain := strings.ReplaceAll(line, "\t", "    ")
+		if hasHiddenRunes(plain) {
+			hidden, plain = true, displayExact(line)
+		}
+		fmt.Fprintf(w, "    | %s\n", plain)
+	}
+	return hidden
+}
+
+// printRequested shows what a run that waits for approval will run. name is that of
+// the playbook in the copy.
+func printRequested(w io.Writer, r *runs.Requested, name string) {
+	fmt.Fprintf(w, "  copy    : %s\n            made when it was requested; this is what will run, so read it there\n", displayExact(r.Folder))
+	if r.Changed {
+		why := "There is something else in the playbook's own folder now"
+		if r.ChangedNote != "" {
+			why = "The playbook's own folder cannot be compared with it any more (" + safetext.Terminal(r.ChangedNote, false) + ")"
+		}
+		fmt.Fprintf(w, "  NOTE    : %s. The copy runs, not that.\n", why)
+	}
+	if n := len(r.Files) + r.More; n > 0 {
+		fmt.Fprintf(w, "  files   : %d besides the playbook\n", n)
+		for _, f := range r.Files {
+			what := humanizeBytes(f.Bytes)
+			if f.Link != "" {
+				what = "a link to " + displayExact(f.Link)
+			}
+			fmt.Fprintf(w, "    %s (%s)\n", displayExact(f.Path), what)
+		}
+		if r.More > 0 {
+			fmt.Fprintf(w, "    and %d more, see the copy\n", r.More)
+		}
+	}
+	fmt.Fprintf(w, "  %s:\n", displayExact(name))
+	if printLines(w, r.Playbook) {
+		fmt.Fprintln(w, "  warning: the playbook contains control or invisible characters; they are shown escaped (Go syntax) above")
 	}
 }
 

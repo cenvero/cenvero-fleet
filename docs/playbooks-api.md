@@ -275,5 +275,5 @@ is undone only if `on_fail` is `rollback`. No answer within 24 hours counts as n
 
 Requests are in the general list (`GET /api/app/approvals`) with a `playbook` member that has the
 `run_id` and the `title`. Rejecting works there too. Approving answers 409 `playbook-run` there:
-use `POST run/approve`. The playbook and its files have to be as they were when the run was
-requested.
+use `POST run/approve`. What runs is the copy that was made when the run was requested. `GET run` has it as
+[`requested`](ansible-api.md#get-run) while the run waits; show it before asking.

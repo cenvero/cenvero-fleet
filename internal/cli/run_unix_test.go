@@ -157,7 +157,14 @@ func TestRunWaitsForApproval(t *testing.T) {
 	if res := runExecFleet(t, dir, "approvals", "list"); res.err != nil || !strings.Contains(res.stdout, core.ApprovalPlaybookServer) || !strings.Contains(res.stdout, "word=yo") {
 		t.Errorf("%v\n%s", res.err, res.stdout)
 	}
-	if res := runExecFleet(t, dir, "approve", id); res.err == nil || !strings.Contains(res.stdout, "Word: yo") {
+	touch, err := os.ReadFile(playbook) // #nosec G304 -- of this test
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(playbook, []byte("name: Touch\nsteps:\n  - {name: other, apply: echo other}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := runExecFleet(t, dir, "approve", id); res.err == nil || !strings.Contains(res.stdout, "Word: yo") || !strings.Contains(res.stdout, `    |     apply: echo "$word" > `) || !strings.Contains(res.stdout, "something else in the playbook's own folder now") {
 		t.Errorf("without --yes: %v\n%s", res.err, res.stdout)
 	}
 	if res := runExecFleet(t, dir, "approve", id, "--yes"); res.err != nil {
@@ -165,6 +172,9 @@ func TestRunWaitsForApproval(t *testing.T) {
 	}
 	if text, _ := os.ReadFile(filepath.Join(box, "x")); string(text) != "yo\n" { // #nosec G304 -- of this test
 		t.Errorf("%q", text)
+	}
+	if err := os.WriteFile(playbook, touch, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if res := runExecFleet(t, dir, "approvals", "reject", stage()); res.err != nil || !strings.Contains(res.stdout, "rejected the run of") {
 		t.Errorf("%v\n%s", res.err, res.stdout)

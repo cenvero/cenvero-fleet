@@ -148,7 +148,11 @@ func (e *Engine) resolve(req Request, pb Playbook) ([]string, error) {
 // Plan resolves a request, reads all files it needs into memory, and applies
 // the command policy to it. A run the policy forbids is a *runs.DeniedError.
 // What it returns is what Start runs, whatever becomes of the files.
-func (e *Engine) Plan(req Request) (*Plan, error) {
+func (e *Engine) Plan(req Request) (*Plan, error) { return e.plan(req, e.app.ConfigDir) }
+
+// plan is Plan. Without a configDir the files of the playbook may be the
+// controller's own.
+func (e *Engine) plan(req Request, configDir string) (*Plan, error) {
 	file, err := filepath.Abs(req.Playbook)
 	if err != nil {
 		return nil, err
@@ -171,7 +175,7 @@ func (e *Engine) Plan(req Request) (*Plan, error) {
 		}
 		p.Playbook.Rollout.AtOnce = req.AtOnce
 	}
-	if p.files, err = pb.readFiles(file, e.app.ConfigDir); err != nil {
+	if p.files, err = pb.readFiles(file, configDir); err != nil {
 		return nil, err
 	}
 	p.Digest, p.text = digest(data, p.files), string(data)

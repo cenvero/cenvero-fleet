@@ -244,8 +244,9 @@ earlier step can't always be known; the result says so.
   other steps come down to, and a line such as `package nginx installed`, `service nginx stopped`,
   `file /etc/shop.conf mode=0644`, `updates all` or `restart always`. A pattern can name any of them.
   `--confirm` allows what the policy wants confirmed.
-- `--require-approval` stages the run. The approval covers the content of the playbook and of all
-  files it names, and the tags of the servers; if one of them has changed, it is refused.
+- `--require-approval` stages the run. The playbook and all files it names are copied at once, and that copy
+  is what `fleet approve <id>` shows and runs. It says when the playbook is another one by now. The approval covers
+  the tags of the servers too: if one has changed, it is refused.
 - Every run is in the [audit log](operations.md#audit-trail), and its results are kept in
   `<config dir>/data/playbooks/runs`: the last 200 runs, readable only by you.
 - Ctrl-C and `fleet playbook cancel` stop the commands on the servers. Updates and packages that are

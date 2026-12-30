@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -151,6 +152,9 @@ func (k *Keeper) Get(id string) (Run, error) {
 	if err != nil {
 		return Run{}, err
 	}
+	if run.State == StateInterrupted {
+		k.Forget(id) // its process could not do so any more
+	}
 	return k.withApproval(run), nil
 }
 
@@ -246,9 +250,14 @@ func (k *Keeper) LastRuns() map[string]*LastRun {
 
 func (k *Keeper) approvals() *core.ApprovalStore { return core.NewApprovalStore(k.App.ConfigDir) }
 
-// Stage records a run that waits for an approval. request asks for the approval
-// and returns its id; it is given where the names of the run's servers lead.
-func (k *Keeper) Stage(run Run, request func(store *core.ApprovalStore, targets map[string]string) (string, error)) (Run, error) {
+// Stage records a run that waits for an approval. request puts a copy of what is
+// to run into dir, asks for the approval and returns its id; it is given where the
+// names of the run's servers lead.
+func (k *Keeper) Stage(run Run, request func(run *Run, dir string, store *core.ApprovalStore, targets map[string]string) (string, error)) (_ Run, err error) {
+	k.tidy()
+	if err := k.roomForOne(); err != nil {
+		return Run{}, err
+	}
 	run.State = StateWaiting
 	targets := map[string]string{}
 	for _, name := range run.Servers {
@@ -258,11 +267,19 @@ func (k *Keeper) Stage(run Run, request func(store *core.ApprovalStore, targets 
 		}
 		targets[name] = core.ApprovalTarget(server)
 	}
-	var err error
-	if run.ApprovalID, err = request(k.approvals(), targets); err != nil {
+	if err := k.Runs.Create(run.ID); err != nil {
 		return Run{}, err
 	}
-	if err := k.Runs.Create(run.ID); err != nil {
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(k.Runs.Path(run.ID))
+		}
+	}()
+	dir := k.Runs.Path(run.ID, requestedName)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return Run{}, err
+	}
+	if run.ApprovalID, err = request(&run, dir, k.approvals(), targets); err != nil {
 		return Run{}, err
 	}
 	if err := k.Runs.Write(run); err != nil {
@@ -277,6 +294,9 @@ func (k *Keeper) Stage(run Run, request func(store *core.ApprovalStore, targets 
 	k.Runs.Prune()
 	return run, k.App.Audit(k.audit+".stage", strings.Join(run.Servers, ","), Details(run)+" approval="+run.ApprovalID)
 }
+
+// tidy looks at all runs, which removes the copies nobody waits for any more.
+func (k *Keeper) tidy() { _, _, _ = k.List(KeepRuns, "", "") }
 
 // withApproval gives a waiting run the state its approval has.
 func (k *Keeper) withApproval(run Run) Run {
@@ -294,7 +314,24 @@ func (k *Keeper) withApproval(run Run) Run {
 	case approval.Status == core.ApprovalFailed || approval.Status == core.ApprovalExecuted:
 		run.State, run.Error = StateError, approval.Error
 	}
+	if err == nil && Finished(run.State) {
+		k.Forget(run.ID)
+	}
 	return run
+}
+
+// Asked returns what an approval was asked for with, whether or not that is still
+// valid.
+func (k *Keeper) Asked(run Run) (*core.ApprovalRun, error) {
+	approval, err := k.approvals().Get(run.ApprovalID)
+	if err != nil {
+		return nil, err
+	}
+	asked := approval.PlaybookRun()
+	if asked == nil {
+		return nil, errors.New("the request does not say which run it is for")
+	}
+	return asked, nil
 }
 
 // Waiting returns a run that waits for an approval, and what was asked for. It
@@ -362,6 +399,7 @@ func (k *Keeper) Reject(id string) error {
 	if _, err := k.approvals().Reject(run.ApprovalID); err != nil {
 		return err
 	}
+	k.Forget(id)
 	return k.App.Audit(k.audit+".reject", strings.Join(run.Servers, ","), Details(run)+" approval="+run.ApprovalID)
 }
 

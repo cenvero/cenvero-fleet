@@ -196,7 +196,11 @@ func TestApprovingAndThePolicy(t *testing.T) {
 	}
 	run = c.do("POST", "runs", body, 202)
 	c.write("fleet/playbooks/a.yaml", "name: A\nsteps:\n- {name: a, apply: echo other}\n")
-	c.do("POST", "run/approve", m{"id": run["id"]}, 409, "conflict")
+	shown, _ := c.do("GET", "run?id="+run["id"].(string), nil, 200)["requested"].(map[string]any)
+	if text, _ := shown["playbook"].(string); !strings.Contains(text, "echo hello") || shown["changed"] != true || shown["folder"] == "" {
+		t.Errorf("%v", shown)
+	}
+	c.do("POST", "run/reject", m{"id": run["id"]}, 200)
 
 	policy, err := core.NewCmdPolicyStore(c.app.ConfigDir)
 	if err != nil {

@@ -623,19 +623,36 @@ func TestApprovalCoversTheContent(t *testing.T) {
 	if core.ValidateApprovalServer(approval.Server) == nil {
 		t.Errorf("%q could be the name of a server", approval.Server)
 	}
+	d, err := f.engine.Detail(run.ID)
+	if err != nil || d.Requested == nil || d.Requested.Changed || !strings.Contains(d.Requested.Playbook, "files/page") || len(d.Requested.Files) != 1 || d.Requested.Files[0] != (runs.RequestedFile{Path: "files/page", Bytes: 4}) {
+		t.Fatalf("%+v, %v", d.Requested, err)
+	}
+	// What is there by now is not what somebody approves, nor what runs.
 	f.write("files/page", "two\n")
-	if _, err := f.engine.Approve(context.Background(), run.ID, nil); err == nil || !strings.Contains(err.Error(), "has changed since") {
-		t.Fatalf("other content: %v", err)
+	if d, err = f.engine.Detail(run.ID); err != nil || !d.Requested.Changed || d.Requested.ChangedNote != "" {
+		t.Errorf("%+v, %v", d.Requested, err)
+	}
+	copied := filepath.Join(d.Requested.Folder, "files", "page")
+	if err := os.WriteFile(copied, []byte("two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.engine.Approve(context.Background(), run.ID, nil); err == nil || !strings.Contains(err.Error(), "the copy of") {
+		t.Fatalf("another copy: %v", err)
 	}
 	if got, _ := f.engine.Get(run.ID); got.State != runs.StateWaiting {
 		t.Errorf("%+v", got)
 	}
-	f.write("files/page", "one\n")
+	if err := os.WriteFile(copied, []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	active, err := f.engine.Approve(context.Background(), run.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := f.wait(active, runs.StateSucceeded)
+	d = f.wait(active, runs.StateSucceeded)
+	if _, err := f.engine.Copy(run.ID); err == nil || d.Requested != nil {
+		t.Error("the copy is still there")
+	}
 	if f.got("page") != "one" || d.ApprovedBy == "" || d.ID != run.ID {
 		t.Errorf("%q, %+v", f.got("page"), d)
 	}
@@ -677,6 +694,16 @@ func TestApprovalCoversTheContent(t *testing.T) {
 	}
 	if _, err := f.engine.Approve(context.Background(), run.ID, nil); err == nil {
 		t.Error("approved after it was rejected")
+	}
+	if _, err := f.engine.Copy(run.ID); err == nil {
+		t.Error("the copy of a rejected request is still there")
+	}
+
+	// One from a fleet that made no copy.
+	run = stage()
+	f.engine.Forget(run.ID)
+	if _, err := f.engine.Approve(context.Background(), run.ID, nil); !errors.Is(err, runs.ErrNoCopy) {
+		t.Errorf("without a copy: %v", err)
 	}
 }
 

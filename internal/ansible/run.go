@@ -158,7 +158,7 @@ func (e *Engine) launch(ctx context.Context, p *Plan, run Run, opts launchOption
 	go e.supervise(runCtx, active, cmd, stdout, stderr, found, dir, clean, gate, func() {
 		release()
 		if opts.at.original != "" {
-			_ = os.RemoveAll(dir)
+			e.Forget(run.ID)
 		}
 		if opts.ended != nil {
 			opts.ended(active.Log.Current())

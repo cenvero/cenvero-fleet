@@ -308,6 +308,10 @@ func approvePlaybookRun(cmd *cobra.Command, configDir string, pending core.Appro
 		if err != nil {
 			return fmt.Errorf("run %s: %w", asked.RunID, err)
 		}
+		requested, err := engine.Requested(run.ID)
+		if err != nil {
+			return err
+		}
 		notes := cmd.OutOrStdout()
 		if asJSON {
 			notes = cmd.ErrOrStderr()
@@ -323,7 +327,8 @@ func approvePlaybookRun(cmd *cobra.Command, configDir string, pending core.Appro
 		for _, d := range asked.Shown {
 			fmt.Fprintf(notes, "  %s: %s\n", displayExact(d.Label), displayExact(d.Value))
 		}
-		pb, _, err := playbook.Load(asked.Playbook)
+		printRequested(notes, requested, run.Name)
+		pb, _, err := playbook.Parse([]byte(requested.Playbook))
 		if err != nil {
 			return err
 		}

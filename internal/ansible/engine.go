@@ -4,7 +4,6 @@
 package ansible
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,7 +83,7 @@ func (e *Engine) Plan(req Request) (*Plan, error) {
 	if p.Confirm, err = e.checkPolicy(proj, req, proj.playbook); err != nil {
 		return nil, err
 	}
-	if p.Digest, err = e.digest(&p.Request, proj, "", false); err != nil {
+	if p.Digest, err = digest(req, proj, false, theirOwn); err != nil {
 		p.Digest, p.Note = "", err.Error()
 	}
 	for _, server := range inv.Unsupported {
@@ -221,39 +220,26 @@ func (e *Engine) checkPolicy(proj project, req Request, file string) (confirm st
 }
 
 // digest covers the project folder and the files with extra variables that are
-// given beside it. With into set all of them are copied there, and the request
-// is changed to use the copies. whole is for an approval: see project.digest.
-func (e *Engine) digest(req *Request, proj project, into string, whole bool) (string, error) {
-	digest, err := proj.digest(into, whole)
+// given beside it, which read returns. whole is for an approval: see
+// project.digest.
+func digest(req Request, proj project, whole bool, read func(i int, file string) ([]byte, error)) (string, error) {
+	digest, err := proj.digest("", whole)
 	if err != nil {
 		return "", err
 	}
-	if whole {
-		if err := proj.standsAlone(cmp.Or(into, proj.dir)); err != nil {
-			return "", err
-		}
-	}
 	for i, vars := range req.ExtraVars {
-		file, ok := strings.CutPrefix(vars, "@")
-		if !ok {
-			continue
-		}
-		data, err := readSmall(file)
-		if err != nil {
-			return "", err
-		}
-		digest = hashStrings(digest, file, string(data))
-		if into != "" {
-			// Its name keeps its ending, which tells Ansible the format.
-			file = filepath.Join(into, fmt.Sprintf(".fleet-vars-%d%s", i, filepath.Ext(file)))
-			if err := writeNew(file, data); err != nil {
+		if file, ok := strings.CutPrefix(vars, "@"); ok {
+			data, err := read(i, file)
+			if err != nil {
 				return "", err
 			}
-			req.ExtraVars[i] = "@" + file
+			digest = hashStrings(digest, file, string(data))
 		}
 	}
 	return digest, nil
 }
+
+func theirOwn(_ int, file string) ([]byte, error) { return readSmall(file) }
 
 // newRun fills in what is known of a run before it starts.
 func (e *Engine) newRun(p *Plan, clean func(string) string) (Run, error) {
@@ -323,12 +309,51 @@ func (e *Engine) Inventory(req Request) (Inventory, error) {
 
 // --- approval ---
 
-// testHookBeforeCopy, when set by a test, runs when an approval has looked at the
-// project and has not copied it yet. Production code never sets it.
-var testHookBeforeCopy func()
+// What a run was requested with is kept in the run's own folder: the project, and
+// beside it the files with extra variables.
+const keptProject = "project"
 
-// Stage records a run that waits for approval. The approval is for the content
-// the project has now, and for the servers' tags and groups.
+// keptVars is the name of one of these. The ending tells Ansible the format.
+func keptVars(i int, file string) string { return fmt.Sprintf("vars-%d%s", i, filepath.Ext(file)) }
+
+// keep copies what the request is made of into dir.
+func keep(req Request, proj project, dir string) (digested string, notCovered []string, err error) {
+	if _, inside := within(proj.dir, dir); inside {
+		return "", nil, errors.New("the controller's own folder is in the playbook's folder; keep the playbook in a folder of its own")
+	}
+	folder := filepath.Join(dir, keptProject)
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		return "", nil, err
+	}
+	if _, err := proj.digest(folder, true); err != nil {
+		return "", nil, err
+	}
+	if notCovered, err = proj.standsAlone(folder); err != nil {
+		return "", nil, err
+	}
+	for i, vars := range req.ExtraVars {
+		if file, ok := strings.CutPrefix(vars, "@"); ok {
+			data, err := readSmall(file)
+			if err != nil {
+				return "", nil, err
+			}
+			if err := writeNew(filepath.Join(dir, keptVars(i, file)), data); err != nil {
+				return "", nil, err
+			}
+		}
+	}
+	digested, err = digestKept(req, dir)
+	return digested, notCovered, err
+}
+
+func digestKept(req Request, dir string) (string, error) {
+	return digest(req, project{dir: filepath.Join(dir, keptProject)}, true, func(i int, file string) ([]byte, error) {
+		return readSmall(filepath.Join(dir, keptVars(i, file)))
+	})
+}
+
+// Stage records a run that waits for approval. Its content is copied now, and the
+// approval is for that copy, and for the servers' tags and groups.
 func (e *Engine) Stage(p *Plan, origin core.ApprovalOrigin) (Run, error) {
 	if !supported() {
 		return Run{}, ErrUnsupported
@@ -339,11 +364,6 @@ func (e *Engine) Stage(p *Plan, origin core.ApprovalOrigin) (Run, error) {
 	if file := p.Request.VaultPasswordFile; file != "" && !p.project.contains(file) {
 		return Run{}, errors.New("the vault password file is not in the playbook's folder, so an approval would not cover it; put the password into Fleet's secret store (`fleet secret set`) and name it there")
 	}
-	digest, err := e.digest(&p.Request, p.project, "", true)
-	if err != nil {
-		return Run{}, fmt.Errorf("the run cannot be approved: %w", err)
-	}
-	p.Digest, p.Note = digest, ""
 	clean, err := runs.Redactor(e.app.ConfigDir)
 	if err != nil {
 		return Run{}, err
@@ -363,19 +383,46 @@ func (e *Engine) Stage(p *Plan, origin core.ApprovalOrigin) (Run, error) {
 	}
 	request := p.Request
 	request.Servers, request.Group, request.All = p.Servers, "", false
-	return e.Keeper.Stage(run, func(store *core.ApprovalStore, targets map[string]string) (string, error) {
+	return e.Keeper.Stage(run, func(run *Run, dir string, store *core.ApprovalStore, targets map[string]string) (string, error) {
+		digest, notCovered, err := keep(request, p.project, dir)
+		if err != nil {
+			return "", fmt.Errorf("the run cannot be approved: %w", err)
+		}
+		p.Digest, p.Note = digest, ""
+		run.Digest, run.DigestNote = digest, ""
+		shown := []core.ApprovalDetail{}
+		for _, setting := range notCovered {
+			shown = append(shown, core.ApprovalDetail{Label: "Not covered, as it is somewhere else", Value: setting})
+		}
 		return store.StageAnsible(core.ApprovalRun{
-			RunID: run.ID, Playbook: run.Playbook, Digest: p.inventory.covered(digest), Targets: targets, Check: run.Check, Options: asked, Request: mustJSON(request),
+			RunID: run.ID, Playbook: run.Playbook, Digest: p.inventory.covered(digest), Targets: targets, Check: run.Check, Options: asked, Shown: shown, Request: mustJSON(request),
 		}, core.DefaultApprovalTTL, origin)
 	})
 }
 
-// Approve releases a waiting run and starts it. The run's files are copied to a
-// private folder, the copy is compared with what was asked for, and the run is
-// made from there. Whoever can still write to the project's folder has no part
-// in what runs, and until the comparison nothing at all is started.
-func (e *Engine) Approve(ctx context.Context, id string, each func(Event)) (*ActiveRun, error) {
-	run, asked, err := e.Waiting(id)
+// Detail is the Keeper's, and for a run that waits also what will run.
+func (e *Engine) Detail(id string) (Detail, error) {
+	d, err := e.Keeper.Detail(id)
+	if err != nil || d.State != StateWaiting {
+		return d, err
+	}
+	if d.Requested, err = e.Requested(id); errors.Is(err, runs.ErrNoCopy) {
+		err = nil // approving it says so
+	}
+	return d, err
+}
+
+// Requested says what a run that waits for approval will run.
+func (e *Engine) Requested(id string) (*runs.Requested, error) {
+	run, err := e.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := e.Copy(id)
+	if err != nil {
+		return nil, err
+	}
+	asked, err := e.Asked(run)
 	if err != nil {
 		return nil, err
 	}
@@ -383,40 +430,73 @@ func (e *Engine) Approve(ctx context.Context, id string, each func(Event)) (*Act
 	if err := json.Unmarshal(asked.Request, &req); err != nil {
 		return nil, fmt.Errorf("read the staged run: %w", err)
 	}
-	// The policy may have changed since; a confirmation is part of approving.
-	plan, err := e.Plan(req)
+	r, err := e.Keeper.Requested(dir, keptProject+"/"+run.Name)
 	if err != nil {
 		return nil, err
 	}
-	if testHookBeforeCopy != nil {
-		testHookBeforeCopy()
+	now, err := digest(req, project{dir: run.Project}, true, theirOwn)
+	if r.Changed = err != nil || now != run.Digest; err != nil {
+		r.ChangedNote = err.Error()
 	}
-	copied, err := os.MkdirTemp(e.Runs.Path(run.ID), "project-")
+	return r, nil
+}
+
+// Approve releases a waiting run and starts it: the copy that was made when it was
+// requested. Whoever can still write to the project's folder has no part in what
+// runs, and nothing at all is started before the copy is known to be the one that
+// was asked for.
+func (e *Engine) Approve(ctx context.Context, id string, each func(Event)) (*ActiveRun, error) {
+	run, asked, err := e.Waiting(id)
 	if err != nil {
 		return nil, err
 	}
-	started := false
-	defer func() {
-		if !started {
-			_ = os.RemoveAll(copied)
-		}
-	}()
-	requested := plan.Request
-	requested.ExtraVars = slices.Clone(requested.ExtraVars)
-	digest, err := e.digest(&plan.Request, plan.project, copied, true)
+	dir, err := e.Copy(id)
+	if err != nil {
+		return nil, err
+	}
+	var req Request
+	if err := json.Unmarshal(asked.Request, &req); err != nil {
+		return nil, fmt.Errorf("read the staged run: %w", err)
+	}
+	folder := filepath.Join(dir, keptProject)
+	proj := project{dir: run.Project, playbook: run.Playbook, name: run.Name}
+	own := ""
+	if isFile(filepath.Join(folder, "ansible.cfg")) {
+		own = filepath.Join(folder, "ansible.cfg")
+	}
+	proj.config = settingsBesides(own)
+	digest, err := digestKept(req, dir)
 	if err != nil {
 		return nil, fmt.Errorf("the run cannot be approved: %w", err)
 	}
-	if covered := plan.inventory.covered(digest); covered != asked.Digest && digest == run.Digest {
-		return nil, fmt.Errorf("the tags of its servers have changed since the run of %s was requested, so the request is no longer valid; reject it and request the run again", plan.Name)
-	} else if covered != asked.Digest {
-		return nil, fmt.Errorf("%s has changed since the run was requested, so the request is no longer valid; reject it and request the run again", plan.Project)
-	}
-	// Plan has judged the playbook that was in the folder a moment ago.
-	if _, err := e.checkPolicy(plan.project, requested, filepath.Join(copied, filepath.FromSlash(plan.Name))); err != nil {
+	servers, err := ResolveServers(e.app, req)
+	if err != nil {
 		return nil, err
 	}
-	at := place{dir: copied, original: plan.Project}
+	inventory, err := BuildInventory(e.app, servers)
+	if err != nil {
+		return nil, err
+	}
+	switch covered := inventory.covered(digest) == asked.Digest; {
+	case !covered && digest == run.Digest:
+		return nil, fmt.Errorf("the tags of its servers have changed since the run of %s was requested, so the request is no longer valid; reject it and request the run again", run.Name)
+	case !covered:
+		return nil, fmt.Errorf("the copy of %s that was made for the request has changed since, so the request is no longer valid; reject it and request the run again", run.Name)
+	}
+	// The policy may have changed since; a confirmation is part of approving.
+	if _, err := e.checkPolicy(proj, req, filepath.Join(folder, filepath.FromSlash(run.Name))); err != nil {
+		return nil, err
+	}
+	// So may the user's own settings.
+	if _, err := proj.standsAlone(folder); err != nil {
+		return nil, fmt.Errorf("the run cannot be approved: %w", err)
+	}
+	for i, vars := range req.ExtraVars {
+		if file, ok := strings.CutPrefix(vars, "@"); ok {
+			req.ExtraVars[i] = "@" + filepath.Join(dir, keptVars(i, file))
+		}
+	}
+	at := place{dir: folder, original: run.Project}
 	found, err := e.find(ctx, at, askOnce)
 	if err != nil {
 		return nil, err // before the approval is used up
@@ -424,11 +504,11 @@ func (e *Engine) Approve(ctx context.Context, id string, each func(Event)) (*Act
 	if run, err = e.Keeper.Approve(run); err != nil {
 		return nil, err
 	}
+	plan := &Plan{Request: req, Project: run.Project, Name: run.Name, Config: proj.config, Servers: servers, Digest: digest, project: proj, inventory: inventory}
 	active, err := e.launch(ctx, plan, run, launchOptions{at: at, found: found, each: each, ended: func(final Run) { e.Outcome(final, nil) }})
 	if err != nil {
+		e.Forget(run.ID)
 		e.Outcome(run, err)
-		return nil, err
 	}
-	started = true
-	return active, nil
+	return active, err
 }

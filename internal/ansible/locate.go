@@ -141,12 +141,7 @@ func (at place) environment(set map[string]string) []string {
 // which may begin with ~ or have variables in it. A relative path is none, as
 // it means something else for each place.
 func within(dir, path string) (rel string, ok bool) {
-	path = os.ExpandEnv(strings.TrimSpace(path))
-	if rest, home := strings.CutPrefix(path, "~"); home && (rest == "" || rest[0] == '/') {
-		folder, _ := os.UserHomeDir()
-		path = folder + rest
-	}
-	if !filepath.IsAbs(path) {
+	if path = expanded(path); !filepath.IsAbs(path) {
 		return "", false
 	}
 	real := func(path string) string {
@@ -161,6 +156,16 @@ func within(dir, path string) (rel string, ok bool) {
 		}
 	}
 	return "", false
+}
+
+// expanded puts the values of variables, and of ~, into a path as Ansible does.
+func expanded(path string) string {
+	path = os.ExpandEnv(strings.TrimSpace(path))
+	if rest, home := strings.CutPrefix(path, "~"); home && (rest == "" || rest[0] == '/') {
+		folder, _ := os.UserHomeDir()
+		path = folder + rest
+	}
+	return path
 }
 
 // asking says whether what is known of an installation from earlier is enough.

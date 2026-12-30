@@ -4,6 +4,7 @@
 package playbook
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -13,6 +14,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -777,8 +779,39 @@ func (r *running) keptFile(name string) ([]byte, error) {
 
 // ---- approval ----
 
-// Stage records a run that waits for approval. The approval is for the content
-// the playbook and the files it names have now, and for the servers' tags.
+// keep copies the playbook, and the files it names, into dir.
+func (p *Plan) keep(dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	files := map[string][]byte{p.Name: []byte(p.text)}
+	for name, data := range p.files {
+		if text, twice := files[name]; twice && !bytes.Equal(text, data) {
+			return fmt.Errorf("%s was changed while it was read; try again", name)
+		}
+		files[name] = data
+	}
+	for name, data := range files {
+		name = filepath.FromSlash(name)
+		if err := root.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+			return err
+		}
+		file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return fmt.Errorf("keep a copy of %s: %w", name, err)
+		}
+		_, err = file.Write(data)
+		if err := cmp.Or(err, file.Close()); err != nil {
+			return fmt.Errorf("keep a copy of %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// Stage records a run that waits for approval. Its content is copied now, and the
+// approval is for that copy, and for the servers' tags.
 func (e *Engine) Stage(p *Plan, origin core.ApprovalOrigin) (runs.Run, error) {
 	clean, err := runs.Redactor(e.app.ConfigDir)
 	if err != nil {
@@ -795,9 +828,12 @@ func (e *Engine) Stage(p *Plan, origin core.ApprovalOrigin) (runs.Run, error) {
 	if err != nil {
 		return runs.Run{}, err
 	}
-	return e.Keeper.Stage(run, func(store *core.ApprovalStore, targets map[string]string) (string, error) {
+	return e.Keeper.Stage(run, func(run *runs.Run, dir string, store *core.ApprovalStore, targets map[string]string) (string, error) {
+		if err := p.keep(dir); err != nil {
+			return "", fmt.Errorf("the run cannot be approved: %w", err)
+		}
 		return store.StagePlaybook(core.ApprovalRun{
-			RunID: run.ID, Playbook: run.Playbook, Title: run.Title, Digest: p.covered(), Targets: targets, Check: run.Check, Options: run.Options, Shown: p.shown(run, clean), Request: data,
+			RunID: run.ID, Playbook: run.Playbook, Title: run.Title, Digest: p.covered(), Targets: targets, Check: run.Check, Options: run.Options, Shown: p.shown(*run, clean), Request: data,
 		}, core.DefaultApprovalTTL, origin)
 	})
 }
@@ -904,11 +940,54 @@ func (p *Plan) tagValues(tag string) string {
 	return strings.Join(parts, "; ")
 }
 
-// Approve releases a waiting run and starts it. What is approved is what runs:
-// the files are read once, compared with what was requested, and run from
-// memory.
+// Detail is the Keeper's, and for a run that waits also what will run.
+func (e *Engine) Detail(id string) (runs.Detail, error) {
+	d, err := e.Keeper.Detail(id)
+	if err != nil || d.State != runs.StateWaiting {
+		return d, err
+	}
+	if d.Requested, err = e.Requested(id); errors.Is(err, runs.ErrNoCopy) {
+		err = nil // approving it says so
+	}
+	return d, err
+}
+
+// Requested says what a run that waits for approval will run.
+func (e *Engine) Requested(id string) (*runs.Requested, error) {
+	run, err := e.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := e.Copy(id)
+	if err != nil {
+		return nil, err
+	}
+	r, err := e.Keeper.Requested(dir, run.Name)
+	if err != nil {
+		return nil, err
+	}
+	now := ""
+	pb, data, err := Load(run.Playbook)
+	if err == nil {
+		var files map[string][]byte
+		if files, err = pb.readFiles(run.Playbook, e.app.ConfigDir); err == nil {
+			now = digest(data, files)
+		}
+	}
+	if r.Changed = now != run.Digest; err != nil {
+		r.ChangedNote = err.Error()
+	}
+	return r, nil
+}
+
+// Approve releases a waiting run and starts it: the copy that was made when it was
+// requested, whatever became of the playbook since.
 func (e *Engine) Approve(ctx context.Context, id string, each func(runs.Event)) (*runs.ActiveRun, error) {
 	run, asked, err := e.Waiting(id)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := e.Copy(id)
 	if err != nil {
 		return nil, err
 	}
@@ -916,16 +995,18 @@ func (e *Engine) Approve(ctx context.Context, id string, each func(runs.Event)) 
 	if err := json.Unmarshal(asked.Request, &req); err != nil {
 		return nil, fmt.Errorf("read the staged run: %w", err)
 	}
+	req.Playbook = filepath.Join(dir, run.Name)
 	// The policy may have changed since; a confirmation is part of approving.
-	p, err := e.Plan(req)
+	p, err := e.plan(req, "")
 	if err != nil {
 		return nil, err
 	}
-	if p.Digest == run.Digest && p.covered() != asked.Digest {
+	p.Request.Playbook, p.Project = run.Playbook, run.Project
+	switch covered := p.covered() == asked.Digest; {
+	case !covered && p.Digest == run.Digest:
 		return nil, fmt.Errorf("the tags of its servers have changed since the run of %s was requested, so the request is no longer valid; reject it and request the run again", p.Name)
-	}
-	if p.covered() != asked.Digest {
-		return nil, fmt.Errorf("%s or a file it names has changed since the run was requested, so the request is no longer valid; reject it and request the run again", p.Name)
+	case !covered:
+		return nil, fmt.Errorf("the copy of %s that was made for the request has changed since, so the request is no longer valid; reject it and request the run again", p.Name)
 	}
 	secrets, clean, err := e.open(p)
 	if err != nil {
@@ -934,6 +1015,7 @@ func (e *Engine) Approve(ctx context.Context, id string, each func(runs.Event)) 
 	if run, err = e.Keeper.Approve(run); err != nil {
 		return nil, err
 	}
+	e.Forget(run.ID) // the plan has all of it
 	active, err := e.launch(ctx, p, run, secrets, clean, each, func(final runs.Run) { e.Outcome(final, nil) })
 	if err != nil {
 		e.Outcome(run, err)

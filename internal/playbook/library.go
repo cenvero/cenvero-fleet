@@ -213,7 +213,8 @@ func (e *Engine) InLibrary(file string) (bool, error) {
 
 // readStepFile reads a file in the folder dir. Nothing outside it can be
 // reached, neither by name nor through a link, and nothing that belongs to the
-// controller itself.
+// controller itself. Without a configDir that is not looked at: the copy of a
+// request is in there.
 func readStepFile(dir, from, configDir string) ([]byte, error) {
 	if err := checkFrom(from); err != nil {
 		return nil, err
@@ -235,7 +236,7 @@ func readStepFile(dir, from, configDir string) ([]byte, error) {
 	case info.Size() > maxStepFile:
 		return nil, fmt.Errorf("%s is larger than %d MB", from, maxStepFile/1_000_000)
 	}
-	if file := filepath.Join(dir, name); runs.Within(configDir, file) && !runs.Within(OwnFolder(configDir), file) {
+	if file := filepath.Join(dir, name); configDir != "" && runs.Within(configDir, file) && !runs.Within(OwnFolder(configDir), file) {
 		return nil, fmt.Errorf("%s belongs to Fleet itself and is not copied to servers", from)
 	}
 	file, err := root.Open(name)

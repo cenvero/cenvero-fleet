@@ -63,17 +63,7 @@ func openProject(playbook string) (project, error) {
 			break
 		}
 	}
-	if p.config == "" {
-		for _, config := range []string{filepath.Join(home, ".ansible.cfg"), "/etc/ansible/ansible.cfg"} {
-			if isFile(config) {
-				p.config = config
-				break
-			}
-		}
-	}
-	if config := os.Getenv("ANSIBLE_CONFIG"); config != "" {
-		p.config = config
-	}
+	p.config = settingsBesides(p.config)
 	rel, err := filepath.Rel(p.dir, path)
 	if err != nil {
 		return project{}, err
@@ -82,16 +72,33 @@ func openProject(playbook string) (project, error) {
 	return p, nil
 }
 
+// settingsBesides returns the ansible.cfg in force when own is the one of the
+// project, "" for none.
+func settingsBesides(own string) string {
+	if config := os.Getenv("ANSIBLE_CONFIG"); config != "" {
+		return config
+	}
+	home, _ := os.UserHomeDir()
+	for _, config := range []string{own, filepath.Join(home, ".ansible.cfg"), "/etc/ansible/ansible.cfg"} {
+		if config != "" && isFile(config) {
+			return config
+		}
+	}
+	return ""
+}
+
 // contains reports whether a file is in the project folder.
 func (p project) contains(path string) bool {
 	rel, err := filepath.Rel(p.dir, path)
 	return err == nil && filepath.IsLocal(rel)
 }
 
-// standsAlone refuses a project whose settings name a place in it by its whole
-// path: a copy of it would go on using the original there, which an approval
-// does not cover. dir is the project's folder or a copy of it.
-func (p project) standsAlone(dir string) error {
+// standsAlone refuses a project whose settings lead from a copy of it back to the
+// original, which an approval does not cover: by the whole path of a place in it,
+// or by a relative one that climbs out. dir is the project's folder or a copy.
+// notCovered are the settings that name other places, which whoever approves has to
+// know about.
+func (p project) standsAlone(dir string) (notCovered []string, err error) {
 	files := []string{filepath.Join(dir, "ansible.cfg")}
 	if config := p.config; config != "" {
 		if !filepath.IsAbs(config) {
@@ -106,27 +113,57 @@ func (p project) standsAlone(dir string) error {
 			files = append(files, config)
 		}
 	}
-	for _, file := range files {
+	for i, file := range files {
 		data, err := readSmall(file)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		} else if err != nil {
-			return err
+			return nil, err
 		}
-		if setting := namesPlaceIn(p.dir, string(data)); setting != "" {
-			return fmt.Errorf("the setting %s in %s names a place in the playbook's folder by its whole path, where an approval cannot cover it; write it relative to ansible.cfg, like ./roles", setting, filepath.Base(file))
+		base := "" // relative paths in the project's own settings stay in the copy
+		if i > 0 {
+			base = filepath.Dir(file)
+		}
+		for _, place := range placesIn(string(data)) {
+			switch {
+			case leadsBack(p.dir, base, place.path):
+				return nil, fmt.Errorf("the setting %s in %s leads out of the copy that an approval covers; write it relative to ansible.cfg and inside the playbook's folder, like ./roles", place.setting, filepath.Base(file))
+			case i == 0 && filepath.IsAbs(expanded(place.path)):
+				notCovered = append(notCovered, place.setting+" = "+place.path)
+			}
 		}
 	}
-	return nil
+	return notCovered, nil
+}
+
+// leadsBack reports whether a path in a setting leads from a copy of the project in
+// dir to something in dir itself, or to nobody knows where. Relative paths are meant
+// from base, "" for the copy.
+func leadsBack(dir, base, path string) bool {
+	path = expanded(path)
+	if rest, ok := strings.CutPrefix(path, "{{CWD}}"); ok { // where Ansible is started: the copy
+		return !filepath.IsLocal("." + rest)
+	}
+	if !filepath.IsAbs(path) {
+		if base == "" {
+			// Judged by its text: what is there now can be something else later.
+			return !filepath.IsLocal(path)
+		}
+		path = filepath.Join(base, path)
+	}
+	_, back := within(dir, path)
+	return back
 }
 
 // harmlessPaths are settings that name what Ansible writes, or what Fleet
 // replaces, and not what it loads.
 var harmlessPaths = map[string]bool{"log_path": true, "retry_files_save_path": true, "local_tmp": true, "remote_tmp": true, "control_path": true, "control_path_dir": true, "inventory": true}
 
-// namesPlaceIn returns the first setting of an ansible.cfg that names a place
-// in dir by its whole path.
-func namesPlaceIn(dir, config string) string {
+type settingPlace struct{ setting, path string }
+
+// placesIn returns the values in an ansible.cfg that could be paths.
+func placesIn(config string) []settingPlace {
+	var places []settingPlace
 	setting := ""
 	for line := range strings.Lines(config) {
 		value := strings.TrimSpace(line)
@@ -145,12 +182,12 @@ func namesPlaceIn(dir, config string) string {
 		}
 		for _, path := range strings.FieldsFunc(value, func(r rune) bool { return r == ':' || r == ',' }) {
 			path = path[strings.LastIndex(path, "@")+1:] // name@file, of a vault password
-			if _, ok := within(dir, strings.Trim(path, " \t\r\n\"'")); ok {
-				return setting
+			if path = strings.Trim(path, " \t\r\n\"'"); path != "" {
+				places = append(places, settingPlace{setting, path})
 			}
 		}
 	}
-	return ""
+	return places
 }
 
 // writeNew writes a file that is not there yet, and through no link.
@@ -205,8 +242,8 @@ func skipInDigest(name string) bool {
 
 // digest is the SHA-256 over the names, kinds and contents of everything in
 // the project folder, version control data aside. With into set it copies the
-// folder there on the way, and the digest is that of the copy. whole refuses a
-// folder with links to something outside it, which a copy would not hold.
+// folder there on the way. whole is for an approval: a folder with a link that
+// leads out of it is refused, as a copy would not hold what is there.
 func (p project) digest(into string, whole bool) (string, error) {
 	root, err := os.OpenRoot(p.dir)
 	if err != nil {
@@ -244,13 +281,15 @@ func (p project) digest(into string, whole bool) (string, error) {
 			if err != nil {
 				return err
 			}
-			// What a link outside the folder leads to is part of what runs.
-			content, err := linkedContent(filepath.Join(p.dir, filepath.FromSlash(path)), p.dir)
-			if err != nil {
-				return err
+			if whole && leavesFolder(root, filepath.FromSlash(path), link) {
+				return fmt.Errorf("%s is a link that leads out of the playbook's folder, where an approval cannot cover it; put a copy in its place", path)
 			}
-			if whole && (content != "" || filepath.IsAbs(link)) {
-				return fmt.Errorf("%s is a link to something outside the playbook's folder, which an approval cannot cover; put a copy in its place", path)
+			content := ""
+			if !whole {
+				// What a link outside the folder leads to is part of what runs.
+				if content, err = linkedContent(filepath.Join(p.dir, filepath.FromSlash(path)), p.dir); err != nil {
+					return err
+				}
 			}
 			record("link", path, []byte(link+"\x00"+content))
 			if into != "" {
@@ -267,8 +306,8 @@ func (p project) digest(into string, whole bool) (string, error) {
 				kind = "program"
 			}
 			record(kind, path, hash)
-		default:
-			record("other", path, nil) // a socket or a device: Ansible cannot use it
+		case !whole:
+			record("other", path, nil) // a socket or a device: Ansible cannot use it, and it is not copied
 		}
 		return nil
 	})
@@ -276,6 +315,17 @@ func (p project) digest(into string, whole bool) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// leavesFolder reports whether a link in root leads out of it. Its text decides,
+// whether or not something is there now; and then the way there, which can go
+// through other links.
+func leavesFolder(root *os.Root, name, link string) bool {
+	if filepath.IsAbs(link) || !filepath.IsLocal(filepath.Join(filepath.Dir(name), link)) {
+		return true
+	}
+	_, err := root.Stat(name)
+	return err != nil && !errors.Is(err, fs.ErrNotExist)
 }
 
 func hashFile(root *os.Root, name, into, target string, limit int64) (hash []byte, n int64, mode fs.FileMode, err error) {
@@ -295,7 +345,11 @@ func hashFile(root *os.Root, name, into, target string, limit int64) (hash []byt
 	var out io.Writer = sum
 	if into != "" {
 		// #nosec G304 -- a new file in the private copy
-		file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600|info.Mode().Perm()&0o100)
+		perm := fs.FileMode(0o600)
+		if info.Mode()&0o111 != 0 {
+			perm = 0o700
+		}
+		file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 		if err != nil {
 			return nil, 0, 0, err
 		}
